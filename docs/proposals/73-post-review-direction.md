@@ -17,6 +17,7 @@ distribution gaps (store build, iOS, web client, no-VPN relay, team features) fr
 | [Orca](https://github.com/stablyai/orca) | Agent fleet over SSH, line comments on diffs, browser preview. |
 | [CC Pocket](https://github.com/K9i-0/ccpocket) | Same architecture (Flutter + Node bridge + Tailscale), Claude + Codex. |
 | [CloudCLI](https://github.com/siteboon/claudecodeui) | Web UI with files, git, shell, several agents. |
+| [GlobalGPT](https://www.glbgpt.com/) (checked 2026-11-24) | Different category: hosted credit-based reseller of 100+ models (chat, image, video), $12–50/mo, Android/iOS chat app, CLI/MCP that adds read-only code delegation inside Claude Code. No agent on your box, no shell. Substitute only for "ask any model from the phone". Trust weak: [Trustpilot](https://www.trustpilot.com/review/glbgpt.com) 1.5/5 (billing complaints), [alphr review](https://www.alphr.com/globalgpt-review-too-good-to-be-true/). |
 
 Plain mobile chat for Claude Code is covered by first-party software. Parity features there
 (messaging, schedules, slash-command coverage) will keep being overtaken.
@@ -44,6 +45,7 @@ one of: (a) the owner misses it weekly, or (b) it deepens one of the three diffe
 | Structured Codex/Gemini chat (approvals, diffs) instead of raw terminal presets | Happy, Paseo, Orca, CC Pocket | Large. Check whether running Paseo beside the daemon covers it before building. |
 | More than one server | Remote Control, Happy, Paseo, Orca | Only if a second box appears. |
 | Voice conversation mode | Happy, Paseo | Dictation exists (proposal 01). |
+| Per-session spend cap (stop the turn at a cost limit), not just a display | GlobalGPT (`--max-credits`) | Extends the cost meter (proposal 03). Small, daemon-side. |
 
 ## Unverified
 
