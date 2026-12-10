@@ -60,6 +60,16 @@ class FakeInboxApi implements InboxApi {
     return rows.map(InboxItem.tryParse).whereType<InboxItem>().toList();
   }
 
+  Object? getError;
+
+  @override
+  Future<InboxItem?> get(String id) async {
+    calls.add('get $id');
+    if (getError != null) throw getError!;
+    final row = rows.where((r) => r['id'] == id).firstOrNull;
+    return row == null ? null : InboxItem.tryParse(row);
+  }
+
   Future<bool> _act(String call, String id) async {
     calls.add('$call $id');
     if (actionError != null) throw actionError!;

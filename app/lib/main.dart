@@ -12,6 +12,7 @@ import 'core/app_log.dart';
 import 'core/platform.dart';
 import 'core/providers.dart';
 import 'core/theme.dart';
+import 'core/token_store.dart';
 import 'core/theme_controller.dart';
 import 'core/widgets.dart';
 import 'features/chat/presentation/share_image_screen.dart';
@@ -19,11 +20,15 @@ import 'features/chat/presentation/chat_screen.dart';
 import 'features/dashboard/presentation/dashboard_screen.dart';
 import 'features/dashboard/presentation/desktop_shell.dart';
 import 'features/editor/window/editor_window_app.dart';
+import 'features/inbox/domain/inbox_item.dart';
 import 'features/inbox/presentation/inbox_host.dart';
+import 'features/inbox/presentation/inbox_nav.dart';
 import 'features/notifications/data/push_service.dart';
 import 'features/pairing/presentation/pairing_screen.dart';
 import 'features/phone/presentation/phone_shell.dart';
 import 'features/sessions/data/session_api.dart';
+import 'features/sessions/domain/session.dart';
+import 'features/terminal/presentation/terminal_screen.dart';
 import 'features/update/presentation/update_banner.dart';
 import 'core/errors.dart';
 
@@ -83,14 +88,56 @@ class _VibeMobileAppState extends ConsumerState<VibeMobileApp> {
     }
     // Notification tap → that session's chat (a cold-start tap is held until now).
     PushService.onOpenSession = _openSession;
+    PushService.onOpenItem = _openInboxItem;
   }
 
+  /// Old `{type, sessionId}` push tap → that session.
   Future<void> _openSession(String sessionId) async {
     final creds = await ref.read(tokenStoreProvider).read();
     if (creds == null) return;
     final s = await SessionApi(dioFor(creds)).get(sessionId).catchError((_) => null);
     if (s == null || s.kind != 'claude') return;
-    _navKey.currentState?.push(sharedAxisRoute(ChatScreen(creds: creds, session: s)));
+    await _awaitShell();
+    _showSession(creds, s);
+  }
+
+  /// A tap that launched the app arrives before the shell is built: wait a moment for it.
+  Future<void> _awaitShell() async {
+    for (var i = 0; i < 30 && DesktopNav.openSession == null && PhoneNav.openSession == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
+  /// A session lands in the desktop workspace tab or the phone shell; only with neither
+  /// on screen (not paired yet, a pushed route above) does it push a route.
+  void _showSession(Creds creds, Session s) {
+    if (DesktopNav.openSession?.call(s) ?? false) return;
+    final phone = PhoneNav.openSession;
+    if (phone != null) return phone(s);
+    final Widget screen = s.kind == 'claude' ? ChatScreen(creds: creds, session: s) : TerminalScreen(creds: creds, session: s);
+    _navKey.currentState?.push(sharedAxisRoute(screen));
+  }
+
+  /// Notification tap on an inbox row → its target, via the same helper the Inbox uses.
+  Future<void> _openInboxItem(InboxItem item) async {
+    final creds = await ref.read(tokenStoreProvider).read();
+    if (creds == null) return;
+    final projects = await SessionApi(dioFor(creds)).projects().catchError((_) => <Project>[]);
+    await _awaitShell();
+    final ctx = _navKey.currentState?.overlay?.context; // below the Navigator, so pushes work
+    if (ctx == null || !ctx.mounted) return;
+    await openInboxTarget(
+      ctx,
+      creds,
+      item,
+      projects: projects,
+      sessions: const [],
+      openSession: (s) => _showSession(creds, s),
+      openProject: (p) {
+        if (DesktopNav.openProjects?.call() ?? false) return;
+        PhoneNav.openProject?.call(p);
+      },
+    );
   }
 
   /// Route a share into a session picker: images attach to the chat, other files
@@ -146,6 +193,7 @@ class _VibeMobileAppState extends ConsumerState<VibeMobileApp> {
   void dispose() {
     _shareSub?.cancel();
     PushService.onOpenSession = null;
+    PushService.onOpenItem = null;
     super.dispose();
   }
 

@@ -79,11 +79,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     super.initState();
     _poll;
     _lifecycle;
+    DesktopNav.openInWorkspace = (s) {
+      if (mounted) _open(s);
+    };
     _restore();
   }
 
   @override
   void dispose() {
+    DesktopNav.openInWorkspace = null;
     _poll.cancel();
     _lifecycle.dispose();
     super.dispose();

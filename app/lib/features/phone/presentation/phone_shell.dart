@@ -37,6 +37,12 @@ class PhoneShell extends ConsumerStatefulWidget {
   ConsumerState<PhoneShell> createState() => _PhoneShellState();
 }
 
+/// Hooks the running [PhoneShell] registers so a notification tap can route into it.
+class PhoneNav {
+  static void Function(Session)? openSession;
+  static void Function(Project)? openProject;
+}
+
 class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProviderStateMixin {
   static const _barHeight = 64.0;
 
@@ -59,11 +65,21 @@ class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProvid
   void initState() {
     super.initState();
     _lifecycle;
+    PhoneNav.openSession = (s) {
+      if (mounted) _openSession(s);
+    };
+    PhoneNav.openProject = (p) {
+      if (!mounted) return;
+      _select(p.id);
+      _setOpen(true);
+    };
     _init();
   }
 
   @override
   void dispose() {
+    PhoneNav.openSession = null;
+    PhoneNav.openProject = null;
     _lifecycle.dispose();
     _slide.dispose();
     super.dispose();
