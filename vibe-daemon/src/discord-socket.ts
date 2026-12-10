@@ -268,10 +268,10 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
     },
     "ticket.search": {
       schema: z.object({
-        guild: sf, q: z.string().max(500).optional(), limit: lim,
+        guild: sf, q: z.string().max(500).optional(), limit: lim, before: num.optional(),
         state: z.union([z.enum(STATES), z.literal("open")]).optional(),
       }),
-      run: (c, a) => ({ tickets: searchTickets(db, c.projectId, a.q, a.state, a.limit ?? 20) }),
+      run: (c, a) => ({ tickets: searchTickets(db, c.projectId, a.q, a.state, a.limit ?? 20, a.before) }),
     },
     subscribe: {
       schema: z.object({ guild: sf.optional() }),

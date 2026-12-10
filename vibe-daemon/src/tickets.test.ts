@@ -162,6 +162,17 @@ test("merge moves events and attachments, refuses across projects and bad states
   assert.equal(getTicket(db, "p1", a.number)!.merged_into, b.number);
   assert.equal((db.prepare("SELECT ticket_id FROM ticket_attachments WHERE id = 'f1'").get() as any).ticket_id, b.id);
   assert.deepEqual(mergeTickets(db, "p1", a.number, b.number, "o"), { ok: false, error: "bad_transition" });
+  // The bot's close flow learns the `into` ticket from search hits.
+  assert.equal(searchTickets(db, "p1", undefined, "merged")[0].merged_into, b.number);
+  assert.equal(searchTickets(db, "p1", undefined, "open")[0].merged_into, null);
+});
+
+test("search: `before` pages the newest-first list by number", () => {
+  const db = setup();
+  const nums = [1, 2, 3, 4, 5].map(() => mk(db, "p1", { title: "t", summary: "", text: "" }).number);
+  assert.deepEqual(searchTickets(db, "p1", undefined, "open", 2).map((h) => h.number), [nums[4], nums[3]]);
+  assert.deepEqual(searchTickets(db, "p1", undefined, "open", 2, nums[3]).map((h) => h.number), [nums[2], nums[1]]);
+  assert.deepEqual(searchTickets(db, "p1", undefined, "open", 50, nums[0]), []);
 });
 
 test("search: FTS keeps in sync, state filter, open = non-terminal, syntax is escaped", () => {

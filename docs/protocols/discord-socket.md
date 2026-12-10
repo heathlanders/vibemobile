@@ -79,7 +79,7 @@ the app's routes reuse (actor `owner-app`).
 | `outbox.list` | `guild`, `limit?` | `rows[]` (`id`, `number`, `text`, `files[]`) |
 | `outbox.ack` | `guild`, `row` (outbox row id; must belong to that guild's project, else `not_found`), and exactly one of `msg` (Discord message id) or `error` | `{}` |
 | `merge` | `guild`, `from`, `into`, `actor` | `number`, `moved` (count of events) |
-| `ticket.search` | `guild`, `q?`, `state?` (a state name or `open` = non-terminal), `limit?` (max 50) | `tickets[]` (`number`, `title`, `state`, `type`, `slug`, `channel`) |
+| `ticket.search` | `guild`, `q?`, `state?` (a state name or `open` = non-terminal), `limit?` (max 50), `before?` (ticket number; pages the newest-first list) | `tickets[]` (`number`, `title`, `state`, `type`, `slug`, `channel`, `merged_into`) |
 | `subscribe` | `guild?` | stream, see below |
 
 Notes:

@@ -265,10 +265,10 @@ export function ftsQuery(text: string, join: "AND" | "OR" = "AND", maxTokens = 1
 
 const TERMINAL_LIST = [...TERMINAL].map((s) => `'${s}'`).join(",");
 
-export type SearchHit = { number: number; title: string; state: State; type: TicketType; slug: string; channel: string | null };
+export type SearchHit = { number: number; title: string; state: State; type: TicketType; slug: string; channel: string | null; merged_into: number | null };
 
-/** `state` is a state name or `open` (= not terminal). No `q` lists newest first. */
-export function searchTickets(db: DB, projectId: string, q: string | undefined, state: string | undefined, limit = 20): SearchHit[] {
+/** `state` is a state name or `open` (= not terminal). No `q` lists newest first; `before` pages that list by number. */
+export function searchTickets(db: DB, projectId: string, q: string | undefined, state: string | undefined, limit = 20, before?: number): SearchHit[] {
   const cap = Math.min(Math.max(1, Math.trunc(limit) || 20), 50);
   const where: string[] = ["t.project_id = ?"];
   const args: unknown[] = [projectId];
@@ -277,7 +277,11 @@ export function searchTickets(db: DB, projectId: string, q: string | undefined, 
     where.push("t.state = ?");
     args.push(state);
   }
-  const cols = "t.number, t.title, t.state, t.type, t.slug, t.channel_id AS channel";
+  if (before !== undefined) {
+    where.push("t.number < ?");
+    args.push(before);
+  }
+  const cols = "t.number, t.title, t.state, t.type, t.slug, t.channel_id AS channel, t.merged_into";
   if (q && q.trim()) {
     const m = ftsQuery(q);
     if (!m) return [];
