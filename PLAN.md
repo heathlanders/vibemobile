@@ -240,7 +240,7 @@ independent and can run in parallel; C needs A1 and B1. Done when a collaborator
 post becomes a ticket, the owner approves and builds it from the phone Inbox, and the ticket
 closes in Discord with its full record in the daemon.
 - [ ] A1 daemon: `inbox` table, `notify()`, inbox routes, `/events` WS with focus suppression; move every `notifyDevices` caller (protocol `inbox.md`)
-- [ ] A2 app: Live → Inbox on phone and desktop (Needs you by project, then Running); `/events` client; read / done / snooze; desktop badge moves to Inbox
+- [x] A2 app: Live → Inbox on phone and desktop (Needs you by project, then Running); `/events` client; read / done / snooze; desktop badge moves to Inbox
 - [ ] A3 app: push payload `{type, inboxId, target, targetId}`; four Android channels; desktop toasts open the workspace tab, with Approve / Deny actions (resolves the desktop-notification Note)
 - [ ] A4 verify on phone + Windows (75 G8); ADR 0033 → Accepted
 - [ ] B0 owner: scratch Discord server + bot app with Message Content intent; test category-only Manage Channels create/delete (no code)
