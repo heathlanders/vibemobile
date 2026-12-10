@@ -74,9 +74,9 @@ the app's routes reuse (actor `owner-app`).
 | `ticket.channel` | `guild`, `number`, `channel` | `channel` (the stored one; set only if unset, so a lost race shows the winner) |
 | `ticket.state` | `guild`, `number`, `state`, `actor` | `state` |
 | `event.append` | `guild`, `number`, `author`, `text`, `msg`, `files[]` (refs from `attachment.put`), `kind?` | `event` (id) |
-| `attachment.put` | `guild`, `number`, `name`, `size` (`bytes` optional, must equal `size`), `mime`, then raw bytes (see below) | `ready:true`, then `file` (opaque ref) |
+| `attachment.put` | `guild`, `author`, `number`, `name`, `size` (`bytes` optional, must equal `size`), `mime`, then raw bytes (see below) | `ready:true`, then `file` (opaque ref) |
 | `outbox.list` | `guild`, `limit?` | `rows[]` (`id`, `number`, `text`, `files[]`) |
-| `outbox.ack` | `row` (outbox row id), and exactly one of `msg` (Discord message id) or `error` | `{}` |
+| `outbox.ack` | `guild`, `row` (outbox row id; must belong to that guild's project, else `not_found`), and exactly one of `msg` (Discord message id) or `error` | `{}` |
 | `merge` | `guild`, `from`, `into`, `actor` | `number`, `moved` (count of events) |
 | `ticket.search` | `guild`, `q?`, `state?` (a state name or `open` = non-terminal), `limit?` (max 50) | `tickets[]` (`number`, `title`, `state`, `type`, `slug`, `channel`) |
 | `subscribe` | `guild?` | stream, see below |
@@ -91,7 +91,8 @@ Notes:
   in flight (excess returns `busy`), 10 calls/min across all connections. Model:
   `VIBE_TRIAGE_MODEL`, default `qwen3.5:9b`. Output is validated (title ≤120, summary ≤1000,
   `missing` ≤5 short strings); a `ref` that is not one of the candidates shown downgrades the
-  verdict to `new`. Unset `VIBE_OLLAMA_URL`, an HTTP error, a timeout or invalid output all
+  verdict to `new`; `matches` also needs that ticket to be open (non-terminal) and `done`
+  closed (terminal), else the verdict becomes `new` with `ref` null. Unset `VIBE_OLLAMA_URL`, an HTTP error, a timeout or invalid output all
   return `triage_unavailable`. Candidates: FTS keyword pre-filter over the project's open
   tickets and those closed in the last 90 days, top 8, sent as number/title/summary/state
   only. Titles and summaries from the model are cleaned like those at `ticket.create`
@@ -102,7 +103,9 @@ Notes:
   title and summary (same cleaner as triage) and the slug to `[a-z0-9-]` (40 chars max,
   `ticket` if empty), and returns the slug; the bot uses that for the channel name.
   `links.related` / `links.regression_of` must be existing numbers in the same project, else
-  `bad_request`. Creating from `matches`/`done` verdicts is the bot's choice of `links`, after
+  `bad_request`. **Idempotent on `origin_msg`:** when it is set and the project already has a
+  ticket from that message, the existing `number` and `slug` are returned and nothing new is
+  made, so the bot can retry safely. Creating from `matches`/`done` verdicts is the bot's choice of `links`, after
   a person taps.
 - `ticket.state` accepts only the transitions in "Ticket states" above. An invalid one
   returns `bad_transition`. State changes are written as ticket events with the actor.
@@ -130,6 +133,13 @@ the data disk, ADR 0025), as `<project>/<number>/<random>-<sanitised name>`; the
 reduced to `[A-Za-z0-9._-]`, length-capped, and never used as a path. Directories are mode
 700, files 600. **If `VIBE_TICKET_FILES_DIR` is unset the daemon stores nothing and returns
 `no_store`** (there is no default location).
+
+`author` must be a member of the server (else `forbidden`). **Quotas**, summed from stored
+attachments and checked before any bytes are read, return `quota`: total per ticket ≤
+`VIBE_TICKET_QUOTA_TICKET` (default 250 MB), and per server over a rolling 24 h ≤
+`VIBE_TICKET_QUOTA_DAY` (default 1 GB). A write error (for example disk full) closes the
+connection and deletes the partial file. Files that no `event.append` has claimed 1 h after
+upload are deleted (row and file) by the daemon's hourly timer.
 
 **One upload per connection.** The connection carrying bytes is a dedicated one (open a
 second connection per upload) and carries exactly one `attachment.put`. After the `ready`
@@ -173,7 +183,7 @@ project: 404. Discord IDs are snowflake strings (`^\d{17,20}$`), else 400.
 | Route | Body | Result |
 |---|---|---|
 | `GET /projects/:id/discord` | | `{guild: string or null, members: [{user, role}]}` |
-| `PUT /projects/:id/discord` | `{guild}` or `{guild: null}` | `{guild}`. 409 if that server is mapped to another project. `null` unmaps. Changing or removing the server drops its members. |
+| `PUT /projects/:id/discord` | `{guild}` or `{guild: null}` | `{guild}`. 409 if that server is mapped to another project. `null` unmaps. Changing or removing the server drops its members, and mapping a server always starts it with no members (stale roles from an earlier mapping are cleared). |
 | `PUT /projects/:id/discord/members/:user` | `{role: "owner" or "collaborator"}` | `{user, role}` (upsert). 409 if no server is mapped. |
 | `DELETE /projects/:id/discord/members/:user` | | 204, or 404 if not a member |
 
@@ -183,7 +193,7 @@ later step.
 ## Errors
 
 `bad_request`, `unknown_op`, `unknown_guild`, `forbidden`, `not_found`, `bad_transition`,
-`too_large`, `no_store`, `busy`, `triage_unavailable`, `rate_limited`, `internal`. Unknown
+`too_large`, `quota`, `no_store`, `busy`, `triage_unavailable`, `rate_limited`, `internal`. Unknown
 guild on any op means the bot should leave that server.
 
 ## Limits and logging
@@ -191,9 +201,14 @@ guild on any op means the bot should leave that server.
 - Rate caps: 60 requests/min per connection; triage 10/min across all connections;
   `rate_limited` beyond that.
 - Max 4 concurrent connections.
+- **Notes for the bot (B2).** Post to Discord with `allowed_mentions: {parse: []}`: titles and
+  summaries are attacker-controlled text and may contain `@everyone` / `@here`. Mirroring
+  traffic (`event.append` for every message) counts toward the 60/min per-connection cap, so
+  use a separate connection for mirroring and for control requests if needed (4 connections
+  in total, including the stream and any uploads).
 - Each op is audited in the `events` table (`discord.<op>`; guild, actor, result); ticket
-  text is not written to the audit log. Rate-limited and malformed lines are not audited, to
-  keep a flood from filling the table.
+  text is not written to the audit log. Replies with `rate_limited`, `bad_request` or
+  `unknown_op` are not audited, to keep a flood from filling the table.
 - All text from Discord is untrusted: stored as data, rendered in the app with limited
   markdown and a confirmation before links open (75 G6), and framed as data if a session ever
   reads it (`list_tickets` peer tool, in-process, not this socket).

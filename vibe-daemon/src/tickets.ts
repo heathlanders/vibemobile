@@ -4,6 +4,8 @@
 // network, a Task or a session. All ticket text is hostile (stored as data only).
 
 import { randomBytes } from "node:crypto";
+import { rmSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import type { DB } from "./db.js";
 
 export const STATES = [
@@ -170,6 +172,13 @@ export function createTicket(db: DB, t: NewTicket, at = nowIso()): { id: number;
   const slug = makeSlug(title);
   const state = t.state ?? "proposed";
   return db.transaction(() => {
+    if (t.originMsg) {
+      // The bot may retry after a timeout or restart: one ticket per Discord message.
+      const dup = db.prepare("SELECT id, number, slug FROM tickets WHERE project_id = ? AND origin_msg = ?").get(t.projectId, t.originMsg) as
+        | { id: number; number: number; slug: string }
+        | undefined;
+      if (dup) return dup;
+    }
     const { n } = db.prepare("SELECT COALESCE(MAX(number), 0) + 1 AS n FROM tickets WHERE project_id = ?").get(t.projectId) as {
       n: number;
     };
@@ -297,6 +306,28 @@ export function safeFileName(name: string): string {
   const base = String(name).split(/[\\/]/).pop() ?? "";
   const s = base.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
   return s.replace(/^\.+/, "") || "file";
+}
+
+const envBytes = (name: string, dflt: number) => {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : dflt;
+};
+/** Stored bytes allowed per ticket / per server per rolling 24 h (attachment.put -> `quota`). */
+export const ticketQuotaTicket = () => envBytes("VIBE_TICKET_QUOTA_TICKET", 250 * 1024 * 1024);
+export const ticketQuotaDay = () => envBytes("VIBE_TICKET_QUOTA_DAY", 1024 * 1024 * 1024);
+
+/** Files uploaded but never claimed by an event.append within 1 h are removed (files and rows). */
+export function purgeUnclaimedAttachments(db: DB, now = new Date()): number {
+  const dir = ticketFilesDir();
+  if (!dir) return 0;
+  const root = resolve(dir) + sep;
+  const cutoff = new Date(now.getTime() - 3600_000).toISOString();
+  const rows = db.prepare("SELECT id, path FROM ticket_attachments WHERE event_id IS NULL AND created_at < ?").all(cutoff) as { id: string; path: string }[];
+  for (const r of rows) {
+    if (resolve(r.path).startsWith(root)) rmSync(r.path, { force: true });
+    db.prepare("DELETE FROM ticket_attachments WHERE id = ?").run(r.id);
+  }
+  return rows.length;
 }
 
 export const randomPrefix = () => randomBytes(8).toString("hex");

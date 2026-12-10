@@ -66,3 +66,14 @@ test("validation: snowflakes, roles, 404 project, 409 when the server belongs to
   assert.equal((await put(`/projects/p1/discord/members/${U1}`, { role: "admin" })).statusCode, 400);
   assert.equal((await put(`/projects/p1/discord/members/${U1}`, {})).statusCode, 400);
 });
+
+test("re-mapping a server after its project was deleted does not resurrect old roles", async () => {
+  const { app, auth, db } = await setup();
+  const put = (url: string, payload: unknown) => app.inject({ method: "PUT", url, headers: auth, payload: payload as any });
+  await put("/projects/p1/discord", { guild: G1 });
+  await put(`/projects/p1/discord/members/${U1}`, { role: "owner" });
+  db.prepare("DELETE FROM projects WHERE id = 'p1'").run(); // cascades the mapping, leaves the members row
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM discord_members").get() as any).n, 1);
+  await put("/projects/p2/discord", { guild: G1 });
+  assert.deepEqual((await app.inject({ method: "GET", url: "/projects/p2/discord", headers: auth })).json(), { guild: G1, members: [] });
+});

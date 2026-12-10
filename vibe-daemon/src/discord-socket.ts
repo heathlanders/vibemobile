@@ -18,7 +18,8 @@ import { discordEvents, emitDiscordEvent, type DiscordEvent } from "./discord-ev
 import { triage } from "./triage.js";
 import {
   addEvent, autoCloseStale, changeState, createTicket, getTicket, mergeTickets, randomPrefix, safeFileName,
-  searchTickets, STATE_OPS, STATES, TYPES, ticketFileMax, ticketFilesDir, type Actor,
+  purgeUnclaimedAttachments, searchTickets, STATE_OPS, STATES, TYPES, ticketFileMax, ticketFilesDir, ticketQuotaDay,
+  ticketQuotaTicket, type Actor,
 } from "./tickets.js";
 
 export { emitDiscordEvent };
@@ -31,6 +32,7 @@ const MAX_CONNS = 4;
 const RATE_PER_MIN = 60;
 const TRIAGE_PER_MIN = 10;
 const BODY_TIMEOUT_MS = 30_000;
+const NOT_AUDITED = new Set(["rate_limited", "bad_request", "unknown_op"]);
 const PING_MS = 30_000;
 
 type Resp = Record<string, unknown>;
@@ -64,6 +66,7 @@ export type DiscordOpts = {
   maxConnections?: number;
   pingMs?: number;
   bodyTimeoutMs?: number;
+  writeFn?: typeof writeSync; // tests: simulate ENOSPC
 };
 export type DiscordSocket = { server: Server; ops: string[]; close(): Promise<void> };
 
@@ -180,15 +183,26 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
     "attachment.put": {
       schema: z
         .object({
-          guild: sf, number: num, name: z.string().min(1).max(300), size: z.number().int().min(1), bytes: z.number().int().optional(),
+          guild: sf, author: sf, number: num, name: z.string().min(1).max(300), size: z.number().int().min(1), bytes: z.number().int().optional(),
           mime: z.string().max(200),
         })
         .refine((v) => v.bytes === undefined || v.bytes === v.size),
       run: (c, a) => {
+        need(c.guild, a.author);
         const t = ticket(c, a.number);
         const dir = ticketFilesDir();
         if (!dir) throw new OpError("no_store");
         if (a.size > ticketFileMax()) throw new OpError("too_large");
+        // Quotas from what is already stored; checked before a single byte is read.
+        const stored = (sql: string, ...args: unknown[]) => (db.prepare(sql).get(...args) as { n: number }).n;
+        if (stored("SELECT COALESCE(SUM(size),0) AS n FROM ticket_attachments WHERE ticket_id = ?", t.id) + a.size > ticketQuotaTicket()) throw new OpError("quota");
+        const day = new Date(now().getTime() - 24 * 3600_000).toISOString();
+        if (
+          stored(
+            "SELECT COALESCE(SUM(a.size),0) AS n FROM ticket_attachments a JOIN tickets t ON t.id = a.ticket_id WHERE t.project_id = ? AND a.created_at >= ?",
+            c.projectId, day,
+          ) + a.size > ticketQuotaDay()
+        ) throw new OpError("quota");
         const seg = (s: string) => (/^\.*$/.test(s) ? "_" : s.replace(/[^A-Za-z0-9._-]/g, "_"));
         const path = join(dir, seg(c.projectId), String(t.number), `${randomPrefix()}-${safeFileName(a.name)}`);
         if (!resolve(path).startsWith(resolve(dir) + sep)) throw new OpError("bad_request");
@@ -210,11 +224,12 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
     },
     "outbox.ack": {
       schema: z
-        .object({ row: num, msg: sf.optional(), error: z.string().min(1).max(200).optional() })
+        .object({ guild: sf, row: num, msg: sf.optional(), error: z.string().min(1).max(200).optional() })
         .refine((v) => (v.msg === undefined) !== (v.error === undefined)),
-      guild: "none",
       run: (c, a) => {
-        const row = db.prepare("SELECT * FROM ticket_outbox WHERE id = ?").get(a.row) as
+        const row = db
+          .prepare("SELECT o.* FROM ticket_outbox o JOIN tickets t ON t.id = o.ticket_id WHERE o.id = ? AND t.project_id = ?")
+          .get(a.row, c.projectId) as
           | { id: number; ticket_id: number; text: string; state: string }
           | undefined;
         if (!row) throw new OpError("not_found");
@@ -303,9 +318,10 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
 
     const reply = (req: { id?: unknown; op?: unknown }, guild: string, actor: string, out: Resp | OpError) => {
       const id = typeof req.id === "string" ? req.id : undefined;
-      const op = typeof req.op === "string" && req.op in ops ? req.op : "unknown_op";
+      const op = typeof req.op === "string" && Object.hasOwn(ops, req.op) ? req.op : "unknown_op";
       const body = out instanceof OpError ? { id, ok: false, error: out.code } : { id, ok: true, ...out };
-      audit(op, guild, actor, out instanceof OpError ? out.code : "ok");
+      // Replies a client can produce at will are not audited: a flood must not fill the table.
+      if (!(out instanceof OpError && NOT_AUDITED.has(out.code))) audit(op, guild, actor, out instanceof OpError ? out.code : "ok");
       send(body);
       if (!(out instanceof OpError) && out.stream && !ping) {
         ping = setInterval(() => send({ event: "ping" }), o.pingMs ?? PING_MS);
@@ -336,7 +352,12 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
         audit("attachment.put", u.guild, "-", "long_body");
         return void socket.destroy(); // extra bytes: close and delete
       }
-      writeSync(u.fd, chunk);
+      try {
+        (o.writeFn ?? writeSync)(u.fd, chunk);
+      } catch {
+        audit("attachment.put", u.guild, "-", "write_error"); // ENOSPC etc.
+        return void socket.destroy(); // 'close' → cleanup deletes the partial file
+      }
       u.got += chunk.length;
       if (u.got < u.def.size) return;
       clearTimeout(u.timer);
@@ -459,6 +480,7 @@ export function startTicketAutoClose(db: DB, everyMs = 3600_000, now: () => Date
   const timer = setInterval(() => {
     try {
       runAutoClose(db, now());
+      purgeUnclaimedAttachments(db, now());
     } catch (e) {
       console.error("[vibe-daemon] ticket auto-close failed:", (e as Error)?.message ?? e);
     }

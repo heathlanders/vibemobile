@@ -133,3 +133,15 @@ test("triage.ts never imports the Claude Agent SDK", () => {
   const src = readFileSync(new URL("./triage.ts", import.meta.url), "utf8");
   assert.doesNotMatch(src, /claude-agent-sdk|from "\.\/claude|engine\.js|native/);
 });
+
+test("matches needs an open ref and done a closed one; a mismatch downgrades to new", async () => {
+  const db = setup();
+  const closed = createTicket(db, { projectId: "p1", type: "bug", title: "Login page broken", summary: "", text: "login" });
+  changeState(db, getTicket(db, "p1", closed.number)!, "force_close", "owner", "o");
+  const run = (verdict: string, ref: number) => triage(db, "p1", "login", { fetchFn: answer({ ...good, verdict, ref }) });
+  const pick = (r: any) => [r.verdict, r.ref];
+  assert.deepEqual(pick(await run("matches", 1)), ["matches", 1]); // #1 is open
+  assert.deepEqual(pick(await run("done", closed.number)), ["done", closed.number]);
+  assert.deepEqual(pick(await run("matches", closed.number)), ["new", null]); // a closed ticket can't be "matches"
+  assert.deepEqual(pick(await run("done", 1)), ["new", null]); // an open ticket can't be "done"
+});

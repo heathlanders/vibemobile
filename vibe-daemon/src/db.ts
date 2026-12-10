@@ -243,6 +243,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   state_changed_at    TEXT NOT NULL,
   UNIQUE (project_id, number)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_origin ON tickets(project_id, origin_msg) WHERE origin_msg IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS ticket_events (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,

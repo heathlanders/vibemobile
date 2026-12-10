@@ -111,7 +111,9 @@ export async function triage(db: DB, projectId: string, text: string, opts: Tria
     if (!parsed.success) return { ok: false, error: "triage_unavailable" };
     const v = parsed.data;
     // The model may only point at a number it was shown; anything else is a new ticket.
-    const usable = v.verdict !== "new" && candidates.some((c) => c.number === v.ref);
+    // `matches` must point at an open ticket and `done` at a closed one; otherwise we don't trust the advice.
+    const hit = candidates.find((c) => c.number === v.ref);
+    const usable = v.verdict !== "new" && !!hit && (v.verdict === "done") === TERMINAL.has(hit.state);
     return {
       ok: true,
       verdict: usable ? v.verdict : "new",

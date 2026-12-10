@@ -93,7 +93,7 @@ async function setup(o: DiscordOpts = {}) {
 }
 
 const create = (c: Client, over: Record<string, unknown> = {}) =>
-  c.call({ op: "ticket.create", guild: G1, author: COLLAB, type: "bug", title: "Fix the button", summary: "s", text: "body", origin_msg: MSG, ...over });
+  c.call({ op: "ticket.create", guild: G1, author: COLLAB, type: "bug", title: "Fix the button", summary: "s", text: "body", origin_msg: "50000000000" + String(++n).padStart(6, "0"), ...over });
 
 test("socket file is mode 600 and unlinks a stale file", async () => {
   const s = await setup();
@@ -248,13 +248,13 @@ test("outbox.list / outbox.ack are idempotent and write an outbox event", async 
     { id: 1, number: 1, text: "reply one", files: ["f"] },
     { id: 2, number: 1, text: "reply two", files: [] },
   ]);
-  assert.equal((await s.c.call({ op: "outbox.ack", row: 1 })).error, "bad_request"); // needs msg or error
-  assert.equal((await s.c.call({ op: "outbox.ack", row: 1, msg: MSG, error: "x" })).error, "bad_request");
-  assert.equal((await s.c.call({ op: "outbox.ack", row: 99, msg: MSG })).error, "not_found");
-  assert.equal((await s.c.call({ op: "outbox.ack", row: 1, msg: MSG })).ok, true);
-  assert.equal((await s.c.call({ op: "outbox.ack", row: 1, msg: MSG })).ok, true); // retry
-  assert.equal((await s.c.call({ op: "outbox.ack", row: 1, error: "late" })).ok, true); // no effect
-  assert.equal((await s.c.call({ op: "outbox.ack", row: 2, error: "channel gone" })).ok, true);
+  assert.equal((await s.c.call({ op: "outbox.ack", guild: G1, row: 1 })).error, "bad_request"); // needs msg or error
+  assert.equal((await s.c.call({ op: "outbox.ack", guild: G1, row: 1, msg: MSG, error: "x" })).error, "bad_request");
+  assert.equal((await s.c.call({ op: "outbox.ack", guild: G1, row: 99, msg: MSG })).error, "not_found");
+  assert.equal((await s.c.call({ op: "outbox.ack", guild: G1, row: 1, msg: MSG })).ok, true);
+  assert.equal((await s.c.call({ op: "outbox.ack", guild: G1, row: 1, msg: MSG })).ok, true); // retry
+  assert.equal((await s.c.call({ op: "outbox.ack", guild: G1, row: 1, error: "late" })).ok, true); // no effect
+  assert.equal((await s.c.call({ op: "outbox.ack", guild: G1, row: 2, error: "channel gone" })).ok, true);
   assert.deepEqual((await s.c.call({ op: "outbox.list", guild: G1 })).rows, []);
   const events = s.db.prepare("SELECT kind, text, msg_id FROM ticket_events WHERE ticket_id = ? AND kind = 'outbox'").all(t.id);
   assert.deepEqual(events, [{ kind: "outbox", text: "reply one", msg_id: MSG }]);
@@ -334,7 +334,7 @@ test("triage: members only, injected Ollama, unavailable when unset, global 10/m
 async function upload(s: Awaited<ReturnType<typeof setup>>, number: number, name: string, body: Buffer, meta: Record<string, unknown> = {}) {
   const c = await s.open();
   const id = "u" + ++n;
-  c.raw(JSON.stringify({ id, op: "attachment.put", guild: G1, number, name, size: body.length, bytes: body.length, mime: "image/png", ...meta }) + "\n");
+  c.raw(JSON.stringify({ id, op: "attachment.put", guild: G1, author: COLLAB, number, name, size: body.length, bytes: body.length, mime: "image/png", ...meta }) + "\n");
   await c.until(() => c.lines.some((l) => l.id === id));
   assert.deepEqual(c.lines[0], { id, ok: true, ready: true });
   c.raw(body);
@@ -373,7 +373,7 @@ test("attachment.put: too_large before any bytes, no_store when unset, bad metad
   const s = await setup();
   await create(s.c);
   const put = (extra: Record<string, unknown> = {}) =>
-    s.c.call({ op: "attachment.put", guild: G1, number: 1, name: "a.png", size: 10, mime: "image/png", ...extra });
+    s.c.call({ op: "attachment.put", guild: G1, author: COLLAB, number: 1, name: "a.png", size: 10, mime: "image/png", ...extra });
   delete process.env.VIBE_TICKET_FILES_DIR;
   assert.equal((await put()).error, "no_store");
   process.env.VIBE_TICKET_FILES_DIR = dir;
@@ -385,7 +385,7 @@ test("attachment.put: too_large before any bytes, no_store when unset, bad metad
   assert.equal((await put({ number: 9 })).error, "not_found");
   assert.deepEqual(filesUnder(dir), []);
   delete process.env.VIBE_TICKET_FILE_MAX;
-  assert.equal((await s.c.call({ op: "attachment.put", guild: G1, number: 1, name: "a", size: 25 * 1024 * 1024 + 1, mime: "x" })).error, "too_large");
+  assert.equal((await s.c.call({ op: "attachment.put", guild: G1, author: COLLAB, number: 1, name: "a", size: 25 * 1024 * 1024 + 1, mime: "x" })).error, "too_large");
   await s.stop();
   delete process.env.VIBE_TICKET_FILES_DIR;
 });
@@ -396,7 +396,7 @@ test("attachment.put: a long body closes the connection and deletes the file", a
   const s = await setup();
   await create(s.c);
   const c = await s.open();
-  c.raw(JSON.stringify({ id: "a", op: "attachment.put", guild: G1, number: 1, name: "a.bin", size: 5, mime: "x" }) + "\n");
+  c.raw(JSON.stringify({ id: "a", op: "attachment.put", guild: G1, author: COLLAB, number: 1, name: "a.bin", size: 5, mime: "x" }) + "\n");
   await c.until(() => c.lines.length === 1);
   c.raw(Buffer.from("123456")); // one byte too many
   await c.waitClosed();
@@ -405,7 +405,7 @@ test("attachment.put: a long body closes the connection and deletes the file", a
   assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM ticket_attachments").get() as any).n, 0);
   // extra bytes pipelined in the same write as the request line count too
   const c2 = await s.open();
-  c2.raw(JSON.stringify({ id: "b", op: "attachment.put", guild: G1, number: 1, name: "a.bin", size: 2, mime: "x" }) + "\n" + "toolong");
+  c2.raw(JSON.stringify({ id: "b", op: "attachment.put", guild: G1, author: COLLAB, number: 1, name: "a.bin", size: 2, mime: "x" }) + "\n" + "toolong");
   await c2.waitClosed();
   assert.deepEqual(filesUnder(dir), []);
   await s.stop();
@@ -418,7 +418,7 @@ test("attachment.put: a short body that stalls closes after the timeout and dele
   const s = await setup({ bodyTimeoutMs: 100 });
   await create(s.c);
   const c = await s.open();
-  c.raw(JSON.stringify({ id: "a", op: "attachment.put", guild: G1, number: 1, name: "a.bin", size: 10, mime: "x" }) + "\n");
+  c.raw(JSON.stringify({ id: "a", op: "attachment.put", guild: G1, author: COLLAB, number: 1, name: "a.bin", size: 10, mime: "x" }) + "\n");
   await c.until(() => c.lines.length === 1);
   c.raw(Buffer.from("abc"));
   await c.until(() => filesUnder(dir).length === 1); // partial is on disk
@@ -427,7 +427,7 @@ test("attachment.put: a short body that stalls closes after the timeout and dele
   assert.equal(c.lines.length, 1);
   // a client that just disconnects mid-body also leaves nothing behind
   const c2 = await s.open();
-  c2.raw(JSON.stringify({ id: "b", op: "attachment.put", guild: G1, number: 1, name: "b.bin", size: 10, mime: "x" }) + "\n");
+  c2.raw(JSON.stringify({ id: "b", op: "attachment.put", guild: G1, author: COLLAB, number: 1, name: "b.bin", size: 10, mime: "x" }) + "\n");
   await c2.until(() => c2.lines.length === 1);
   c2.raw(Buffer.from("abc"));
   c2.sock.destroy();
@@ -443,7 +443,7 @@ test("attachment.put: the upload connection is closed after the one reply", asyn
   const s = await setup();
   await create(s.c);
   const c = await s.open();
-  c.raw(JSON.stringify({ id: "a", op: "attachment.put", guild: G1, number: 1, name: "a", size: 2, mime: "x" }) + "\n");
+  c.raw(JSON.stringify({ id: "a", op: "attachment.put", guild: G1, author: COLLAB, number: 1, name: "a", size: 2, mime: "x" }) + "\n");
   await c.until(() => c.lines.length === 1);
   c.raw(Buffer.from("ok"));
   await c.until(() => c.lines.length === 2);
@@ -485,7 +485,7 @@ test("every op is audited with op, guild, actor, result and never ticket text", 
   await s.c.call({ op: "event.append", guild: G1, number: 1, author: OWNER, text: "SECRETREPLY", msg: MSG });
   await s.c.call({ op: "nope" });
   const rows = s.db.prepare("SELECT kind, detail FROM events WHERE kind LIKE 'discord.%' ORDER BY ts, rowid").all() as any[];
-  assert.deepEqual(rows.map((r) => r.kind), ["discord.ticket.create", "discord.ticket.state", "discord.event.append", "discord.unknown_op"]);
+  assert.deepEqual(rows.map((r) => r.kind), ["discord.ticket.create", "discord.ticket.state", "discord.event.append"]);
   assert.equal(rows[0].detail, `guild=${G1} actor=${COLLAB} result=ok`);
   assert.equal(rows[1].detail, `guild=${G1} actor=${COLLAB} result=forbidden`);
   assert.ok(!JSON.stringify(rows).includes("SECRET"));
@@ -518,4 +518,118 @@ test("closing the server removes the listener and stops timers", async () => {
   await s.ds.close();
   await sub.waitClosed();
   assert.equal(s.ds.server.listening, false);
+});
+
+// ---- review fixes ------------------------------------------------------------
+
+const auditCount = (db: DB) => (db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind LIKE 'discord.%'").get() as any).n;
+
+test("rate_limited, bad_request and unknown_op replies are not audited (a flood leaves the table flat)", async () => {
+  const s = await setup({ rateMax: 5 });
+  await s.c.call({ op: "server.lookup", guild: G1 });
+  const before = auditCount(s.db);
+  for (let i = 0; i < 20; i++) s.c.raw(i % 2 ? "garbage\n" : JSON.stringify({ id: "f" + i, op: i % 4 ? "constructor" : "member.role", guild: "1" }) + "\n");
+  await s.c.until(() => s.c.lines.length >= 21);
+  assert.ok(s.c.lines.some((l) => l.error === "rate_limited"));
+  assert.ok(s.c.lines.some((l) => l.error === "unknown_op"));
+  assert.ok(s.c.lines.some((l) => l.error === "bad_request"));
+  assert.equal(auditCount(s.db), before);
+  await s.stop();
+});
+
+test("attachment.put needs a member author", async () => {
+  process.env.VIBE_TICKET_FILES_DIR = mkdtempSync(join(tmp, "files-"));
+  const s = await setup();
+  await create(s.c);
+  const put = (extra: Record<string, unknown>) => s.c.call({ op: "attachment.put", guild: G1, number: 1, name: "a", size: 2, mime: "x", ...extra });
+  assert.equal((await put({ author: STRANGER })).error, "forbidden");
+  assert.equal((await put({})).error, "bad_request");
+  assert.equal((await put({ author: COLLAB })).ready, true);
+  await s.stop();
+  delete process.env.VIBE_TICKET_FILES_DIR;
+});
+
+test("attachment.put quotas: per ticket and per server per rolling day, before any bytes", async () => {
+  const dir = mkdtempSync(join(tmp, "files-"));
+  process.env.VIBE_TICKET_FILES_DIR = dir;
+  process.env.VIBE_TICKET_QUOTA_TICKET = "10";
+  process.env.VIBE_TICKET_QUOTA_DAY = "15";
+  let t = Date.parse("2026-12-10T00:00:00Z");
+  const s = await setup({ now: () => new Date(t) });
+  await create(s.c);
+  await create(s.c);
+  const put = (number: number, size: number) => s.c.call({ op: "attachment.put", guild: G1, author: COLLAB, number, name: "a", size, mime: "x" });
+  assert.equal((await upload(s, 1, "a", Buffer.alloc(6))).ok, true);
+  assert.equal((await put(1, 5)).error, "quota"); // ticket: 6 + 5 > 10
+  assert.equal((await upload(s, 2, "b", Buffer.alloc(8))).ok, true);
+  assert.equal((await put(2, 2)).error, "quota"); // day: 14 + 2 > 15 (the ticket alone would allow it)
+  t += 25 * 3600_000; // the rolling day moves on
+  assert.equal((await put(2, 2)).ready, true);
+  await s.stop();
+  for (const k of ["VIBE_TICKET_FILES_DIR", "VIBE_TICKET_QUOTA_TICKET", "VIBE_TICKET_QUOTA_DAY"]) delete process.env[k];
+});
+
+test("attachment.put: a write error (ENOSPC) deletes the partial file and drops the connection", async () => {
+  const dir = mkdtempSync(join(tmp, "files-"));
+  process.env.VIBE_TICKET_FILES_DIR = dir;
+  const s = await setup({
+    writeFn: () => {
+      throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+    },
+  });
+  await create(s.c);
+  const c = await s.open();
+  c.raw(JSON.stringify({ id: "a", op: "attachment.put", guild: G1, author: COLLAB, number: 1, name: "a", size: 4, mime: "x" }) + "\n");
+  await c.until(() => c.lines.length === 1);
+  c.raw(Buffer.from("ab"));
+  await c.waitClosed();
+  await c.until(() => filesUnder(dir).length === 0);
+  assert.equal(c.lines.length, 1); // no success reply
+  await s.stop();
+  delete process.env.VIBE_TICKET_FILES_DIR;
+});
+
+test("unclaimed attachments are purged after 1 h; claimed ones stay", async () => {
+  const dir = mkdtempSync(join(tmp, "files-"));
+  process.env.VIBE_TICKET_FILES_DIR = dir;
+  const s = await setup();
+  await create(s.c);
+  const a = await upload(s, 1, "a", Buffer.from("x"));
+  const b = await upload(s, 1, "b", Buffer.from("y"));
+  await s.c.call({ op: "event.append", guild: G1, number: 1, author: COLLAB, text: "t", files: [b.file] });
+  const { purgeUnclaimedAttachments } = await import("./tickets.js");
+  assert.equal(purgeUnclaimedAttachments(s.db, new Date(Date.now() + 30 * 60_000)), 0);
+  assert.equal(purgeUnclaimedAttachments(s.db, new Date(Date.now() + 2 * 3600_000)), 1);
+  assert.equal(s.db.prepare("SELECT 1 FROM ticket_attachments WHERE id = ?").get(a.file), undefined);
+  assert.ok(s.db.prepare("SELECT 1 FROM ticket_attachments WHERE id = ?").get(b.file));
+  assert.equal(filesUnder(dir).length, 1);
+  await s.stop();
+  delete process.env.VIBE_TICKET_FILES_DIR;
+});
+
+test("outbox.ack only acks rows of the guild's own project and needs guild", async () => {
+  const s = await setup();
+  await create(s.c);
+  s.db.prepare("INSERT INTO ticket_outbox (ticket_id, text, created_at) VALUES (?,?,?)").run(getTicket(s.db, "p1", 1)!.id, "r", "t");
+  assert.equal((await s.c.call({ op: "outbox.ack", guild: G2, row: 1, msg: MSG })).error, "not_found");
+  assert.equal((await s.c.call({ op: "outbox.ack", row: 1, msg: MSG })).error, "bad_request");
+  assert.equal((s.db.prepare("SELECT state FROM ticket_outbox").get() as any).state, "pending");
+  assert.equal((await s.c.call({ op: "outbox.ack", guild: G1, row: 1, msg: MSG })).ok, true);
+  await s.stop();
+});
+
+test("ticket.create is idempotent on origin_msg within a project", async () => {
+  const s = await setup();
+  const a = await create(s.c, { origin_msg: MSG });
+  const b = await create(s.c, { origin_msg: MSG, title: "Retry with other title" });
+  assert.deepEqual([b.number, b.slug], [a.number, a.slug]);
+  const other = await create(s.c, { origin_msg: "400000000000000002" });
+  assert.equal(other.number, a.number + 1);
+  const p2 = await s.c.call({ op: "ticket.create", guild: G2, author: OWNER, type: "bug", title: "t", summary: "", text: "x", origin_msg: MSG });
+  assert.equal(p2.number, 1); // same message id in another project is a different ticket
+  assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM tickets WHERE project_id = 'p1'").get() as any).n, 2);
+  const none1 = await create(s.c, { origin_msg: null });
+  const none2 = await create(s.c, { origin_msg: null });
+  assert.notEqual(none1.number, none2.number);
+  await s.stop();
 });

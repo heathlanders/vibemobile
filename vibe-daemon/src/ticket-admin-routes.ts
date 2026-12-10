@@ -45,7 +45,11 @@ export function registerTicketAdminRoutes(app: FastifyInstance, db: DB): void {
           db.prepare("DELETE FROM discord_servers WHERE project_id = ?").run(id);
           db.prepare("DELETE FROM discord_members WHERE guild_id = ?").run(old);
         }
-        if (guild) db.prepare("INSERT INTO discord_servers (guild_id, project_id, created_at) VALUES (?,?,?)").run(guild, id, new Date().toISOString());
+        if (guild) {
+          // Roles are never inherited from an earlier mapping of this server (e.g. one left behind by a deleted project).
+          db.prepare("DELETE FROM discord_members WHERE guild_id = ?").run(guild);
+          db.prepare("INSERT INTO discord_servers (guild_id, project_id, created_at) VALUES (?,?,?)").run(guild, id, new Date().toISOString());
+        }
       })();
       logEvent(db, "discord.map", device(req), `project=${id} guild=${guild ?? "none"}`);
     }
