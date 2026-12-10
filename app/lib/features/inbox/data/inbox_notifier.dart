@@ -71,6 +71,7 @@ class InboxNotifier extends Notifier<InboxState> {
   late final _Focus _observer = _Focus(_setFocus);
   bool _observing = false;
   StreamSubscription<bool>? _windowSub;
+  int _focusEvents = 0; // window focus events seen since start, to drop a stale initial result
   final _live = StreamController<InboxLive>.broadcast(sync: true);
 
   /// Live frames, after they were applied to [state].
@@ -100,7 +101,11 @@ class InboxNotifier extends Notifier<InboxState> {
       // Desktop: the window's own focus (lifecycle states don't track it reliably). Unknown
       // until asked, so fail open.
       _focused = true;
-      _windowSub = window.focusChanges.listen(_setFocus);
+      _focusEvents = 0;
+      _windowSub = window.focusChanges.listen((f) {
+        _focusEvents++;
+        _setFocus(f);
+      });
       unawaited(_initialFocus(window, _gen + 1));
     } else {
       final life = WidgetsBinding.instance.lifecycleState;
@@ -113,8 +118,10 @@ class InboxNotifier extends Notifier<InboxState> {
 
   Future<void> _initialFocus(DesktopWindow window, int gen) async {
     try {
+      final events = _focusEvents;
       final focused = await window.isFocused();
-      if (_alive(gen)) _setFocus(focused);
+      // An event that arrived while this was in flight is newer than the answer.
+      if (_alive(gen) && events == _focusEvents) _setFocus(focused);
     } catch (_) {} // unknown: stay focused (fail open)
   }
 

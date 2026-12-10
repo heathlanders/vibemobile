@@ -201,7 +201,7 @@ class PushService {
   static Future<void> _handleLaunch() async {
     final launch = await _local.getNotificationAppLaunchDetails();
     final r = launch?.notificationResponse;
-    if (launch?.didNotificationLaunchApp == true && r != null) unawaited(_onResponse(r));
+    if (launch?.didNotificationLaunchApp == true && r != null) unawaited(_onResponse(r, raise: false));
   }
 
   /// POST the current FCM token (startup, and right after pairing).
@@ -362,13 +362,14 @@ class PushService {
   }
 
   /// Body tap → open the target (and mark the row read); action tap → answer it over REST.
-  static Future<void> _onResponse(NotificationResponse r) async {
+  static Future<void> _onResponse(NotificationResponse r, {bool raise = true}) async {
     final p = NotePayload.decode(r.payload);
     if (p == null) return;
     await routeNoteResponse(
       p,
       typedAsAction: r.notificationResponseType == NotificationResponseType.selectedNotificationAction,
       windows: Platform.isWindows,
+      raise: raise,
       raiseWindow: raiseAppWindow,
       answer: () => answerFromAction(r),
       tapInbox: _tapInbox,

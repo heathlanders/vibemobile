@@ -176,18 +176,21 @@ bool isActionResponse(NotePayload p, {required bool typedAsAction, required bool
     p.action != null || (typedAsAction && !windows);
 
 /// Route a notification response. A button answers in place and never raises the window;
-/// a body tap raises it first (a no-op off the desktop), then opens the target.
+/// a body tap raises it first (a no-op off the desktop; skipped with [raise] false, the
+/// cold-start path: the OS fronts a fresh window and it has no first frame yet), then opens
+/// the target.
 Future<void> routeNoteResponse(
   NotePayload p, {
   required bool typedAsAction,
   required bool windows,
+  bool raise = true,
   required Future<void> Function() raiseWindow,
   required Future<void> Function() answer,
   required Future<void> Function(InboxRef) tapInbox,
   required void Function(String sessionId) openSession,
 }) async {
   if (isActionResponse(p, typedAsAction: typedAsAction, windows: windows)) return answer();
-  await raiseWindow();
+  if (raise) await raiseWindow();
   final ref = p.inbox;
   if (ref != null) return tapInbox(ref);
   openSession(p.sessionId);

@@ -246,8 +246,11 @@ check.
   lifecycle changes: `resumed` is `focused: true`; `inactive`, `hidden` and `paused` are
   `false`. Only changes are sent. On Windows and Linux the app lifecycle does not track
   window focus reliably, so the focus comes from the `window_manager` plugin instead: the
-  initial value is `isFocused()` (unknown means focused), then focus and restore are `true`
-  and blur and minimise are `false`. The phone keeps the lifecycle path.
+  initial value is `isFocused()` (unknown means focused), then focus is `true` and blur and
+  minimise are `false` (a restore alone is not focus: the OS may refuse the foreground).
+  A focus event that arrives while the initial `isFocused()` is pending wins over its
+  result. If the plugin fails to start, the lifecycle path is used. The phone keeps the
+  lifecycle path.
 - **Row text** is built on the client: a session row shows the session's title with the
   kind's phrase under it; other rows show the kind's phrase alone. `count` above 1 shows
   as `×N`, the age as `now`, `5m`, `3h`, `2d`. Unread rows are bold with a red icon.

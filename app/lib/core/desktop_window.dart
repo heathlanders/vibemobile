@@ -14,8 +14,9 @@ abstract class DesktopWindow {
   Future<void> show();
   Future<void> focus();
 
-  /// `true` when the window gains focus or is restored, `false` when it loses focus or is
-  /// minimised. May repeat a value; consumers send only changes.
+  /// `true` when the window gains focus, `false` when it loses focus or is minimised. A
+  /// restore is not a focus event (the OS may refuse the foreground), so it emits nothing.
+  /// May repeat a value; consumers send only changes.
   Stream<bool> get focusChanges;
 }
 
@@ -33,17 +34,22 @@ Future<void> Function() raiseAppWindow = () async {};
 /// The window of this process, set by [initDesktopWindow]; null on the phone.
 DesktopWindow? appWindow;
 
-/// Desktop only; call from `main` before `runApp`, never for the editor window.
+/// Desktop only; call from `main` before `runApp`, never for the editor window. Fail-soft:
+/// on any error [appWindow] stays null (the lifecycle focus path) and the raise a no-op.
 Future<void> initDesktopWindow() async {
   if (!isDesktop) return;
-  await windowManager.ensureInitialized();
-  final w = WindowManagerWindow();
-  appWindow = w;
-  raiseAppWindow = () async {
-    try {
-      await raiseWindow(w);
-    } catch (_) {}
-  };
+  try {
+    await windowManager.ensureInitialized();
+    final w = WindowManagerWindow();
+    appWindow = w;
+    raiseAppWindow = () async {
+      try {
+        await raiseWindow(w);
+      } catch (_) {}
+    };
+  } catch (_) {
+    appWindow = null;
+  }
 }
 
 class WindowManagerWindow with WindowListener implements DesktopWindow {
@@ -64,9 +70,6 @@ class WindowManagerWindow with WindowListener implements DesktopWindow {
 
   @override
   void onWindowMinimize() => _changes.add(false);
-
-  @override
-  void onWindowRestore() => _changes.add(true);
 
   @override
   Future<bool> isFocused() => windowManager.isFocused();

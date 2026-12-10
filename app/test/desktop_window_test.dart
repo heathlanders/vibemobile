@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibemobile/core/desktop_window.dart';
+import 'package:vibemobile/core/token_store.dart';
 import 'package:vibemobile/features/inbox/data/inbox_notifier.dart';
 import 'package:vibemobile/features/notifications/domain/inbox_push.dart';
 import 'package:vibemobile/features/notifications/domain/push_note.dart';
@@ -36,6 +37,12 @@ class FakeWindow implements DesktopWindow {
   Future<void> show() async => calls.add('show');
   @override
   Future<void> focus() async => calls.add('focus');
+}
+
+class _PendingWindow extends FakeWindow {
+  final gate = Completer<bool>();
+  @override
+  Future<bool> isFocused() => gate.future;
 }
 
 class _ThrowingWindow extends FakeWindow {
@@ -101,6 +108,46 @@ void main() {
       expect(connector.last.focus, [false]);
     });
 
+    test('a focus event while isFocused() is pending beats its stale result', () async {
+      final w = _PendingWindow();
+      await started(w);
+      w.emit(false); // blur arrives first
+      w.gate.complete(true); // the older answer says focused
+      await settle();
+      expect(connector.last.focus, [true, false]);
+    });
+
+    test('a pending isFocused() with no event still applies', () async {
+      final w = _PendingWindow();
+      await started(w);
+      w.gate.complete(false);
+      await settle();
+      expect(connector.last.focus, [true, false]);
+    });
+
+    test('a restore without a following focus stays unfocused', () async {
+      final w = FakeWindow();
+      await started(w);
+      w.emit(false); // minimise
+      await w.restore(); // un-minimised, but the OS never focused it: no event
+      await settle();
+      expect(connector.last.focus, [true, false]);
+    });
+
+    test('a re-start: the old connection gets nothing, the new one exactly one frame', () async {
+      final w = FakeWindow();
+      await started(w);
+      final old = connector.last;
+      container.read(inboxProvider.notifier).start(const Creds('https://box.tailnet.ts.net', 'other-token'));
+      await settle();
+      final fresh = connector.last;
+      expect(fresh, isNot(same(old)));
+      final before = old.focus.length;
+      w.emit(false);
+      expect(old.focus.length, before);
+      expect(fresh.focus, [true, false]);
+    });
+
     test('an unknown initial focus fails open', () async {
       await started(_ThrowingWindow());
       expect(connector.last.focus, [true]);
@@ -137,6 +184,25 @@ void main() {
     test('an Android or Linux button (typed action) answers and does not raise', () async {
       await route(body, typed: true);
       expect(log, ['answer']);
+    });
+
+    test('a Linux body tap on a permission payload raises and opens, not answers', () async {
+      await route(body, typed: false);
+      expect(log, ['raise', 'tap:i1']);
+    });
+
+    test('the cold-start launch path opens without raising the window', () async {
+      await routeNoteResponse(
+        body,
+        typedAsAction: true,
+        windows: true,
+        raise: false,
+        raiseWindow: () async => log.add('raise'),
+        answer: () async => log.add('answer'),
+        tapInbox: (r) async => log.add('tap:${r.id}'),
+        openSession: (s) => log.add('open:$s'),
+      );
+      expect(log, ['tap:i1']);
     });
 
     test('a body tap on a row-less note raises, then opens the session', () async {
