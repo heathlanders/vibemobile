@@ -11,7 +11,7 @@ const snap = (channels: Chan[] = [], roles = [EVERYONE]): Snapshot => ({ guildId
 
 const PERSON = bits(P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles, P.EmbedLinks);
 const DENY = bits(P.ViewChannel, P.CreatePublicThreads, P.CreatePrivateThreads);
-const BOT_CAT = bits(P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles, P.ReadMessageHistory, P.ManageMessages, P.ManageChannels, P.ManageThreads);
+const BOT_CAT = bits(P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles, P.ReadMessageHistory, P.ManageMessages, P.PinMessages, P.ManageChannels, P.ManageThreads);
 const BOT_TOP = bits(P.ViewChannel, P.SendMessages, P.EmbedLinks, P.ReadMessageHistory);
 const good = (bot: bigint): Ow[] => [
   { id: G, type: 0, allow: 0n, deny: DENY },
@@ -91,7 +91,7 @@ test("duplicate name and wrong type are errors", () => {
 });
 
 test("verify: each forbidden server-wide perm fails, via @everyone and via bot role", () => {
-  for (const name of ["Administrator", "ManageRoles", "ManageChannels", "ManageMessages", "ManageThreads"] as const) {
+  for (const name of ["Administrator", "ManageRoles", "ManageChannels", "ManageMessages", "ManageThreads", "PinMessages"] as const) {
     const viaEveryone = verify(snap(goodGuild(), [{ ...EVERYONE, permissions: P[name] }]), []);
     assert.ok(viaEveryone.failures.some((f) => f.includes(name)), name);
     const roles = [EVERYONE, { id: BOT_ROLE, name: "bot", permissions: P[name] }];
@@ -122,6 +122,14 @@ test("warnings: role view overwrite, child channels, top-level under category", 
   assert.ok(w.includes(`role overwrite ${OTHER_ROLE}`));
   assert.ok(w.includes("ticket-1") && w.includes("not synced"));
   assert.ok(w.includes("ticket-log sits under"));
+});
+
+test("warnings: @everyone view overwrite is fixed by the plan, not warned", () => {
+  const g = goodGuild();
+  g[0].overwrites = g[0].overwrites.map((o) => (o.id === G ? { ...o, allow: P.ViewChannel, deny: 0n } : o));
+  const plan = computePlan(snap(g));
+  assert.ok(!plan.warnings.some((w) => w.includes("role overwrite")));
+  assert.ok(plan.steps.some((s) => s.kind === "overwrite" && s.next.id === G && (s.next.deny & P.ViewChannel) !== 0n));
 });
 
 test("overwritesEqual is order independent", () => {

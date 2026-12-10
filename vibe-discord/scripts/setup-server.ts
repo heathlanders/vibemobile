@@ -27,12 +27,12 @@ export type Plan = { errors: string[]; steps: Step[]; warnings: string[]; notes:
 const SNOWFLAKE = /^\d{17,20}$/;
 const CATEGORIES = ["BUGS", "FEATURES", "UPDATES"];
 const TOP = ["intake", "ticket-log"];
-const FORBIDDEN = ["Administrator", "ManageRoles", "ManageChannels", "ManageMessages", "ManageThreads"] as const;
+const FORBIDDEN = ["Administrator", "ManageRoles", "ManageChannels", "ManageMessages", "ManageThreads", "PinMessages"] as const;
 const bits = (...b: bigint[]) => b.reduce((a, x) => a | x, 0n);
 
 const EVERYONE_DENY = bits(P.ViewChannel, P.CreatePublicThreads, P.CreatePrivateThreads);
 const PERSON_ALLOW = bits(P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles, P.EmbedLinks);
-const BOT_CATEGORY = bits(P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles, P.ReadMessageHistory, P.ManageMessages, P.ManageChannels, P.ManageThreads);
+const BOT_CATEGORY = bits(P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles, P.ReadMessageHistory, P.ManageMessages, P.PinMessages, P.ManageChannels, P.ManageThreads);
 const BOT_TOP = bits(P.ViewChannel, P.SendMessages, P.EmbedLinks, P.ReadMessageHistory);
 
 // ---- pure logic ----
@@ -144,7 +144,7 @@ function warn(plan: Plan, s: Snapshot, found: Map<string, Chan>) {
   }
   for (const [name, ch] of found) {
     for (const o of ch.overwrites) {
-      if (o.type === 0 && o.allow & P.ViewChannel) plan.warnings.push(`role overwrite ${o.id} on ${name} allows ViewChannel`);
+      if (o.type === 0 && o.id !== s.guildId && o.allow & P.ViewChannel) plan.warnings.push(`role overwrite ${o.id} on ${name} allows ViewChannel`);
     }
   }
   for (const name of TOP) {
@@ -250,7 +250,7 @@ async function botRoles(rest: REST, guild: string, botId: string): Promise<strin
 async function runPlan(rest: REST, args: Args, botId: string): Promise<number> {
   const plan = computePlan(await readSnapshot(rest, args, botId));
   printPlan(plan);
-  if (plan.errors.length) return args.mode === "dry" ? 0 : 1;
+  if (plan.errors.length) return 1;
   if (args.mode === "dry") return 0;
   for (const st of plan.steps) {
     await applyStep(rest, args.guild, st);

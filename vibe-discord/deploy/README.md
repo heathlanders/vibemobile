@@ -76,7 +76,7 @@ app-only). The bot leaves any server the daemon does not know.
 never logs in to the gateway). It reads `DISCORD_TOKEN` from `~/.config/vibe-discord.env`. It
 creates what is missing, merges only the overwrites for @everyone, the bot and the given people,
 and never deletes or renames anything. While it runs, the bot needs server-wide Manage Channels
-and Manage Roles.
+and Manage Roles, plus Pin Messages (a bot can only grant overwrite bits it holds).
 
     npx tsx scripts/setup-server.ts --guild <server-id> --owner <user-id> [--collaborator <user-id> ...] [mode]
 
@@ -85,12 +85,12 @@ Modes (mutually exclusive):
 - (none) dry run: print the plan and warnings, change nothing.
 - `--apply`: perform the plan, re-read, print the result.
 - `--verify`: read-only; exit 1 if the bot still has Administrator, Manage Roles, Manage Channels,
-  Manage Messages or Manage Threads server-wide, or if the layout drifted.
+  Manage Messages, Manage Threads or Pin Messages server-wide, or if the layout drifted.
 - `--selftest` (needs only `--guild`): create a temporary channel under `BUGS` with no
   overwrites, check it inherits them, send and pin a message, then delete it.
 
-Order: dry run, `--apply`, the owner removes Manage Roles, Manage Channels, Manage Messages and
-Manage Threads from the bot's server role, `--verify`, `--selftest`. Do not start the bot before
+Order: dry run (exits 1 on a duplicate or wrong-type name), `--apply`, the owner removes Manage
+Roles, Manage Channels, Manage Messages, Manage Threads and Pin Messages from the bot's server role, `--verify`, `--selftest`. Do not start the bot before
 the server is mapped to a project in the app (the bot leaves unknown servers).
 
 ## Behaviour notes
