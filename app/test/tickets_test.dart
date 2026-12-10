@@ -12,6 +12,7 @@ import 'package:vibemobile/features/tickets/data/attachment_saver.dart';
 import 'package:vibemobile/features/tickets/data/discord_admin_api.dart';
 import 'package:vibemobile/features/tickets/data/ticket_api.dart';
 import 'package:vibemobile/features/tickets/domain/limited_markdown.dart';
+import 'package:vibemobile/features/tickets/domain/punycode.dart';
 import 'package:vibemobile/features/tickets/domain/ticket.dart';
 import 'package:vibemobile/features/tickets/presentation/discord_admin_screen.dart';
 import 'package:vibemobile/features/tickets/presentation/limited_markdown_view.dart';
@@ -141,6 +142,35 @@ void main() {
       expect(isTappableUrl('https:///nohost'), isFalse);
     });
 
+    test('unmatched openers parse in linear time and still render', () {
+      for (final unit in ['*a *', '_a _', '**a **', '`a', 'x\n`', ') ']) {
+        final hostile = List.filled(20000 ~/ unit.length + 1, unit).join().substring(0, 20000);
+        final sw = Stopwatch()..start();
+        final blocks = parseLimitedMarkdown(hostile);
+        sw.stop();
+        // Generous: the point is to catch quadratic growth (it was ~380 ms AOT, far more in a test VM).
+        expect(sw.elapsedMilliseconds, lessThan(1000), reason: 'unit "$unit"');
+        expect(blocks, isNotEmpty);
+      }
+      final url = 'https://a.example/${')' * 19000}';
+      final sw = Stopwatch()..start();
+      parseLimitedMarkdown(url);
+      expect(sw.elapsedMilliseconds, lessThan(1000));
+    });
+
+    testWidgets('a 20000-character hostile text still renders', (tester) async {
+      final hostile = List.filled(5000, '*a *').join();
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(child: LimitedMarkdown(hostile)))));
+      expect(find.byType(RichText), findsWidgets);
+      expect(tester.takeException(), isNull);
+    });
+
+    test('the cached parse returns the same blocks for the same text', () {
+      final a = parseLimitedMarkdownCached('same **text**');
+      expect(identical(a, parseLimitedMarkdownCached('same **text**')), isTrue);
+      expect(identical(a, parseLimitedMarkdownCached('other')), isFalse);
+    });
+
     test('hostile input does not crash or hang', () {
       final sw = Stopwatch()..start();
       for (final s in [
@@ -199,6 +229,56 @@ void main() {
       await confirmAndOpenUrl(ctx, 'javascript:alert(1)');
       await tester.pump();
       expect(find.text('Open this link?'), findsNothing);
+    });
+  });
+
+  group('punycode', () {
+    test('RFC 3492 and well-known vectors', () {
+      expect(punycodeEncode('bücher'), 'bcher-kva');
+      expect(punycodeEncode('münchen'), 'mnchen-3ya');
+      expect(punycodeEncode('日本語'), 'wgv71a119e');
+      expect(punycodeEncode('☃'), 'n3h');
+      expect(punycodeEncode('ドメイン名例'), 'eckwd4c7cu47r2wf');
+      expect(punycodeEncode('abc'), 'abc-');
+    });
+
+    test('host to ASCII: only non-ASCII labels change', () {
+      expect(hostToAscii('www.bücher.de'), 'www.xn--bcher-kva.de');
+      expect(hostToAscii('例え.jp'), startsWith('xn--'));
+      expect(hostToAscii('plain.example'), 'plain.example');
+    });
+
+    test('lookalikeHost: non-ASCII hosts are spelled out; ASCII hosts return null', () {
+      expect(lookalikeHost('https://user:pw@bücher.de:8443/x?y#z'), 'xn--bcher-kva.de');
+      expect(lookalikeHost('https://b%C3%BCcher.de/'), 'xn--bcher-kva.de');
+      expect(lookalikeHost('https://\u0430pple.com/login'), startsWith('xn--'));
+      expect(lookalikeHost('https://example.com/ü'), isNull); // non-ASCII in the path is not the host
+      expect(lookalikeHost('https://example.com/'), isNull);
+      expect(lookalikeHost('https://exa%41mple.com/'), isNull);
+    });
+  });
+
+  group('inline image gate', () {
+    test('16 megapixels and 8192 per side', () {
+      expect(inlineImageAllowed(800, 600), isTrue);
+      expect(inlineImageAllowed(4000, 4000), isTrue);
+      expect(inlineImageAllowed(4001, 4000), isFalse); // over 16 MP
+      expect(inlineImageAllowed(20000, 20000), isFalse);
+      expect(inlineImageAllowed(800, 200000), isFalse);
+      expect(inlineImageAllowed(8193, 10), isFalse);
+      expect(inlineImageAllowed(0, 10), isFalse);
+    });
+
+    testWidgets('the header size of a real PNG is read without decoding', (tester) async {
+      // A 1x1 PNG.
+      final png = Uint8List.fromList(const [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89,
+        0, 0, 0, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xff, 0xff, 0x3f, 0, 5, 0xfe, 2, 0xfe, 0xa7, 0x35, 0x81, 0x84,
+        0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+      ]);
+      final size = await tester.runAsync(() => readImageSize(png));
+      expect(size, (1, 1));
+      expect(await tester.runAsync(() => readImageSize(Uint8List.fromList([1, 2, 3]))), isNull);
     });
   });
 
@@ -343,6 +423,48 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: TicketDetailScreen(creds: testCreds, ticketId: 9, api: FakeTicketApi(), members: const {})));
       await tester.pumpAndSettle();
       expect(find.text('Ticket not found'), findsOneWidget);
+    });
+  });
+
+  group('link dialog and lazy attachments', () {
+    testWidgets('a look-alike host shows its punycode and a warning', (tester) async {
+      late BuildContext ctx;
+      await tester.pumpWidget(MaterialApp(home: Builder(builder: (c) {
+        ctx = c;
+        return const SizedBox();
+      })));
+      final done = confirmAndOpenUrl(ctx, 'https://b\u00fccher.de/login');
+      await tester.pumpAndSettle();
+      expect(find.text('Host: xn--bcher-kva.de'), findsOneWidget);
+      expect(find.textContaining('non-Latin characters'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      await done;
+      final plain = confirmAndOpenUrl(ctx, 'https://example.com/');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Host:'), findsNothing);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      await plain;
+    });
+
+    testWidgets('only the images near the top are fetched on open', (tester) async {
+      final api = FakeTicketApi()
+        ..detail = {
+          'ticket': {...rowJson(7, 'approved'), 'projectId': 'p1', 'summary': '', 'text': 'x', 'author': null, 'links': {}},
+          'events': [
+            for (var i = 1; i <= 40; i++)
+              {'id': i, 'kind': 'message', 'author': null, 'text': 'row $i', 'files': ['f$i'], 'createdAt': '2026-12-02T10:00:00Z'},
+          ],
+          'hasMore': false,
+          'attachments': [
+            for (var i = 1; i <= 40; i++) {'id': 'f$i', 'name': 'a$i.png', 'size': 10, 'mime': 'image/png', 'eventId': i},
+          ],
+        };
+      await tester.pumpWidget(MaterialApp(home: TicketDetailScreen(creds: testCreds, ticketId: 7, api: api, members: const {})));
+      await tester.pumpAndSettle();
+      final fetched = api.calls.where((c) => c.startsWith('attachment')).length;
+      expect(fetched, lessThan(40));
     });
   });
 

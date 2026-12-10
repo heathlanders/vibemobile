@@ -253,8 +253,9 @@ guild on any op means the bot should leave that server.
   deleted by the daemon. The hourly ticket timer sums `ticket_attachments.size`; at or above
   `VIBE_TICKET_FILES_WARN` bytes (default 5 GB = 5 x 1024^3) and with no open inbox row for it,
   it raises one `system_alert` (target `system`, `targetId` `ticket_files`, no project).
-  It does not raise it again while that row is open (even if read or snoozed); once the owner
-  marks it done, the next hourly check can raise a new one if the total is still over.
+  It is raised only if no row for it exists at all, open or done. A dismissed (done) row stays
+  for 30 days before the inbox purge removes it, so after a dismissal the owner gets at most
+  one reminder a month while the total stays over.
 - Each op is audited in the `events` table (`discord.<op>`; guild, actor, result); ticket
   text is not written to the audit log. Replies with `rate_limited`, `bad_request` or
   `unknown_op` are not audited, to keep a flood from filling the table.

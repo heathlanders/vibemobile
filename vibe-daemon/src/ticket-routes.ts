@@ -16,13 +16,14 @@ const FILE_ID = /^[A-Za-z0-9-]{1,64}$/;
 
 type Row = {
   id: number; project_id: string; number: number; type: string; state: string; title: string; created_at: string;
-  updated_at: string; merged_into: number | null; channel_id: string | null; last_state: string | null;
+  updated_at: string; merged_into: number | null; channel_id: string | null; still_broken: number;
 };
 
-const LIST_COLS = `t.id, t.project_id, t.number, t.type, t.state, t.title, t.created_at, t.updated_at, t.merged_into, t.channel_id,
-  (SELECT e.text FROM ticket_events e WHERE e.ticket_id = t.id AND e.kind = 'state' ORDER BY e.id DESC LIMIT 1) AS last_state`;
+const LIST_COLS = `t.id, t.project_id, t.number, t.type, t.state, t.title, t.created_at, t.updated_at, t.merged_into, t.channel_id, t.still_broken`;
 
-const stillBroken = (r: Row) => r.state === "in_progress" && r.last_state === "still_broken";
+// Kept on the ticket row (set by the still_broken transition, cleared on leaving in_progress), not
+// derived from events, which a merge moves between tickets.
+const stillBroken = (r: Row) => r.state === "in_progress" && r.still_broken === 1;
 const listRow = (r: Row) => ({
   id: r.id, number: r.number, type: r.type, state: r.state, title: r.title, createdAt: r.created_at, updatedAt: r.updated_at,
   mergedInto: r.merged_into, hasChannel: r.channel_id !== null, stillBroken: stillBroken(r),

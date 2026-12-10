@@ -18,7 +18,7 @@ import { discordEvents, emitDiscordEvent, type DiscordEvent } from "./discord-ev
 import { triage } from "./triage.js";
 import {
   addEvent, autoCloseStale, changeState, createTicket, getTicket, mergeTickets, randomPrefix, safeFileName,
-  checkTicketFilesSize, purgeUnclaimedAttachments, searchTickets, STATE_OPS, STATES, TYPES, ticketFileMax, ticketFilesDir, ticketQuotaDay,
+  checkTicketFilesSize, purgeUnclaimedAttachments, raiseReply, searchTickets, STATE_OPS, STATES, TYPES, ticketFileMax, ticketFilesDir, ticketQuotaDay,
   ticketQuotaTicket, type Actor,
 } from "./tickets.js";
 
@@ -170,7 +170,7 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
       run: (c, a) => {
         need(c.guild, a.author);
         const t = ticket(c, a.number);
-        return db.transaction(() => {
+        const out = db.transaction(() => {
           // A mirrored message is stored once: a bot retry gets the existing event back (its files stay unclaimed and are purged).
           if (a.kind === "message" && a.msg) {
             const dup = db.prepare("SELECT id FROM ticket_events WHERE ticket_id = ? AND msg_id = ? AND kind = 'message'").get(t.id, a.msg) as { id: number } | undefined;
@@ -183,6 +183,9 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
           for (const f of a.files as string[]) db.prepare("UPDATE ticket_attachments SET event_id = ? WHERE id = ?").run(id, f);
           return { event: id };
         })();
+        // After the commit: a notification must not be raised for a write that could still roll back.
+        if (a.kind === "message" && !("dup" in out)) raiseReply(db, t.id, a.author);
+        return out;
       },
     },
     "event.missing": {
@@ -496,9 +499,13 @@ export function startTicketAutoClose(db: DB, everyMs = 3600_000, now: () => Date
     try {
       runAutoClose(db, now());
       purgeUnclaimedAttachments(db, now());
-      checkTicketFilesSize(db); // 75 G7: warn once while the row is open
     } catch (e) {
       console.error("[vibe-daemon] ticket auto-close failed:", (e as Error)?.message ?? e);
+    }
+    try {
+      checkTicketFilesSize(db); // 75 G7; its own try so one failure skips nothing else
+    } catch (e) {
+      console.error("[vibe-daemon] ticket files size check failed:", (e as Error)?.message ?? e);
     }
   }, everyMs);
   timer.unref();

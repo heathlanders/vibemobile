@@ -137,8 +137,12 @@ Answers still use the existing routes (`POST /sessions/:id/permission`,
 - **Auto-done points today.** Ticket kinds: see Targets today. `permission`: the last waiting request is answered,
   denied, times out, is flushed by switching to auto mode, or the session stops.
   `question`: the last waiting AskUserQuestion / plan dialog is answered or cancelled.
-  `merge_ready`: rejected (and every row of that merge when approved). Other kinds have
-  no auto-done yet; the owner clears them with `done`.
+  `merge_ready`: rejected (and every row of that merge when approved). `ticket_reply`: none;
+  a collaborator reply on a ticket that is already closed or merged still opens the row, and
+  the owner clears it. The ticket files size warning (`system_alert`, `ticket_files`) is not
+  raised again while any row for it exists, open or done; after a `done` it returns only
+  once the purge has removed the row (30 days). Other kinds have no auto-done yet; the owner
+  clears them with `done`.
 - **Owner's own reject.** Rejecting a merge from the app resolves its `merge_ready` row
   and writes no `merge_bounced` row, so no push. A bounce the owner did not cause (rebase
   conflict, failed tests, internal error) resolves `merge_ready` and writes `merge_bounced`.

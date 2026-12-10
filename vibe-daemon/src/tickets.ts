@@ -171,15 +171,19 @@ export function addEvent(
   const info = db
     .prepare("INSERT INTO ticket_events (ticket_id, kind, author, text, msg_id, files, created_at) VALUES (?,?,?,?,?,?,?)")
     .run(ticketId, e.kind, e.author ?? null, e.text ?? null, e.msg ?? null, e.files?.length ? JSON.stringify(e.files) : null, at);
-  const id = Number(info.lastInsertRowid);
-  if (e.kind === "message" && e.author) {
-    // A collaborator's message is news for the owner (feed row, stacks per ticket).
-    const t = db
-      .prepare("SELECT id, project_id, COALESCE(guild_id, (SELECT guild_id FROM discord_servers s WHERE s.project_id = tickets.project_id)) AS g FROM tickets WHERE id = ?")
-      .get(ticketId) as (TicketRef & { g: string | null }) | undefined;
-    if (t && memberRole(db, t.g, e.author) === "collaborator") raise(db, t, "ticket_reply", false);
-  }
-  return id;
+  return Number(info.lastInsertRowid);
+}
+
+/**
+ * A collaborator's new `message` event is news for the owner (feed row, stacks per ticket).
+ * Call it after the event's transaction has committed, and only for a new event (not a
+ * duplicate mirror, `note` or edit). The row has no auto-done on a closed ticket: the owner clears it.
+ */
+export function raiseReply(db: DB, ticketId: number, author: string): void {
+  const t = db
+    .prepare("SELECT id, project_id, COALESCE(guild_id, (SELECT guild_id FROM discord_servers s WHERE s.project_id = tickets.project_id)) AS g FROM tickets WHERE id = ?")
+    .get(ticketId) as (TicketRef & { g: string | null }) | undefined;
+  if (t && memberRole(db, t.g, author) === "collaborator") raise(db, t, "ticket_reply", false);
 }
 
 export type NewTicket = {
@@ -244,7 +248,9 @@ export function changeState(db: DB, ticket: Ticket, op: StateOp | "auto_close", 
   const plan = planTransition(ticket.state, op, actor);
   if (!plan.ok) return plan;
   db.transaction(() => {
-    db.prepare("UPDATE tickets SET state = ?, updated_at = ?, state_changed_at = ? WHERE id = ?").run(plan.to, at, at, ticket.id);
+    db.prepare("UPDATE tickets SET state = ?, still_broken = ?, updated_at = ?, state_changed_at = ? WHERE id = ?").run(
+      plan.to, op === "still_broken" ? 1 : 0, at, at, ticket.id,
+    );
     addEvent(db, ticket.id, { kind: "state", author: who, text: plan.label }, at);
   })();
   const own = OWNER.includes(actor);
@@ -288,7 +294,7 @@ export function mergeTickets(db: DB, projectId: string, from: number, into: numb
   const r = db.transaction((): MergeResult => {
     const moved = db.prepare("UPDATE ticket_events SET ticket_id = ? WHERE ticket_id = ?").run(b.id, a.id).changes;
     db.prepare("UPDATE ticket_attachments SET ticket_id = ? WHERE ticket_id = ?").run(b.id, a.id);
-    db.prepare("UPDATE tickets SET state = 'merged', merged_into = ?, updated_at = ?, state_changed_at = ? WHERE id = ?").run(
+    db.prepare("UPDATE tickets SET state = 'merged', still_broken = 0, merged_into = ?, updated_at = ?, state_changed_at = ? WHERE id = ?").run(
       into, at, at, a.id,
     );
     addEvent(db, a.id, { kind: "merge", author: who, text: `merged into #${into}` }, at);
@@ -385,11 +391,15 @@ export function purgeUnclaimedAttachments(db: DB, now = new Date()): number {
 /** Bytes stored in the ticket-files dir before the Inbox warns (75 G7). Nothing is ever deleted for it. */
 export const ticketFilesWarn = () => envBytes("VIBE_TICKET_FILES_WARN", 5 * 1024 ** 3);
 
-/** Hourly: raise one `system_alert` (target `system`/`ticket_files`) when stored files pass the warning size. */
+/**
+ * Hourly: raise one `system_alert` (target `system`/`ticket_files`) when stored files pass the warning size.
+ * Only if no row for it exists at all, open or done: a dismissed warning comes back once its done
+ * row has been purged (30 days), so at most one reminder a month.
+ */
 export function checkTicketFilesSize(db: DB): boolean {
   const { n } = db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM ticket_attachments").get() as { n: number };
   if (n < ticketFilesWarn()) return false;
-  if (db.prepare("SELECT 1 FROM inbox WHERE target_kind = 'system' AND target_id = 'ticket_files' AND kind = 'system_alert' AND done_at IS NULL").get()) return false;
+  if (db.prepare("SELECT 1 FROM inbox WHERE target_kind = 'system' AND target_id = 'ticket_files' AND kind = 'system_alert'").get()) return false;
   notifySystem(db, "system_alert", "ticket_files");
   return true;
 }

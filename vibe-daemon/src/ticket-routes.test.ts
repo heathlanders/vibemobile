@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { openDb, type DB } from "./db.js";
 import { buildApp } from "./app.js";
 import { createPairingCode } from "./auth.js";
-import { addEvent, changeState, checkTicketFilesSize, createTicket, mergeTickets, ticketPush, type Actor, type StateOp } from "./tickets.js";
+import { addEvent, changeState, checkTicketFilesSize, createTicket, mergeTickets, raiseReply, ticketPush, type Actor, type StateOp } from "./tickets.js";
 import { runAutoClose } from "./discord-socket.js";
 
 const G = "100000000000000001", OWN = "200000000000000001", COL = "200000000000000002";
@@ -31,6 +31,11 @@ const step = (db: DB, id: number, op: StateOp, actor: Actor, who = OWN) => {
   const t = db.prepare("SELECT * FROM tickets WHERE id = ?").get(id) as any;
   const r = changeState(db, t, op, actor, who);
   assert.ok(r.ok, `${op}: ${JSON.stringify(r)}`);
+};
+// A mirrored collaborator message: the event, then the reply row (as event.append does after its commit).
+const reply = (db: DB, id: number, author: string, text = "hi") => {
+  addEvent(db, id, { kind: "message", author, text });
+  raiseReply(db, id, author);
 };
 const toState = (db: DB, id: number, ...ops: StateOp[]) => ops.forEach((o) => step(db, id, o, "owner"));
 const get = (app: any, auth: any, url: string) => app.inject({ method: "GET", url, headers: auth });
@@ -256,11 +261,11 @@ test("ticket_reply: collaborator message only; stacks; not owner, note, or dupli
   const { db } = await setup();
   const t = mk(db);
   const base = rows(db).length;
-  addEvent(db, t.id, { kind: "message", author: OWN, text: "hi" });
+  reply(db, t.id, OWN);
   addEvent(db, t.id, { kind: "note", author: COL, text: "n" });
   assert.equal(rows(db).length, base);
-  addEvent(db, t.id, { kind: "message", author: COL, text: "a" });
-  addEvent(db, t.id, { kind: "message", author: COL, text: "b" });
+  reply(db, t.id, COL, "a");
+  reply(db, t.id, COL, "b");
   const r = open(db, "ticket_reply");
   assert.equal(r.length, 1);
   assert.equal(r[0].count, 2);
@@ -306,7 +311,7 @@ test("ticket_confirmed by a collaborator is a feed row; the owner's own confirm 
   try {
     const a = mk(db);
     toState(db, a.id, "approved", "in_progress", "ready_for_review");
-    addEvent(db, a.id, { kind: "message", author: COL, text: "hi" }); // ticket_reply open
+    reply(db, a.id, COL); // ticket_reply open
     step(db, a.id, "confirmed", "collaborator", COL);
     const ra = rows(db, a.id);
     assert.deepEqual(ra.filter((r) => !r.done_at).map((r) => r.kind), ["ticket_confirmed"]);
@@ -326,15 +331,15 @@ test("ticket_auto_closed on the 3-day auto-close; force_close and merge clear th
   const { db } = await setup();
   const t = mk(db);
   toState(db, t.id, "approved", "in_progress", "ready_for_review");
-  addEvent(db, t.id, { kind: "message", author: COL, text: "hi" });
+  reply(db, t.id, COL);
   runAutoClose(db, new Date(Date.now() + 4 * 86400_000));
   assert.deepEqual(rows(db, t.id).filter((r) => !r.done_at).map((r) => r.kind), ["ticket_auto_closed"]);
   const f = mk(db);
-  addEvent(db, f.id, { kind: "message", author: COL, text: "hi" });
+  reply(db, f.id, COL);
   step(db, f.id, "force_close", "owner");
   assert.equal(rows(db, f.id).filter((r) => !r.done_at).length, 0);
   const m = mk(db), into = mk(db);
-  addEvent(db, m.id, { kind: "message", author: COL, text: "hi" });
+  reply(db, m.id, COL);
   assert.equal(mergeTickets(db, "p1", m.number, into.number, OWN).ok, true);
   assert.equal(rows(db, m.id).filter((r) => !r.done_at).length, 0);
   assert.equal(rows(db, into.id).filter((r) => !r.done_at).length, 1); // its own awaiting_approval
@@ -361,11 +366,31 @@ test("G7: raises one system_alert/ticket_files at the threshold, not again while
     assert.equal(sys()[0].project_id, null);
     assert.equal(checkTicketFilesSize(db), false);
     assert.equal(sys()[0].count, 1);
+    // dismissed (done row kept): no new row until it is purged (30 days)
     db.prepare("UPDATE inbox SET done_at = 'x' WHERE target_id = 'ticket_files'").run();
+    assert.equal(checkTicketFilesSize(db), false);
+    assert.equal(sys().length, 1);
+    db.prepare("DELETE FROM inbox WHERE target_id = 'ticket_files'").run();
     assert.equal(checkTicketFilesSize(db), true);
-    assert.equal(sys().length, 2);
+    assert.equal(sys().length, 1);
+    assert.equal(sys()[0].done_at, null);
   } finally {
     if (prev === undefined) delete process.env.VIBE_TICKET_FILES_WARN;
     else process.env.VIBE_TICKET_FILES_WARN = prev;
   }
+});
+
+test("stillBroken is stored on the ticket: a merge moving a newer still_broken event does not mark the target", async () => {
+  const { app, auth, db } = await setup();
+  const b = mk(db, { title: "target" }), a = mk(db, { title: "source" });
+  toState(db, b.id, "approved", "in_progress");
+  toState(db, a.id, "approved", "in_progress", "ready_for_review");
+  step(db, a.id, "still_broken", "collaborator", COL);
+  const list = async () => (await get(app, auth, "/projects/p1/tickets")).json() as any[];
+  assert.equal((await list()).find((r) => r.title === "source").stillBroken, true);
+  assert.equal(mergeTickets(db, "p1", a.number, b.number, OWN).ok, true);
+  assert.equal((await list()).find((r) => r.title === "target").stillBroken, false);
+  const c = ((await get(app, auth, "/tickets/counts")).json() as any[]).find((r) => r.projectId === "p1");
+  assert.equal(c.waiting, 0);
+  assert.ok((db.prepare("PRAGMA table_info(tickets)").all() as { name: string }[]).some((col) => col.name === "still_broken"));
 });

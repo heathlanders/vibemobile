@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -88,9 +89,7 @@ class _Body extends StatelessWidget {
     final r = detail.row;
     final byId = {for (final a in detail.attachments) a.id: a};
     final original = stripHidden(detail.text).trim();
-    return ListView(
-      padding: const EdgeInsets.all(Spacing.lg),
-      children: [
+    final head = <Widget>[
         Text('#${r.number}  ${r.title.isEmpty ? 'Untitled' : r.title}', style: theme.textTheme.titleLarge),
         const SizedBox(height: Spacing.sm),
         Wrap(
@@ -124,15 +123,29 @@ class _Body extends StatelessWidget {
         const Divider(),
         if (detail.hasMore) Padding(padding: const EdgeInsets.only(bottom: Spacing.sm), child: Text('Showing the latest events only.', style: theme.textTheme.bodySmall)),
         if (detail.events.isEmpty) Text('Nothing yet.', style: theme.textTheme.bodySmall),
-        for (final e in detail.events)
-          _EventTile(event: e, label: ticketAuthorLabel(e.author, roles), files: [for (final f in e.files) ?byId[f]], ticketId: r.id, api: api),
-      ],
+    ];
+    // The timeline is built lazily, so an image is only fetched once its row is on screen.
+    return ListView.builder(
+      padding: const EdgeInsets.all(Spacing.lg),
+      itemCount: head.length + detail.events.length,
+      itemBuilder: (context, i) {
+        if (i < head.length) return head[i];
+        final e = detail.events[i - head.length];
+        return _EventTile(
+          key: ValueKey(e.id),
+          event: e,
+          label: ticketAuthorLabel(e.author, roles),
+          files: [for (final f in e.files) ?byId[f]],
+          ticketId: r.id,
+          api: api,
+        );
+      },
     );
   }
 }
 
 class _EventTile extends StatelessWidget {
-  const _EventTile({required this.event, required this.label, required this.files, required this.ticketId, required this.api});
+  const _EventTile({super.key, required this.event, required this.label, required this.files, required this.ticketId, required this.api});
   final TicketEvent event;
   final String label;
   final List<TicketAttachment> files;
@@ -169,6 +182,38 @@ class _EventTile extends StatelessWidget {
 /// Images over [_inlineMax] bytes are not decoded in the list; they download like any file.
 const _inlineMax = 8 * 1024 * 1024;
 
+/// Largest image shown inline: 16 megapixels and 8192 on either side. A small file can declare
+/// enormous dimensions and decode to gigabytes, so the size is read from the header first.
+const inlineMaxPixels = 16 * 1000 * 1000;
+const inlineMaxSide = 8192;
+
+bool inlineImageAllowed(int width, int height) =>
+    width > 0 && height > 0 && width <= inlineMaxSide && height <= inlineMaxSide && width * height <= inlineMaxPixels;
+
+/// Pixel size of an encoded image from its header, without decoding the bitmap. Null when it
+/// cannot be read (not an image the engine knows).
+Future<(int, int)?> readImageSize(Uint8List bytes) async {
+  ui.ImmutableBuffer? buffer;
+  ui.ImageDescriptor? descriptor;
+  try {
+    buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    descriptor = await ui.ImageDescriptor.encoded(buffer);
+    return (descriptor.width, descriptor.height);
+  } catch (_) {
+    return null;
+  } finally {
+    descriptor?.dispose();
+    buffer?.dispose();
+  }
+}
+
+/// The image's bytes if it may be shown inline, else null (the Download row stands in).
+Future<Uint8List?> _inlineBytes(Future<Uint8List> fetch) async {
+  final bytes = await fetch;
+  final size = await readImageSize(bytes);
+  return size != null && inlineImageAllowed(size.$1, size.$2) ? bytes : null;
+}
+
 /// An image attachment is fetched with the bearer token and shown inline; any other file is
 /// a name and a Download action. Nothing is ever opened or launched.
 class AttachmentView extends StatefulWidget {
@@ -182,14 +227,17 @@ class AttachmentView extends StatefulWidget {
 }
 
 class _AttachmentViewState extends State<AttachmentView> {
-  late final Future<Uint8List>? _bytes = widget.attachment.isImage && widget.attachment.size <= _inlineMax ? widget.api.attachment(widget.ticketId, widget.attachment.id) : null;
+  // Created at the first build of this row: with the lazy timeline, only rows on screen fetch.
+  late final Future<Uint8List?>? _bytes = widget.attachment.isImage && widget.attachment.size <= _inlineMax
+      ? _inlineBytes(widget.api.attachment(widget.ticketId, widget.attachment.id))
+      : null;
   bool _saving = false;
 
   Future<void> _download() async {
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _saving = true);
     try {
-      final bytes = await (_bytes ?? widget.api.attachment(widget.ticketId, widget.attachment.id));
+      final bytes = await widget.api.attachment(widget.ticketId, widget.attachment.id);
       final file = await saveTicketFile(widget.attachment.name, bytes);
       messenger.showSnackBar(SnackBar(content: Text('Saved to ${file.path}')));
     } catch (_) {
@@ -217,9 +265,10 @@ class _AttachmentViewState extends State<AttachmentView> {
     );
     final bytes = _bytes;
     if (bytes == null) return file;
-    return FutureBuilder<Uint8List>(
+    return FutureBuilder<Uint8List?>(
       future: bytes,
       builder: (context, snap) {
+        if (snap.connectionState == ConnectionState.done && snap.data == null) return file; // too large to decode, or not an image
         if (snap.hasData) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -229,7 +278,11 @@ class _AttachmentViewState extends State<AttachmentView> {
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(Radii.sm),
                   // Decoded at display width, so a huge image cannot blow up memory.
-                  child: Image.memory(snap.data!, cacheWidth: 800, fit: BoxFit.contain, errorBuilder: (_, _, _) => file),
+                  child: Image(
+                    image: ResizeImage(MemoryImage(snap.data!), width: 800, height: 800, policy: ResizeImagePolicy.fit),
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, _, _) => file,
+                  ),
                 ),
               ),
               file,

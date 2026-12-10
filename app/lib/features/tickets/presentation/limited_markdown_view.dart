@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/spacing.dart';
 import '../../../core/theme.dart';
 import '../domain/limited_markdown.dart';
+import '../domain/punycode.dart';
 
 /// Ticket text, rendered with the limited markdown of [parseLimitedMarkdown] (75 G6).
 /// Links are text spans; a tap asks first, showing the full URL.
@@ -63,7 +64,7 @@ class _LimitedMarkdownState extends State<LimitedMarkdown> {
     _disposeRecognizers();
     final theme = Theme.of(context);
     final base = widget.style ?? theme.textTheme.bodyMedium ?? const TextStyle();
-    final blocks = parseLimitedMarkdown(widget.text);
+    final blocks = parseLimitedMarkdownCached(widget.text); // parsed once per text, not on every build
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -102,11 +103,27 @@ class _LimitedMarkdownState extends State<LimitedMarkdown> {
 /// browser, in an external app (never inside this one).
 Future<void> confirmAndOpenUrl(BuildContext context, String url) async {
   if (!isTappableUrl(url)) return;
+  final host = lookalikeHost(url); // non-null: the host has non-ASCII characters; this is its xn-- form
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
       title: const Text('Open this link?'),
-      content: SelectableText(url),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SelectableText(url),
+          if (host != null) ...[
+            const SizedBox(height: Spacing.md),
+            SelectableText('Host: $host'),
+            const SizedBox(height: Spacing.xs),
+            Text(
+              'This address uses non-Latin characters and may imitate another site.',
+              style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+            ),
+          ],
+        ],
+      ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
         FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Open')),

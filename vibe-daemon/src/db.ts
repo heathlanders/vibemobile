@@ -237,6 +237,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   promoted_from_note  TEXT,
   task_id             TEXT,
   merged_into         INTEGER,
+  still_broken        INTEGER NOT NULL DEFAULT 0, -- set by the still_broken transition, cleared on leaving in_progress
   built_at            TEXT,               -- set by resolve_ticket (step C2)
   created_at          TEXT NOT NULL,
   updated_at          TEXT NOT NULL,
@@ -419,6 +420,7 @@ function seedScaffolds(db: DB): void {
 function migrate(db: DB): void {
   const has = (table: string, col: string) =>
     (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col);
+  if (!has("tickets", "still_broken")) db.exec("ALTER TABLE tickets ADD COLUMN still_broken INTEGER NOT NULL DEFAULT 0");
   if (!has("sessions", "initial_prompt")) db.exec("ALTER TABLE sessions ADD COLUMN initial_prompt TEXT");
   if (!has("sessions", "tags")) db.exec("ALTER TABLE sessions ADD COLUMN tags TEXT");
   if (!has("sessions", "total_cost_usd")) db.exec("ALTER TABLE sessions ADD COLUMN total_cost_usd REAL NOT NULL DEFAULT 0");

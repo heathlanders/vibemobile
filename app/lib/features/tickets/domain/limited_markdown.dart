@@ -72,6 +72,19 @@ final RegExp _bullet = RegExp(r'^\s{0,3}[-*+]\s+(.*)$');
 final RegExp _numbered = RegExp(r'^\s{0,3}\d{1,9}[.)]\s+(.*)$');
 final RegExp _url = RegExp(r'https?://[^\s<>"`]+', caseSensitive: false);
 
+// Parsed text, most recent last: a timeline row that scrolls away and back is not parsed again.
+final _memo = <String, List<MdBlock>>{};
+const _memoMax = 64;
+
+/// [parseLimitedMarkdown] with a small cache keyed by the text itself.
+List<MdBlock> parseLimitedMarkdownCached(String text) {
+  final hit = _memo.remove(text);
+  final blocks = hit ?? parseLimitedMarkdown(text);
+  _memo[text] = blocks;
+  if (_memo.length > _memoMax) _memo.remove(_memo.keys.first);
+  return blocks;
+}
+
 List<MdBlock> parseLimitedMarkdown(String input) {
   var text = stripHidden(input.length > maxMarkdownChars ? input.substring(0, maxMarkdownChars) : input).replaceAll('\r\n', '\n').replaceAll('\r', '\n');
   final blocks = <MdBlock>[];
@@ -129,11 +142,12 @@ List<MdBlock> parseLimitedMarkdown(String input) {
 List<MdSpan> _inline(String s) {
   final out = <MdSpan>[];
   var i = 0;
+  var nl = -2; // next newline at or after the last opener; -1 = none (cached, so the scan stays linear)
   while (i < s.length) {
     final open = s.indexOf('`', i);
     if (open < 0) break;
     final close = s.indexOf('`', open + 1);
-    final nl = s.indexOf('\n', open + 1);
+    if (nl != -1 && nl < open + 1) nl = s.indexOf('\n', open + 1);
     if (close < 0 || (nl >= 0 && nl < close) || close == open + 1) {
       // No closing backtick on this line: the rest up to it is plain.
       out.addAll(_emphasis(s.substring(i, open + 1), 0, false, false));
@@ -164,6 +178,33 @@ List<MdSpan> _emphasis(String s, int depth, bool bold, bool italic) {
     plain = StringBuffer();
   }
 
+  // Valid close positions per marker, found by one scan each (and only if that marker opens
+  // something), so a long run of unmatched openers stays linear.
+  final closers = <String, List<int>>{};
+  List<int> closersOf(String mark) => closers.putIfAbsent(mark, () {
+        final pos = <int>[];
+        for (var p = s.indexOf(mark); p >= 0; p = s.indexOf(mark, p + 1)) {
+          if (p == 0 || _isSpace(s[p - 1])) continue;
+          if (mark[0] == '_' && p + mark.length < s.length && _isWord(s[p + mark.length])) continue;
+          pos.add(p);
+        }
+        return pos;
+      });
+  // First valid close strictly after [start], or -1.
+  int closeAfter(String mark, int start) {
+    final pos = closersOf(mark);
+    var lo = 0, hi = pos.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (pos[mid] > start) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return lo < pos.length ? pos[lo] : -1;
+  }
+
   var i = 0;
   while (i < s.length) {
     final c = s[i];
@@ -174,10 +215,7 @@ List<MdSpan> _emphasis(String s, int depth, bool bold, bool italic) {
       // `_` only opens at a word boundary (snake_case stays literal).
       final okOpen = start < s.length && !_isSpace(s[start]) && (c == '*' || i == 0 || !_isWord(s[i - 1]));
       if (okOpen) {
-        var close = s.indexOf(mark, start);
-        while (close >= 0 && (_isSpace(s[close - 1]) || close == start || (c == '_' && close + mark.length < s.length && _isWord(s[close + mark.length])))) {
-          close = s.indexOf(mark, close + 1);
-        }
+        final close = closeAfter(mark, start);
         if (close > 0) {
           flush();
           out.addAll(_emphasis(s.substring(start, close), depth + 1, bold || dbl, italic || !dbl));
@@ -206,7 +244,8 @@ List<MdSpan> _links(String s, bool bold, bool italic) {
     while (url.isNotEmpty && '.,;:!?\'"'.contains(url[url.length - 1])) {
       url = url.substring(0, url.length - 1);
     }
-    while (url.isNotEmpty && (url.endsWith(')') && !url.contains('(') || url.endsWith(']') && !url.contains('['))) {
+    final hasParen = url.contains('('), hasBracket = url.contains('[');
+    while (url.isNotEmpty && (url.endsWith(')') && !hasParen || url.endsWith(']') && !hasBracket)) {
       url = url.substring(0, url.length - 1);
     }
     if (!isTappableUrl(url)) continue;
