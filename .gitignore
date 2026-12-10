@@ -18,3 +18,4 @@ vibe-daemon/vibe.db-wal
 # Private notes live in the vibemobile-notes repo; these are symlinks to it.
 docs/handoffs
 docs/ops
+vibe-discord/node_modules/
