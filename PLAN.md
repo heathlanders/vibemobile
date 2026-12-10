@@ -248,7 +248,7 @@ closes in Discord with its full record in the daemon.
 - [x] B2 `vibe-discord/`: discord.js gateway client, `#intake` triage + buttons, channel per ticket, pinned status, live mirror + attachments, close flow + `#ticket-log`, ignore bots / webhooks; own systemd unit with memory cap; CI job
 - [ ] B3 scratch-server end-to-end; `reviewer` pass on bot + socket; ADR 0034 → Accepted
 - [x] C1 app: tickets per project (grouped list), dashboard counts, ticket detail (limited markdown, link confirm, attachments), ticket Search route, Discord admin screen
-- [ ] C2 ticket → work: approve / reject, Build in chat (plan mode), Make Task, state automation (G1), `list_tickets` / `resolve_ticket` (G2), reply via outbox, file from app, promote Note; `reviewer` pass
+- [x] C2 ticket → work: approve / reject, Build in chat (plan mode), Make Task, state automation (G1), `list_tickets` / `resolve_ticket` (G2), reply via outbox, file from app, promote Note; `reviewer` pass
 - [ ] C3 real server with the collaborator; 74 and 75 → `shipped`
 
 **After the base is fixed:** pick from [73](docs/proposals/73-post-review-direction.md). Code
@@ -267,6 +267,11 @@ editor phases (proposal 60) wait until then.
   restart. Server health → Diagnostics flags the drift (proposal 29).
 - ~~**tmux dependency:** decide tmux-backed PTY (survives restart) vs. raw node-pty.~~
   Decided: tmux-backed — see `docs/decisions/0004-tmux-backed-pty.md`.
+- **Plan mode is not a hard boundary (found in C2 review, 2026-12-10):** the daemon's
+  `canUseTool` only sees calls the CLI asks about; settings allow rules, read-only Bash and
+  preapproved WebFetch hosts run without it, even in plan mode (spike M17). Ticket-started
+  sessions are locked with a PreToolUse hook; ordinary plan sessions are not. Decide whether
+  every plan session should get the same read-only hook.
 - **Multi-device sync:** if you use 2 phones, sessions are server-side so it's fine,
   but UI state sync is future work.
 
