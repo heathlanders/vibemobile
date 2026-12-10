@@ -491,7 +491,7 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
   });
   server.maxConnections = o.maxConnections ?? MAX_CONNS;
 
-  mkdirSync(dirname(path), { recursive: true });
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   rmSync(path, { force: true }); // stale socket from a previous run
   // umask so the socket is born 600 — no window where group/other can connect.
   const prev = process.umask(0o177);
