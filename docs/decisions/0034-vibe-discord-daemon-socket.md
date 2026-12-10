@@ -67,14 +67,15 @@ that is a bigger change than it sounds:
 - No auth code changes, so no new risk to the device-token path. The cost is a new listener
   to review: framing, size caps, and the op allowlist are the attack surface.
 - A compromised bot can still file junk tickets, read ticket history, and send triage text
-  (spending the owner's Claude login). It cannot approve, merge or close as the owner, build,
-  or touch sessions. Limits: per-op rate caps and the triage in-flight cap.
+  (which runs on local Ollama: it costs box RAM and CPU, capped by the in-flight limit and
+  the triage rate limit). It cannot approve, merge or close as the owner, build, or touch
+  sessions. Limits: per-op rate caps and the triage in-flight cap.
 - Sessions get peer tools **in-process** (not on this socket): `list_tickets` (read-only,
   data framing) and `resolve_ticket`, which only sets an app-side "built, awaiting owner"
   flag. It never changes Discord-visible state and is refused in plan mode (75 G2).
 - Bot and daemon restart independently. The bot reconnects with backoff and re-syncs from the
   pending-state stream; the daemon keeps the outbox so nothing is lost while the bot is down.
-- Needs: new `discord-socket.ts`, `tickets.ts`, `triage.ts`, the shared SDK helper, the
+- Needs: new `discord-socket.ts`, `tickets.ts`, `triage.ts`, the
   `vibe-discord/` workspace and unit, and control tests (non-allowlisted op refused, wrong-role
   actor refused, oversize frame and attachment refused, socket mode 600).
 - Same-user trust means the socket is no defence against an Auto-mode agent with Bash (it

@@ -8,6 +8,7 @@ import { startIdleReaper, type ClaudeRegistry } from "./claude.js";
 import { startSystemMonitor } from "./system.js";
 import { startUsageNudger } from "./usage.js";
 import { startHookSocket } from "./hook.js";
+import { startDiscordSocket, startTicketAutoClose } from "./discord-socket.js";
 import { startScheduler } from "./schedule.js";
 import { startContinuer } from "./limit.js";
 import { purgeInternalTranscriptRows } from "./discover.js";
@@ -39,6 +40,8 @@ startUsageNudger(db); // plan window resetting with capacity unused → phone pu
 startScheduler(db, registry); // scheduled prompts (proposal 44)
 startContinuer(db, registry); // continue sessions after the usage limit resets (proposal 67)
 startHookSocket(db, registry); // CLI-session pushes via a Claude Code hook (ADR 0014)
+const discord = startDiscordSocket(db); // vibe-discord bot: allowlisted ticket ops, mode 600 (ADR 0034)
+const ticketAutoClose = startTicketAutoClose(db); // unconfirmed ready_for_review → done after 3 days (74 Q4)
 startMaintenance(db); // nightly event prune, vacuum, backup to VIBE_BACKUP_DIR (proposal 69 R7)
 console.log(`[vibe-daemon] listening http://${HOST}:${PORT} (localhost only)`);
 
@@ -47,6 +50,8 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) {
   process.once(sig, () => {
     console.log(`[vibe-daemon] ${sig}: stopping`);
     setTimeout(() => process.exit(1), 10_000).unref();
+    ticketAutoClose.stop();
+    void discord.close();
     stopDaemon(app, db).then(
       () => process.exit(0),
       (err) => {
