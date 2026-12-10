@@ -78,7 +78,8 @@ let inFlight = false;
 export type TriageOpts = { fetchFn?: typeof fetch; timeoutMs?: number; now?: Date };
 
 export async function triage(db: DB, projectId: string, text: string, opts: TriageOpts = {}): Promise<TriageResult> {
-  const base = (process.env.VIBE_OLLAMA_URL ?? "").trim().replace(/\/+$/, "");
+  // VIBE_OLLAMA_URL may carry the OpenAI-compatible `/v1` suffix providers.ts uses; Ollama's own chat API sits at the root.
+  const base = (process.env.VIBE_OLLAMA_URL ?? "").trim().replace(/\/+$/, "").replace(/\/v1$/, "");
   if (!base) return { ok: false, error: "triage_unavailable" };
   if (inFlight) return { ok: false, error: "busy" };
   inFlight = true;
@@ -91,6 +92,7 @@ export async function triage(db: DB, projectId: string, text: string, opts: Tria
       stream: false,
       format: VERDICT_JSON_SCHEMA,
       keep_alive: "1m",
+      think: false, // thinking models (qwen3.5) would spend the 20 s budget before answering
       options: { temperature: 0 },
       messages: [
         { role: "system", content: SYSTEM },

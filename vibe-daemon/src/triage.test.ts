@@ -41,6 +41,7 @@ test("request: chat endpoint, no tools, format schema, short keep_alive, default
   assert.equal(body.stream, false);
   assert.equal(body.model, "qwen3.5:9b");
   assert.equal(body.keep_alive, "1m");
+  assert.equal(body.think, false);
   assert.equal(body.format.type, "object");
   assert.deepEqual(body.format.properties.verdict.enum, ["new", "matches", "done"]);
   assert.equal(typeof body.messages[0].content, "string");
@@ -48,6 +49,18 @@ test("request: chat endpoint, no tools, format schema, short keep_alive, default
   const user = JSON.parse(body.messages[1].content);
   assert.match(user.post, /login button/);
   assert.deepEqual(Object.keys(user.candidates[0]).sort(), ["number", "summary", "state", "title"].sort());
+});
+
+test("an OpenAI-style /v1 base URL (as providers.ts uses) still reaches the /api/chat endpoint", async () => {
+  process.env.VIBE_OLLAMA_URL = "http://ollama.test:11434/v1/";
+  let url = "";
+  const f: typeof fetch = (async (u: string) => {
+    url = u;
+    return new Response(JSON.stringify({ message: { content: JSON.stringify(good) } }));
+  }) as any;
+  await triage(setup(), "p1", "the login button crashes", { fetchFn: f });
+  process.env.VIBE_OLLAMA_URL = "http://ollama.test:11434/";
+  assert.equal(url, "http://ollama.test:11434/api/chat");
 });
 
 test("model is configurable", async () => {
