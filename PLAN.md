@@ -243,10 +243,10 @@ closes in Discord with its full record in the daemon.
 - [x] A2 app: Live → Inbox on phone and desktop (Needs you by project, then Running); `/events` client; read / done / snooze; desktop badge moves to Inbox
 - [x] A3 app: push payload `{type, inboxId, target, targetId}`; four Android channels; desktop toasts open the workspace tab, with Approve / Deny actions (resolves the desktop-notification Note)
 - [ ] A4 verify on phone + Windows (75 G8); ADR 0033 → Accepted
-- [ ] B0 owner: scratch Discord server + bot app with Message Content intent; test category-only Manage Channels create/delete (no code)
+- [ ] B0 owner: bot app with Message Content intent; test category-only Manage Channels create/delete (no code). Owner decided 2026-12-10: skip the scratch server, set up directly on the real server with `vibe-discord/scripts/setup-server.ts`
 - [x] B1 daemon: ticket tables (servers, members, tickets, events, attachments, outbox, FTS), `discord.sock` op set, Ollama triage, member admin REST (75 G10); `reviewer` pass
 - [x] B2 `vibe-discord/`: discord.js gateway client, `#intake` triage + buttons, channel per ticket, pinned status, live mirror + attachments, close flow + `#ticket-log`, ignore bots / webhooks; own systemd unit with memory cap; CI job
-- [ ] B3 scratch-server end-to-end; `reviewer` pass on bot + socket; ADR 0034 → Accepted
+- [ ] B3 end-to-end on the real server (scratch server skipped, 2026-12-10; `setup-server.ts --verify` + `--selftest`); `reviewer` pass on bot + socket; ADR 0034 → Accepted
 - [x] C1 app: tickets per project (grouped list), dashboard counts, ticket detail (limited markdown, link confirm, attachments), ticket Search route, Discord admin screen
 - [x] C2 ticket → work: approve / reject, Build in chat (plan mode), Make Task, state automation (G1), `list_tickets` / `resolve_ticket` (G2), reply via outbox, file from app, promote Note; `reviewer` pass
 - [ ] C3 real server with the collaborator; 74 and 75 → `shipped`

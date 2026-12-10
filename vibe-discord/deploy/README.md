@@ -50,7 +50,7 @@ app-only). The bot leaves any server the daemon does not know.
 - **Gateway intents:** Guilds, Guild Messages, **Message Content** (privileged; switch it on in
   the developer portal. It also gates the `attachments` field, so live mirroring needs it).
   Guild Members is not used.
-- **Server layout** (create by hand): a channel named `intake`, a channel named `ticket-log`,
+- **Server layout** (`scripts/setup-server.ts` does this; see "Server setup script" below, or create by hand): a channel named `intake`, a channel named `ticket-log`,
   and three **private** categories named `BUGS`, `FEATURES`, `UPDATES` (case-insensitive) that
   only the owner, collaborators and the bot can see. Ticket channels are created under the
   matching category with no overwrites of their own, so they inherit that privacy.
@@ -69,6 +69,29 @@ app-only). The bot leaves any server the daemon does not know.
 - OAuth scopes: `bot` and `applications.commands` (for `/merge`).
 - **`/merge from:<n> into:<n>`** (owner only; the daemon decides) is registered per allowed
   server at start over Discord's REST API (outbound only). Replies are visible only to the caller.
+
+## Server setup script
+
+`scripts/setup-server.ts` reconciles the layout and permissions above over Discord's REST API (it
+never logs in to the gateway). It reads `DISCORD_TOKEN` from `~/.config/vibe-discord.env`. It
+creates what is missing, merges only the overwrites for @everyone, the bot and the given people,
+and never deletes or renames anything. While it runs, the bot needs server-wide Manage Channels
+and Manage Roles.
+
+    npx tsx scripts/setup-server.ts --guild <server-id> --owner <user-id> [--collaborator <user-id> ...] [mode]
+
+Modes (mutually exclusive):
+
+- (none) dry run: print the plan and warnings, change nothing.
+- `--apply`: perform the plan, re-read, print the result.
+- `--verify`: read-only; exit 1 if the bot still has Administrator, Manage Roles, Manage Channels,
+  Manage Messages or Manage Threads server-wide, or if the layout drifted.
+- `--selftest` (needs only `--guild`): create a temporary channel under `BUGS` with no
+  overwrites, check it inherits them, send and pin a message, then delete it.
+
+Order: dry run, `--apply`, the owner removes Manage Roles, Manage Channels, Manage Messages and
+Manage Threads from the bot's server role, `--verify`, `--selftest`. Do not start the bot before
+the server is mapped to a project in the app (the bot leaves unknown servers).
 
 ## Behaviour notes
 
