@@ -18,18 +18,19 @@ import { discordEvents, emitDiscordEvent, type DiscordEvent } from "./discord-ev
 import { triage } from "./triage.js";
 import {
   addEvent, autoCloseStale, changeState, createTicket, getTicket, mergeTickets, randomPrefix, safeFileName,
-  checkTicketFilesSize, purgeUnclaimedAttachments, raiseReply, searchTickets, STATE_OPS, STATES, TYPES, ticketFileMax, ticketFilesDir, ticketQuotaDay,
+  checkTicketFilesSize, purgeUnclaimedAttachments, TERMINAL, raiseReply, searchTickets, STATE_OPS, STATES, TYPES, ticketFileMax, ticketFilesDir, ticketQuotaDay,
   ticketQuotaTicket, type Actor,
 } from "./tickets.js";
 
 export { emitDiscordEvent };
 
 export const discordSocketPath = () =>
-  process.env.VIBE_DISCORD_SOCKET ?? join(homedir(), ".config", "vibe-daemon", "discord.sock");
+  process.env.VIBE_DISCORD_SOCKET ?? join(homedir(), ".config", "vibe-daemon", "discord", "discord.sock");
 
 const MAX_LINE = 256 * 1024;
 const MAX_CONNS = 4;
 const RATE_PER_MIN = 60;
+const GLOBAL_RATE_FACTOR = 4; // whole-server cap = 4 x the per-connection cap (= MAX_CONNS)
 const TRIAGE_PER_MIN = 10;
 const BODY_TIMEOUT_MS = 30_000;
 const NOT_AUDITED = new Set(["rate_limited", "bad_request", "unknown_op"]);
@@ -48,7 +49,7 @@ const num = z.number().int().min(1).max(2_147_483_647);
 const lim = z.number().int().min(1).max(1000).optional();
 const post = z.string().min(1).max(8000);
 
-type Upload = { upload: { size: number; ticketId: number; name: string; mime: string; path: string } };
+type Upload = { upload: { size: number; ticketId: number; projectId: string; name: string; mime: string; path: string } };
 type Ctx = { db: DB; projectId: string; guild: string; conn: Conn };
 type Def = {
   schema: ZodType<any>;
@@ -62,6 +63,7 @@ export type DiscordOpts = {
   now?: () => Date;
   fetchFn?: typeof fetch;
   rateMax?: number;
+  globalRateMax?: number;
   triageMax?: number;
   maxConnections?: number;
   pingMs?: number;
@@ -76,7 +78,17 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
   const now = o.now ?? (() => new Date());
   const rateMax = o.rateMax ?? RATE_PER_MIN;
   const triageMax = o.triageMax ?? TRIAGE_PER_MIN;
+  const globalRateMax = o.globalRateMax ?? rateMax * GLOBAL_RATE_FACTOR;
   const triageTimes: number[] = [];
+  const allReqTimes: number[] = []; // every connection together: reconnecting does not reset a budget
+  // Declared bytes of uploads in progress, so parallel uploads cannot each pass the quota check alone.
+  const inflightTicket = new Map<number, number>();
+  const inflightProject = new Map<string, number>();
+  const bump = (m: Map<any, number>, k: any, by: number) => {
+    const v = (m.get(k) ?? 0) + by;
+    if (v > 0) m.set(k, v);
+    else m.delete(k);
+  };
 
   const roleOf = (guild: string, user: string): Role | null =>
     (db.prepare("SELECT role FROM discord_members WHERE guild_id = ? AND user_id = ?").get(guild, user) as { role: Role } | undefined)?.role ?? null;
@@ -142,7 +154,9 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
           },
           now().toISOString(),
         );
-        return { number: t.number, slug: t.slug };
+        // The cleaned text: the bot shows this, not its own copy of what it sent.
+        const row = db.prepare("SELECT title, summary FROM tickets WHERE id = ?").get(t.id) as { title: string; summary: string };
+        return { number: t.number, slug: t.slug, title: row.title, summary: row.summary };
       },
     },
     "ticket.channel": {
@@ -170,6 +184,7 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
       run: (c, a) => {
         need(c.guild, a.author);
         const t = ticket(c, a.number);
+        if (a.kind === "message" && TERMINAL.has(t.state)) throw new OpError("ticket_closed");
         const out = db.transaction(() => {
           // A mirrored message is stored once: a bot retry gets the existing event back (its files stay unclaimed and are purged).
           if (a.kind === "message" && a.msg) {
@@ -214,19 +229,19 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
         if (a.size > ticketFileMax()) throw new OpError("too_large");
         // Quotas from what is already stored; checked before a single byte is read.
         const stored = (sql: string, ...args: unknown[]) => (db.prepare(sql).get(...args) as { n: number }).n;
-        if (stored("SELECT COALESCE(SUM(size),0) AS n FROM ticket_attachments WHERE ticket_id = ?", t.id) + a.size > ticketQuotaTicket()) throw new OpError("quota");
+        if (stored("SELECT COALESCE(SUM(size),0) AS n FROM ticket_attachments WHERE ticket_id = ?", t.id) + (inflightTicket.get(t.id) ?? 0) + a.size > ticketQuotaTicket()) throw new OpError("quota");
         const day = new Date(now().getTime() - 24 * 3600_000).toISOString();
         if (
           stored(
             "SELECT COALESCE(SUM(a.size),0) AS n FROM ticket_attachments a JOIN tickets t ON t.id = a.ticket_id WHERE t.project_id = ? AND a.created_at >= ?",
             c.projectId, day,
-          ) + a.size > ticketQuotaDay()
+          ) + (inflightProject.get(c.projectId) ?? 0) + a.size > ticketQuotaDay()
         ) throw new OpError("quota");
         const seg = (s: string) => (/^\.*$/.test(s) ? "_" : s.replace(/[^A-Za-z0-9._-]/g, "_"));
         const path = join(dir, seg(c.projectId), String(t.number), `${randomPrefix()}-${safeFileName(a.name)}`);
         if (!resolve(path).startsWith(resolve(dir) + sep)) throw new OpError("bad_request");
         const mime = String(a.mime).replace(/[^A-Za-z0-9.+/_-]/g, "").slice(0, 100) || "application/octet-stream";
-        return { upload: { size: a.size, ticketId: t.id, name: safeFileName(a.name), mime, path } };
+        return { upload: { size: a.size, ticketId: t.id, projectId: c.projectId, name: safeFileName(a.name), mime, path } };
       },
     },
     "outbox.list": {
@@ -324,12 +339,20 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
         closeSync(up.fd);
       } catch {}
       rmSync(up.def.path, { force: true });
+      release(up.def);
       up = null;
+    };
+    const release = (u: Upload["upload"]) => {
+      bump(inflightTicket, u.ticketId, -u.size);
+      bump(inflightProject, u.projectId, -u.size);
     };
     const cleanup = () => {
       dropUpload();
       discordEvents.off("event", onEvent);
-      if (ping) clearInterval(ping);
+      if (ping) {
+        clearInterval(ping);
+        timers.delete(ping);
+      }
       conns.delete(conn);
     };
     socket.on("close", cleanup);
@@ -361,6 +384,8 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
         audit("attachment.put", ctx.guild, "-", "timeout");
         socket.destroy(); // 'close' → cleanup deletes the partial file
       }, o.bodyTimeoutMs ?? BODY_TIMEOUT_MS);
+      bump(inflightTicket, u.ticketId, u.size);
+      bump(inflightProject, u.projectId, u.size);
       up = { fd, got: 0, def: u, timer, id: typeof req.id === "string" ? req.id : "", guild: ctx.guild };
       send({ id: req.id, ok: true, ready: true });
     };
@@ -393,6 +418,7 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
         audit("attachment.put", u.guild, "-", "internal");
         socket.end(JSON.stringify({ id: u.id, ok: false, error: "internal" }) + "\n");
       }
+      release(u.def);
       up = null;
       done = true;
     };
@@ -400,6 +426,7 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
     const handle = (line: Buffer) => {
       const t = now().getTime();
       while (reqTimes.length && t - reqTimes[0] >= 60_000) reqTimes.shift();
+      while (allReqTimes.length && t - allReqTimes[0] >= 60_000) allReqTimes.shift();
       let req: any;
       try {
         req = JSON.parse(line.toString("utf8"));
@@ -407,8 +434,9 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
         req = null;
       }
       const bare = req && typeof req === "object" && !Array.isArray(req) ? req : null;
-      if (reqTimes.length >= rateMax) return reply(bare ?? {}, "-", "-", new OpError("rate_limited"));
+      if (reqTimes.length >= rateMax || allReqTimes.length >= globalRateMax) return reply(bare ?? {}, "-", "-", new OpError("rate_limited"));
       reqTimes.push(t);
+      allReqTimes.push(t);
       if (!bare) return reply({}, "-", "-", new OpError("bad_request"));
       const def = typeof bare.op === "string" && Object.hasOwn(ops, bare.op) ? ops[bare.op] : null;
       if (!def) return reply(bare, "-", "-", new OpError("unknown_op"));

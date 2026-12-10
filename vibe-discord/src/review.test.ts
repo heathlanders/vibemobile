@@ -209,7 +209,7 @@ test("a channel that did not inherit its category is deleted and the create fail
   await allowGuild(b2);
   b2.gw.locked = false;
   b2.rpc.handlers["triage"] = () => ({ verdict: "new", ref: null, type: "bug", title: "T", summary: "", missing: [] });
-  b2.rpc.handlers["ticket.create"] = () => ({ number: 5, slug: "x" });
+  b2.rpc.handlers["ticket.create"] = () => ({ number: 5, slug: "x", title: "Fix button", summary: "" });
   const m = msg({ authorId: POSTER });
   b2.gw.messages.set(m.id, m);
   await b2.router.onMessage(m);

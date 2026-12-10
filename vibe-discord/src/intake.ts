@@ -10,7 +10,7 @@ import { NoCategory, NotLocked, type Tickets } from "./tickets.js";
 import type { ChannelMap, GuildGate, RoleCache } from "./state.js";
 import { z } from "zod";
 import {
-  TICKET_TYPES, isHuman, silentLogger,
+  AmbiguousCategory, TICKET_TYPES, isHuman, silentLogger,
   type Component, type Embed, type Gateway, type IncomingMessage, type Logger, type Out, type Press, type TicketType,
 } from "./types.js";
 import type { Mirror } from "./mirror.js";
@@ -194,7 +194,7 @@ export class Intake {
       if (action === "add") {
         if (!ref) throw new Error("no ref");
         const channel = await this.d.tickets.channelFor(p.guildId, ref);
-        await this.d.rpc.request("event.append", { guild: p.guildId, number: ref, author: poster, text: `added by <@${poster}>: ${text}`.slice(0, 8000), msg: null, files: [] });
+        await this.d.rpc.request("event.append", { guild: p.guildId, number: ref, author: poster, text: `added by <@${poster}>: ${text}`.slice(0, 8000), msg: msgId, kind: "message", files: [] });
         if (attachments.length) void this.d.mirror.submit({ guild: p.guildId, number: ref, author: poster, text: "(attachments from the added post)", msg: null, attachments });
         if (channel) await this.d.gw.send(channel, { content: `**Added by <@${poster}>:**\n${text}`.slice(0, 2000) });
         return void (await edit(finished(`Added to #${ref}`, channel ? `Copied into <#${channel}>.` : `Recorded on #${ref}.`)));
@@ -210,7 +210,9 @@ export class Intake {
       await edit(proposalOut(prop, msgId, poster)); // put the buttons back
       const why =
         e instanceof NoCategory ? `The category ${e.category} does not exist on this server.` :
-        e instanceof NotLocked ? "I made the ticket channel but it did not inherit the private category's permissions, so I deleted it. Check that the BUGS, FEATURES and UPDATES categories are private and the bot may manage them, then try again." :
+        e instanceof AmbiguousCategory ? `More than one category is named ${e.category} on this server. Keep exactly one and try again.` :
+        e instanceof NotLocked ? "I made the ticket channel but it was not private (it did not inherit the private category's permissions, or everyone can see it), so I deleted it. Check that the BUGS, FEATURES and UPDATES categories are private and the bot may manage them, then try again." :
+        e instanceof OpFailed && e.code === "ticket_closed" ? "That ticket is closed, so nothing was added." :
         e instanceof OpFailed && e.code === "forbidden" ? "You are not a member of this project." :
         "That did not work. Try again in a moment.";
       await p.followUp(why);

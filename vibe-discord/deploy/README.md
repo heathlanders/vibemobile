@@ -3,7 +3,7 @@
 The Discord ticket bot ([proposal 74](../../docs/proposals/74-discord-ticket-front-door.md),
 [ADR 0034](../../docs/decisions/0034-vibe-discord-daemon-socket.md)). It is a gateway client:
 outbound only, no HTTP server, no interactions endpoint. It talks to the daemon only over
-`~/.config/vibe-daemon/discord.sock` ([protocol](../../docs/protocols/discord-socket.md)).
+`~/.config/vibe-daemon/discord/discord.sock` ([protocol](../../docs/protocols/discord-socket.md)).
 These steps are operator actions; nothing here is run from application code.
 
 ## Install (user unit)
@@ -22,11 +22,34 @@ systemctl --user enable --now vibe-discord
 journalctl --user -u vibe-discord -f
 ```
 
-The unit is sandboxed (`ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`, address
-families limited to Unix and IP, kernel tunables/modules protected, `LockPersonality`). A user
-manager that lacks the privileges may reject one of them (`status=218/CAPABILITIES` or
-`226/NAMESPACE`); drop that line and note it, the rest still applies. The socket directory is
-listed in `ReadWritePaths` so it stays reachable.
+The unit is sandboxed as an allowlist on the same Unix user: `ProtectHome=tmpfs` hides all of
+`/home` and `/run/user` (no `~/.ssh`, `~/.claude`, the daemon's database or keys, and no user bus
+to ask the systemd user manager for an unsandboxed command), `ProtectSystem=strict` makes the rest
+read-only, `PrivateTmp` gives it its own `/tmp` (where tsx keeps its cache), and
+`BindReadOnlyPaths=` puts back only three things: the checkout (code and `node_modules`), the Node
+20 install directory that `VIBE_NODE` points into, and the daemon's socket **directory**
+`~/.config/vibe-daemon/discord/`. It must be the directory: the daemon recreates the socket on
+every start, and a bound single file keeps pointing at the old, deleted one, so the bot could
+never reconnect after a daemon restart. Nothing else lives in that directory. Connecting to a
+socket on a read-only bind works. The bot has no writable path in `/home` (anything it writes
+there lands on the sandbox's own memory-backed tmpfs and is gone at stop). If you move the repo
+or change Node versions, edit the matching `BindReadOnlyPaths=` lines (and `VIBE_NODE`).
+`PrivateUsers=yes` is not decoration: a systemd 249 user manager cannot build the mount
+namespace without it, and then logs "ignoring" and runs the unit **unsandboxed**. Address families
+are limited to Unix and IP, and kernel tunables/modules and personality are locked. If a user
+manager still rejects a line (`status=218/CAPABILITIES` or `226/NAMESPACE`), see
+`journalctl --user -u vibe-discord`.
+
+Check the sandbox without starting the bot or touching the real socket: run
+`systemd-run --user --wait --collect -P` with the same properties and a node one-liner that tries
+to read `~/.ssh`, list `~/.config/vibe-daemon` and connect to `/run/user/$UID/bus` (all must
+fail with `ENOENT`), then one that connects to a dummy Unix socket server you start in another
+directory bound the same way. Without `-p PrivateUsers=yes` the same command shows the host's
+`/home` untouched on systemd 249.
+
+The daemon now creates its socket at `~/.config/vibe-daemon/discord/discord.sock`; it needs one
+restart to move there. Until then the bot cannot connect (or set `VIBE_DISCORD_SOCKET` to the old
+path and drop the bind of the directory).
 
 Restarting the bot never touches sessions or the daemon. The bot reconnects to the daemon with
 backoff, and re-syncs on every connect (outbox, open tickets, closed tickets whose channel is
@@ -37,7 +60,7 @@ still there).
 | Variable | Required | Meaning |
 |---|---|---|
 | `DISCORD_TOKEN` | yes | Bot token. Read from the environment only; never logged. One token covers every server. |
-| `VIBE_DISCORD_SOCKET` | no | Daemon socket. Default `~/.config/vibe-daemon/discord.sock`. |
+| `VIBE_DISCORD_SOCKET` | no | Daemon socket. Default `~/.config/vibe-daemon/discord/discord.sock`. |
 | `VIBE_TICKET_FILE_MAX` | no | Per-file cap in bytes (default 25 MB). Keep equal to the daemon's value; larger files are skipped and noted. |
 | `VIBE_NODE` | no | Node 20 binary for the unit. |
 
@@ -53,7 +76,10 @@ app-only). The bot leaves any server the daemon does not know.
 - **Server layout** (`scripts/setup-server.ts` does this; see "Server setup script" below, or create by hand): a channel named `intake`, a channel named `ticket-log`,
   and three **private** categories named `BUGS`, `FEATURES`, `UPDATES` (case-insensitive) that
   only the owner, collaborators and the bot can see. Ticket channels are created under the
-  matching category with no overwrites of their own, so they inherit that privacy.
+  matching category with no overwrites of their own, so they inherit that privacy. The bot
+  deletes a new channel unless `@everyone` is denied View Channel on it, and refuses to create
+  anything if two categories share a name. Collaborators' roles must **not** have Administrator
+  (it bypasses every overwrite), Manage Channels, Manage Roles or Manage Threads.
 - **Bot permissions** (grant at the server or on the channels/categories named here): View
   Channels, Send Messages, Embed Links, Attach Files, Read Message History, Pin Messages (or
   Manage Messages), and **Manage Channels on the three ticket categories** (to create and delete
@@ -99,5 +125,8 @@ the server is mapped to a project in the app (the bot leaves unknown servers).
   presses an owner-only button in a ticket channel; until then (and after a bot restart) replies
   are prefixed `Owner`.
 - The bot keeps 3 long-lived connections to the daemon (control, mirror, stream) plus one
-  attachment upload at a time, which is the daemon's cap of 4.
+  attachment upload at a time, which is the daemon's cap of 4. The daemon limits each connection
+  to 60 requests/min and the whole socket to 240/min.
+- A message in a ticket channel from someone who is not a project member is not saved; closing
+  the ticket skips it (logged by message id and author id only) instead of keeping the channel.
 - Do not run two copies of the bot with the same token.

@@ -203,3 +203,47 @@ test("terminal state from a button starts the close flow", async () => {
   await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(b.gw.deleted, [CH]);
 });
+
+test("close: #ticket-log escapes markdown in the title", async () => {
+  const b = build();
+  await allowGuild(b);
+  b.gw.historyByChannel.set(CH, history(1));
+  b.rpc.handlers["event.missing"] = () => ({ missing: [] });
+  assert.equal(await b.tickets.close({ ...closeArgs, title: "**bold** _x_ [l](http://e.example) @everyone" }), "deleted");
+  const log = b.gw.sent.find((s) => s.channelId === "800000000000000001")!;
+  assert.ok(log.out.content!.startsWith(String.raw`#5 \*\*bold\*\* \_x\_ `), log.out.content);
+});
+
+test("close: a message from a non-member is skipped and logged (no content), so the channel can still be deleted", async () => {
+  const b = build();
+  await allowGuild(b);
+  const stranger = "200000000000000055";
+  const h = [msg({ id: "600000000000000003", authorId: stranger, content: "secret text" }), ...history(2)];
+  b.gw.historyByChannel.set(CH, h);
+  const asked: string[] = [];
+  b.rpc.handlers["event.missing"] = (a) => {
+    asked.push(...a.msgs);
+    return { missing: a.msgs.filter((m: string) => m === h[0].id) }; // the daemon would never have it
+  };
+  const logged: any[] = [];
+  (b.tickets as any).log = { info: (m: string, f: any) => logged.push([m, f]), warn() {}, error() {} };
+  assert.equal(await b.tickets.close(closeArgs), "deleted");
+  assert.ok(!asked.includes(h[0].id), "the non-member message is not counted");
+  assert.deepEqual(b.mirrorRpc.of("event.append"), [], "and not submitted");
+  const l = logged.find(([m]) => /non-member/.test(m))!;
+  assert.deepEqual(l[1], { msg: h[0].id, author: stranger });
+  assert.ok(!JSON.stringify(logged).includes("secret text"));
+});
+
+test("close: a message the daemon lacks is re-mirrored as a note (closed tickets take no new messages)", async () => {
+  const b = build();
+  await allowGuild(b);
+  const h = history(2);
+  b.gw.historyByChannel.set(CH, h);
+  const missing = new Set([h[1].id]);
+  b.rpc.handlers["event.missing"] = (a) => ({ missing: a.msgs.filter((m: string) => missing.has(m)) });
+  const orig = b.mirrorRpc.handlers["event.append"];
+  b.mirrorRpc.handlers["event.append"] = (a) => (missing.delete(a.msg), orig(a));
+  assert.equal(await b.tickets.close(closeArgs), "deleted");
+  assert.equal(b.mirrorRpc.of("event.append")[0].args.kind, "note");
+});

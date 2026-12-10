@@ -19,7 +19,7 @@ if (!token) {
   log.error("DISCORD_TOKEN is not set");
   process.exit(1);
 }
-const path = process.env.VIBE_DISCORD_SOCKET ?? join(homedir(), ".config", "vibe-daemon", "discord.sock");
+const path = process.env.VIBE_DISCORD_SOCKET ?? join(homedir(), ".config", "vibe-daemon", "discord", "discord.sock");
 const fileMax = Number(process.env.VIBE_TICKET_FILE_MAX) || DEFAULT_FILE_MAX;
 
 const client = makeClient();
@@ -49,8 +49,8 @@ const mirror = new Mirror({
   fileMax, log, maxUploads: 1,
   onUnknownGuild: (g) => void gate.leave(g),
 });
-const tickets = new Tickets({ rpc: control, gw, mirror, channels, owners, gate, log });
 const roles = new RoleCache(control);
+const tickets = new Tickets({ rpc: control, gw, mirror, channels, owners, roles, gate, log });
 const intake = new Intake({ rpc: control, roles, gw, gate, tickets, mirror, channels, log });
 const router = makeRouter({ gate, intake, tickets, mirror, channels });
 stream = new StreamHandler({ streamRpc: streamConn, control, gw, gate, tickets, channels, owners, log });

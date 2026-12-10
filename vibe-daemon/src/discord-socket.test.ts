@@ -675,3 +675,68 @@ test("ticket.create is idempotent on origin_msg within a project", async () => {
   assert.notEqual(none1.number, none2.number);
   await s.stop();
 });
+
+test("ticket.create returns the cleaned title and summary", async () => {
+  const s = await setup();
+  const a = await create(s.c, { title: "Fix [x](http://e.example) ||spoiler||", summary: "see <b>this</b>" });
+  const row = s.db.prepare("SELECT title, summary, origin_msg AS o FROM tickets WHERE number = 1").get() as any;
+  assert.deepEqual([a.title, a.summary], [row.title, row.summary]);
+  assert.ok(!a.title.includes("http") && !a.summary.includes("<b>"));
+  const again = await create(s.c, { origin_msg: row.o, title: "other" });
+  assert.deepEqual([again.number, again.title], [1, a.title]); // a retry gets the stored text
+  await s.stop();
+});
+
+test("event.append: a message on a closed ticket is refused (ticket_closed); a note is still allowed", async () => {
+  const s = await setup();
+  await create(s.c);
+  const ev = (over: Record<string, unknown>) => s.c.call({ op: "event.append", guild: G1, number: 1, author: COLLAB, text: "hi", msg: MSG, files: [], ...over });
+  assert.equal((await ev({})).ok, true);
+  assert.equal((await s.c.call({ op: "ticket.state", guild: G1, number: 1, state: "rejected", actor: OWNER })).ok, true);
+  assert.equal((await ev({ msg: "400000000000000002" })).error, "ticket_closed");
+  assert.equal((await ev({ msg: "400000000000000003", kind: "note" })).ok, true);
+  await s.stop();
+});
+
+test("attachment.put quotas count uploads still in flight (ticket and server)", async () => {
+  const dir = mkdtempSync(join(tmp, "files-"));
+  process.env.VIBE_TICKET_FILES_DIR = dir;
+  process.env.VIBE_TICKET_QUOTA_TICKET = "10";
+  process.env.VIBE_TICKET_QUOTA_DAY = "15";
+  const s = await setup({ maxConnections: 8 });
+  await create(s.c);
+  await create(s.c);
+  const put = (c: Client, number: number, size: number) => c.call({ op: "attachment.put", guild: G1, author: COLLAB, number, name: "a", size, mime: "x" });
+  const c1 = await s.open(), c2 = await s.open(), c3 = await s.open(), c4 = await s.open();
+  assert.equal((await put(c1, 1, 6)).ready, true); // started, no bytes yet
+  assert.equal((await put(c2, 1, 6)).error, "quota"); // ticket: 6 in flight + 6 > 10
+  assert.equal((await put(c3, 2, 8)).ready, true);
+  assert.equal((await put(c4, 2, 2)).error, "quota"); // server: 14 in flight + 2 > 15 (ticket alone would allow it)
+  c1.sock.destroy(); // a dropped upload releases its reservation
+  await c1.waitClosed();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await put(s.c, 1, 6)).ready, true);
+  await s.stop();
+  for (const k of ["VIBE_TICKET_FILES_DIR", "VIBE_TICKET_QUOTA_TICKET", "VIBE_TICKET_QUOTA_DAY"]) delete process.env[k];
+});
+
+test("rate limit: a global cap holds across connections, including new ones", async () => {
+  const t = Date.parse("2026-12-10T00:00:00Z");
+  const s = await setup({ rateMax: 2, globalRateMax: 5, maxConnections: 8, now: () => new Date(t) });
+  const call = (c: Client) => c.call({ op: "server.lookup", guild: G1 });
+  const a = await s.open(), b = await s.open();
+  assert.deepEqual([(await call(a)).ok, (await call(a)).ok], [true, true]);
+  assert.deepEqual([(await call(b)).ok, (await call(b)).ok], [true, true]);
+  assert.equal((await call(s.c)).ok, true); // 5th overall
+  const fresh = await s.open(); // a new connection does not reset the budget
+  assert.equal((await call(fresh)).error, "rate_limited");
+  await s.stop();
+});
+
+test("the default global cap is 4 x the per-connection cap", async () => {
+  const s = await setup({ rateMax: 2, maxConnections: 8, now: () => new Date(0) });
+  const cs = [s.c, await s.open(), await s.open(), await s.open()];
+  for (const c of cs) for (let i = 0; i < 2; i++) assert.equal((await c.call({ op: "server.lookup", guild: G1 })).ok, true);
+  assert.equal((await (await s.open()).call({ op: "server.lookup", guild: G1 })).error, "rate_limited");
+  await s.stop();
+});

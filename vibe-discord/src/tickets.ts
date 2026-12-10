@@ -2,9 +2,10 @@
 // state changes from buttons or from the app, /merge, and the close flow (never delete an
 // incompletely mirrored channel).
 
+import { escapeMarkdown } from "discord.js";
 import type { Mirror } from "./mirror.js";
 import { ConnError, OpFailed, type Rpc } from "./socket-client.js";
-import { ChannelMap, OwnerNames, searchAll, searchTickets, sleep, whenRateLimited, type GuildGate, type SearchHit } from "./state.js";
+import { ChannelMap, OwnerNames, searchAll, searchTickets, sleep, whenRateLimited, type GuildGate, type RoleCache, type SearchHit } from "./state.js";
 import {
   isHuman, silentLogger, ChannelGone,
   type AttachmentInfo, type CommandCall, type Component, type Gateway, type Logger, type Out, type Press, type StoredMessage, type TicketType,
@@ -58,6 +59,8 @@ export type TicketsDeps = {
   mirror: Mirror;
   channels: ChannelMap;
   owners: OwnerNames;
+  /** Who is a member: messages from anyone else are never in the record, so the close flow skips them. */
+  roles: RoleCache;
   gate?: GuildGate;
   log?: Logger;
   sleep?: (ms: number) => Promise<void>;
@@ -79,7 +82,7 @@ export class NoCategory extends Error {
   }
 }
 
-/** The new channel did not inherit the category's permissions, so it could be visible to everyone. */
+/** The new channel did not inherit the category's permissions, or @everyone can see it. */
 export class NotLocked extends Error {
   constructor() {
     super("permissions_not_locked");
@@ -163,22 +166,25 @@ export class Tickets {
   async fileTicket(a: {
     guild: string; author: string; type: TicketType; title: string; summary: string; text: string; originMsg: string;
     links?: { related?: number; regression_of?: number }; attachments: AttachmentInfo[];
-  }): Promise<{ number: number; channel: string }> {
+  }): Promise<{ number: number; channel: string; title: string; summary: string }> {
     await this.requireCategory(a.guild, a.type);
     const r = await this.d.rpc.request("ticket.create", {
       guild: a.guild, author: a.author, type: a.type, title: a.title, summary: a.summary,
       text: (a.text || a.title).slice(0, 8000), origin_msg: a.originMsg, ...(a.links ? { links: a.links } : {}),
     });
     const number = Number(r.number);
+    // The daemon's cleaned title and summary, not the bot's copy of what it sent.
+    const title = String(r.title);
+    const summary = String(r.summary ?? "");
     const { channel, created } = await this.ensureChannel({
-      guild: a.guild, number, slug: String(r.slug), type: a.type, title: a.title, summary: a.summary, state: "proposed",
+      guild: a.guild, number, slug: String(r.slug), type: a.type, title, summary, state: "proposed",
     });
     if (created && a.attachments.length) {
       void this.d.mirror.submit({
         guild: a.guild, number, author: a.author, text: "(attachments from the original post)", msg: null, attachments: a.attachments,
       });
     }
-    return { number, channel };
+    return { number, channel, title, summary };
   }
 
   /** A button on the pinned status message. */
@@ -283,7 +289,7 @@ export class Tickets {
           return "kept";
         }
         const log = await gw.findChannelByName(t.guild, "ticket-log");
-        if (log) await gw.send(log, { content: `#${t.number} ${t.title} — ${stateLabel(t.state)}` });
+        if (log) await gw.send(log, { content: `#${t.number} ${escapeMarkdown(t.title)} — ${stateLabel(t.state)}` });
         else this.log.warn("no #ticket-log channel", { guild: t.guild });
         await gw.deleteChannel(t.channel);
         channels.delete(t.channel);
@@ -317,13 +323,20 @@ export class Tickets {
         if (first && place === channel) newest = page[0]?.id;
         if (!page.length) break;
         before = page[page.length - 1].id;
-        const humans = page.filter(isHuman);
+        const humans: typeof page = [];
+        for (const m of page.filter(isHuman)) {
+          // A non-member's message is refused by the daemon (forbidden) and never recorded, so it
+          // cannot be counted as missing. Id and author only; never its content.
+          if ((await this.d.roles.get(guild, m.authorId)) === "none") this.log.info("close flow skipped a message from a non-member", { msg: m.id, author: m.authorId });
+          else humans.push(m);
+        }
         if (!humans.length) continue;
         ids.push(...humans.map((m) => m.id));
         const r = await whenRateLimited(() => rpc.request("event.missing", { guild, number: target, msgs: humans.map((m) => m.id) }), this.d.sleep);
         const miss = new Set<string>(r.missing ?? []);
         for (const m of humans.filter((x) => miss.has(x.id))) {
-          await mirror.submit({ guild, number: target, author: m.authorId, text: m.content, msg: m.id, attachments: m.attachments });
+          // A note: the ticket is closed, and the daemon takes no new `message` events there.
+          await mirror.submit({ guild, number: target, author: m.authorId, text: m.content, msg: m.id, kind: "note", attachments: m.attachments });
         }
       }
     }
