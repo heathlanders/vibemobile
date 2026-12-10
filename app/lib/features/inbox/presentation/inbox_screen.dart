@@ -4,6 +4,7 @@ import '../../../core/providers.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../chat/presentation/chat_screen.dart';
+import '../../dashboard/presentation/desktop_shell.dart';
 import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
 import '../../terminal/presentation/terminal_screen.dart';
@@ -11,7 +12,7 @@ import 'inbox_nav.dart';
 import 'inbox_view.dart';
 
 /// Desktop Inbox page (the rail's former Live item): Needs you, then Running sessions.
-/// A session opens as a pushed route, as Live did.
+/// A session opens as its workspace tab (a pushed route only when no shell is showing).
 class InboxScreen extends StatefulWidget {
   const InboxScreen({super.key, required this.creds});
   final Creds creds;
@@ -46,6 +47,7 @@ class _InboxScreenState extends State<InboxScreen> {
   }
 
   Future<void> _openSession(Session s) async {
+    if (DesktopNav.openSession?.call(s) ?? false) return; // the workspace tab, not a route
     final Widget screen = s.kind == 'claude'
         ? ChatScreen(creds: widget.creds, session: s)
         : TerminalScreen(creds: widget.creds, session: s);
@@ -69,6 +71,7 @@ class _InboxScreenState extends State<InboxScreen> {
           projects: _projects,
           sessions: _sessions,
           openSession: _openSession,
+          openProject: (_) => DesktopNav.openProjects?.call(),
         ),
       ),
     );

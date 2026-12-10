@@ -9,19 +9,30 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import '../../../core/platform.dart';
 import '../../../core/providers.dart';
 import '../../../core/token_store.dart';
+import '../../inbox/data/inbox_api.dart';
+import '../../inbox/domain/inbox_item.dart';
+import '../domain/inbox_push.dart';
 import '../domain/push_note.dart';
+import 'inbox_notes.dart';
 import 'push_api.dart';
 
-/// FCM wake-up → local notification with Allow/Deny or option buttons (ADR 0013).
+/// FCM wake-up → local notification with Allow/Deny or option buttons (ADR 0013, 0033).
 ///
-/// The push is data-only `{type, sessionId}`; on receipt (main or background
-/// isolate) we fetch `/sessions/:id/pending` from the daemon and render it
-/// locally. Actions answer over REST without opening the app. Prompt
-/// notifications are `VISIBILITY_SECRET`: never drawn on a secure lock screen,
-/// so approving a shell command always needs an unlocked phone (the plugin has
-/// no per-action setAuthenticationRequired).
+/// The push is data-only `{type, inboxId, target, targetId}` (an old build's push is
+/// `{type, sessionId}`); on receipt (main or background isolate) we fetch
+/// `GET /inbox/:id` and the target's `/sessions/:id/pending` from the daemon and render
+/// it locally, one notification per inbox row. Actions answer over REST without
+/// opening the app. Prompt notifications are `VISIBILITY_SECRET`: never drawn on a
+/// secure lock screen, so approving a shell command always needs an unlocked phone
+/// (the plugin has no per-action setAuthenticationRequired).
+///
+/// On the desktop (no FCM) the same notifications are raised as toasts from live
+/// `/events` frames (see [InboxNoteSink] and `InboxHost`).
 class PushService {
   PushService._();
+
+  /// The sink the inbox bridge drives (toasts and cancels).
+  static final InboxNoteSink sink = _Sink();
 
   static final _local = FlutterLocalNotificationsPlugin();
 
@@ -49,7 +60,10 @@ class PushService {
   /// locally. Same builder + stable id as the push path, so the two replace
   /// rather than duplicate.
   static Future<void> notifyPrompt(String sessionId, String? title, Map<String, dynamic> frame) async {
-    if (isVisible(sessionId)) return;
+    // Desktop toasts come from `/events` (ADR 0033); a backgrounded phone gets the push.
+    if (!isMobile || isVisible(sessionId)) return;
+    final life = WidgetsBinding.instance.lifecycleState;
+    if (life != null && life != AppLifecycleState.resumed) return;
     final isPermission = frame['t'] == 'permission_request';
     final pending = {
       'title': title,
@@ -97,14 +111,45 @@ class PushService {
     }
   }
 
+  static void Function(InboxItem item)? _onOpenItem;
+  static InboxItem? _pendingItem;
+
+  /// Where a tap on an inbox notification routes (the session, project Tasks, health,
+  /// ...). Held until assigned, like [onOpenSession], so a cold-start tap routes after
+  /// startup.
+  static set onOpenItem(void Function(InboxItem item)? f) {
+    _onOpenItem = f;
+    final held = _pendingItem;
+    if (f != null && held != null) {
+      _pendingItem = null;
+      f(held);
+    }
+  }
+
+  static void _openItem(InboxItem item) {
+    final f = _onOpenItem;
+    if (f == null) {
+      _pendingItem = item;
+    } else {
+      f(item);
+    }
+  }
+
+  static Future<void> _tapInbox(InboxRef ref) async {
+    final creds = await _creds();
+    if (creds == null) return;
+    await handleInboxTap(ref, api: InboxApi(dioFor(creds)), open: _openItem);
+  }
+
   /// Wire FCM + local notifications. Called once from main(); fail-soft — a
   /// missing Firebase config must never keep the app from starting.
   static Future<void> init() async {
     if (!isMobile) {
-      // Desktop (ADR 0015): no FCM. Local notifications only, fed by notifyPrompt
-      // while the app is open; taps open the session, no action buttons.
+      // Desktop (ADR 0015): no FCM. Local toasts only, raised from live `/events`
+      // frames (ADR 0033); a tap opens the workspace tab.
       try {
         await _initLocal();
+        await _handleLaunch();
       } catch (e) {
         debugPrint('local notify init failed: $e');
       }
@@ -119,9 +164,7 @@ class PushService {
         if (id is String && isVisible(id)) return;
         unawaited(_handleMessage(m.data));
       });
-      final launch = await _local.getNotificationAppLaunchDetails();
-      final r = launch?.notificationResponse;
-      if (launch?.didNotificationLaunchApp == true && r != null) unawaited(_onResponse(r));
+      await _handleLaunch();
       await _local
           .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
           ?.requestNotificationsPermission();
@@ -130,6 +173,13 @@ class PushService {
     } catch (e) {
       debugPrint('push init failed: $e');
     }
+  }
+
+  /// A tap that launched the app: route it once the app has started.
+  static Future<void> _handleLaunch() async {
+    final launch = await _local.getNotificationAppLaunchDetails();
+    final r = launch?.notificationResponse;
+    if (launch?.didNotificationLaunchApp == true && r != null) unawaited(_onResponse(r));
   }
 
   /// POST the current FCM token (startup, and right after pairing).
@@ -149,7 +199,35 @@ class PushService {
     await PushApi(dioFor(creds)).registerToken(token);
   }
 
-  static Future<void> _initLocal() => _local.initialize(
+  static Future<void> _initLocal() async {
+    await _initPlugin();
+    await _ensureChannels();
+  }
+
+  /// Android: the four channels of ADR 0033, and drop the two of earlier builds.
+  /// Idempotent; other platforms have no Android implementation and skip it.
+  static Future<void> _ensureChannels() async {
+    final android = _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    if (android == null) return;
+    for (final c in NoteChannel.values) {
+      await android.createNotificationChannel(AndroidNotificationChannel(
+        c.id,
+        c.title,
+        description: c.description,
+        importance: _importance(c),
+      ));
+    }
+    for (final id in legacyChannelIds) {
+      await android.deleteNotificationChannel(channelId: id);
+    }
+  }
+
+  static Importance _importance(NoteChannel c) => switch (c) {
+        NoteChannel.approvals || NoteChannel.system => Importance.high,
+        NoteChannel.tickets || NoteChannel.merges => Importance.defaultImportance,
+      };
+
+  static Future<void> _initPlugin() => _local.initialize(
         settings: const InitializationSettings(
           android: AndroidInitializationSettings('@mipmap/ic_launcher'),
           linux: LinuxInitializationSettings(defaultActionName: 'Open'),
@@ -167,8 +245,12 @@ class PushService {
 
   /// Fetch what the session is waiting on and show it.
   static Future<void> _handleMessage(Map<String, dynamic> data) async {
-    final type = data['type'] as String?;
-    final sessionId = data['sessionId'] as String?;
+    final d = PushData.parse(data);
+    if (d == null) return;
+    if (d.inboxId != null) return _handleInboxPush(d);
+    // Old `{type, sessionId}` push (no inbox row): as before.
+    final type = d.type;
+    final sessionId = d.sessionId;
     if (type == 'system_alert') {
       await _show(systemAlertNote()); // nothing to fetch — the push carries no details
       return;
@@ -177,7 +259,7 @@ class PushService {
       await _show(usageResetNote());
       return;
     }
-    if (type == null || sessionId == null) return;
+    if (sessionId == null) return;
     final creds = await _creds();
     if (creds == null) return;
     final pending = await PushApi(dioFor(creds)).pending(sessionId);
@@ -187,64 +269,125 @@ class PushService {
     }
   }
 
-  static Future<void> _show(PushNote n) => _local.show(
-        id: n.id,
-        title: n.title,
-        body: n.body,
-        payload: n.payload,
-        notificationDetails: NotificationDetails(
-          android: AndroidNotificationDetails(
-            n.prompt ? 'vibe_prompts' : 'vibe_done',
-            n.prompt ? 'Approvals & questions' : 'Finished turns',
-            channelDescription: n.prompt
-                ? 'Claude is waiting on you (permission or question).'
-                : 'A Claude turn finished while the app was closed.',
-            importance: n.prompt ? Importance.high : Importance.defaultImportance,
-            priority: n.prompt ? Priority.high : Priority.defaultPriority,
-            visibility: n.prompt ? NotificationVisibility.secret : NotificationVisibility.private,
-            category: n.prompt ? AndroidNotificationCategory.message : AndroidNotificationCategory.status,
-            onlyAlertOnce: true,
-            styleInformation: BigTextStyleInformation(n.body),
-            actions: [for (final (id, label) in n.actions) AndroidNotificationAction(id, label)],
-          ),
-        ),
-      );
+  /// A push that names an inbox row: show one notification for it (updating in place),
+  /// or none (and drop one already shown) when the row is already done.
+  static Future<void> _handleInboxPush(PushData d) async {
+    final creds = await _creds();
+    if (creds == null) return;
+    final dio = dioFor(creds);
+    final note = await noteForPush(d, inbox: InboxApi(dio), push: PushApi(dio));
+    if (note == null) {
+      await _cancel(inboxNoteId(d.inboxId!));
+    } else {
+      await _show(note);
+    }
+  }
 
-  /// Body tap → open the session; action tap → answer it over REST.
+  static Future<void> _cancel(int id) async {
+    try {
+      await _local.cancel(id: id);
+    } catch (e) {
+      debugPrint('cancel notify failed: $e');
+    }
+  }
+
+  static Future<void> _show(PushNote n) {
+    final c = n.channel;
+    final payload = NotePayload.decode(n.payload);
+    return _local.show(
+      id: n.id,
+      title: n.title,
+      body: n.body,
+      payload: n.payload,
+      notificationDetails: NotificationDetails(
+        android: AndroidNotificationDetails(
+          c.id,
+          c.title,
+          channelDescription: c.description,
+          importance: _importance(c),
+          priority: n.prompt ? Priority.high : Priority.defaultPriority,
+          visibility: n.prompt ? NotificationVisibility.secret : NotificationVisibility.private,
+          category: n.prompt ? AndroidNotificationCategory.message : AndroidNotificationCategory.status,
+          onlyAlertOnce: true,
+          styleInformation: BigTextStyleInformation(n.body),
+          actions: [for (final (id, label) in n.actions) AndroidNotificationAction(id, label)],
+        ),
+        // Windows hands back only a button's `arguments`, so each carries the whole payload
+        // with its action id inside (see NotePayload.action).
+        windows: WindowsNotificationDetails(
+          actions: [
+            if (payload != null)
+              for (final (id, label) in n.actions) WindowsAction(content: label, arguments: payload.withAction(id).encode()),
+          ],
+        ),
+        linux: LinuxNotificationDetails(
+          actions: [for (final (id, label) in n.actions) LinuxNotificationAction(key: id, label: label)],
+        ),
+      ),
+    );
+  }
+
+  /// Body tap → open the target (and mark the row read); action tap → answer it over REST.
   static Future<void> _onResponse(NotificationResponse r) async {
     final p = NotePayload.decode(r.payload);
     if (p == null) return;
-    if (r.notificationResponseType == NotificationResponseType.selectedNotification) {
+    final isAction = p.action != null || r.notificationResponseType == NotificationResponseType.selectedNotificationAction;
+    if (isAction) {
+      await answerFromAction(r);
+    } else if (p.inbox != null) {
+      await _tapInbox(p.inbox!);
+    } else {
       _open(p.sessionId);
-      return;
     }
-    await answerFromAction(r);
   }
 
   /// Send the answer an action maps to. Runs in either isolate.
   static Future<void> answerFromAction(NotificationResponse r) async {
     final p = NotePayload.decode(r.payload);
     if (p == null) return;
-    final answer = answerFor(p, r.actionId);
+    final answer = answerFor(p, p.action ?? r.actionId);
     final creds = await _creds();
     if (answer == null || creds == null) return;
-    final api = PushApi(dioFor(creds));
-    final status = switch (answer) {
-      PermissionAnswer(:final toolUseID, :final allow) => await api.answerPermission(p.sessionId, toolUseID, allow),
-      DialogAnswer(:final dialogId, :final result) => await api.answerDialog(p.sessionId, dialogId, result),
-    };
+    final status = await sendAnswer(PushApi(dioFor(creds)), p.sessionId, answer);
+    final noteId = p.inbox != null ? inboxNoteId(p.inbox!.id) : r.id;
     if (status == 410) {
       await _local.show(
-        id: r.id ?? stableNoteId(p.requestId ?? p.sessionId),
+        id: noteId ?? stableNoteId(p.requestId ?? p.sessionId),
         title: 'Expired',
         body: 'Request already timed out or was answered.',
-        payload: NotePayload(sessionId: p.sessionId, kind: 'done').encode(),
-        notificationDetails: const NotificationDetails(
-          android: AndroidNotificationDetails('vibe_done', 'Finished turns', timeoutAfter: 10000),
+        payload: NotePayload(sessionId: p.sessionId, kind: 'done', inbox: p.inbox).encode(),
+        notificationDetails: NotificationDetails(
+          android: AndroidNotificationDetails(
+            NoteChannel.system.id,
+            NoteChannel.system.title,
+            channelDescription: NoteChannel.system.description,
+            timeoutAfter: 10000,
+          ),
         ),
       );
-    } else if (r.id != null) {
-      await _local.cancel(id: r.id!);
+    } else if (noteId != null) {
+      await _cancel(noteId);
+    }
+  }
+}
+
+class _Sink implements InboxNoteSink {
+  @override
+  Future<void> cancel(String inboxId) => PushService._cancel(inboxNoteId(inboxId));
+
+  @override
+  Future<void> toast(InboxItem item) async {
+    try {
+      final creds = await PushService._creds();
+      if (creds == null) return;
+      final note = await noteForRow(item, push: PushApi(dioFor(creds)));
+      if (note == null) {
+        await PushService._cancel(inboxNoteId(item.id));
+      } else {
+        await PushService._show(note);
+      }
+    } catch (e) {
+      debugPrint('toast failed: $e');
     }
   }
 }

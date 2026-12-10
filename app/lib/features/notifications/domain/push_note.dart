@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'inbox_push.dart';
+
 /// Pure notification logic for push (ADR 0013): turn a daemon
 /// `GET /sessions/:id/pending` body into local notifications, and a tapped
 /// action back into an answer. No plugin imports, so it's unit-testable.
@@ -17,6 +19,7 @@ class PushNote {
     required this.actions,
     required this.payload,
     required this.prompt,
+    this.channel = NoteChannel.system,
   });
 
   final int id;
@@ -30,6 +33,12 @@ class PushNote {
   /// True for approvals/questions (high-importance, hidden on the lock screen);
   /// false for "finished".
   final bool prompt;
+
+  /// The Android channel (ADR 0033): approvals, tickets, merges or system.
+  final NoteChannel channel;
+
+  PushNote withChannel(NoteChannel c) =>
+      PushNote(id: id, title: title, body: body, actions: actions, payload: payload, prompt: prompt, channel: c);
 }
 
 /// Stable 31-bit notification id (FNV-1a). `String.hashCode` isn't guaranteed
@@ -67,7 +76,10 @@ String summarizeInput(String toolName, Map<String, dynamic> input) {
 /// [pending] is the `/pending` body. Returns nothing for a
 /// permission/question push whose request is already gone (answered or timed
 /// out between push and fetch).
-List<PushNote> buildNotes(String type, String sessionId, Map<String, dynamic> pending) {
+List<PushNote> buildNotes(String type, String sessionId, Map<String, dynamic> pending) =>
+    [for (final n in _buildNotes(type, sessionId, pending)) n.withChannel(channelForKind(type))];
+
+List<PushNote> _buildNotes(String type, String sessionId, Map<String, dynamic> pending) {
   final title = (pending['title'] as String?)?.trim();
   final name = (title == null || title.isEmpty) ? 'Claude' : title;
 
@@ -227,29 +239,73 @@ List<PushNote> buildNotes(String type, String sessionId, Map<String, dynamic> pe
 
 /// What a notification carries back to the tap/action handler.
 class NotePayload {
-  const NotePayload({required this.sessionId, required this.kind, this.requestId, this.questions});
+  const NotePayload({
+    required this.sessionId,
+    required this.kind,
+    this.requestId,
+    this.questions,
+    this.inbox,
+    this.action,
+  });
 
   final String sessionId;
   final String kind; // permission | question | done
   final String? requestId; // toolUseID or dialogId
   final List<Map<String, dynamic>>? questions; // one-tap question only
 
+  /// The inbox row this notification stands for; null for an old `{type, sessionId}` push
+  /// or a local prompt note.
+  final InboxRef? inbox;
+
+  /// The action button pressed, carried inside the payload: Windows hands back only the
+  /// action's `arguments`, not the original payload and an id.
+  final String? action;
+
+  NotePayload withAction(String a) => NotePayload(
+        sessionId: sessionId,
+        kind: kind,
+        requestId: requestId,
+        questions: questions,
+        inbox: inbox,
+        action: a,
+      );
+
   String encode() => jsonEncode({
         's': sessionId,
         'k': kind,
         'r': ?requestId,
         'q': ?questions,
+        if (inbox != null)
+          'i': {
+            'id': inbox!.id,
+            'k': inbox!.kind,
+            'tk': inbox!.targetKind,
+            'ti': inbox!.targetId,
+            'p': ?inbox!.projectId,
+          },
+        'a': ?action,
       });
 
   static NotePayload? decode(String? raw) {
     if (raw == null) return null;
     try {
       final j = jsonDecode(raw) as Map<String, dynamic>;
+      final i = j['i'];
       return NotePayload(
         sessionId: j['s'] as String,
         kind: j['k'] as String,
         requestId: j['r'] as String?,
         questions: (j['q'] as List<dynamic>?)?.whereType<Map<String, dynamic>>().toList(),
+        inbox: i is Map<String, dynamic>
+            ? InboxRef(
+                id: i['id'] as String,
+                kind: i['k'] as String,
+                targetKind: i['tk'] as String,
+                targetId: i['ti'] as String,
+                projectId: i['p'] as String?,
+              )
+            : null,
+        action: j['a'] as String?,
       );
     } catch (_) {
       return null;

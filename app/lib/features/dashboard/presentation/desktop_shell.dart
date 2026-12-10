@@ -9,6 +9,7 @@ import '../../inbox/data/inbox_notifier.dart';
 import '../../inbox/presentation/inbox_screen.dart';
 import '../../multichat/presentation/multi_chat_screen.dart';
 import '../../prompts/presentation/prompt_list_screen.dart';
+import '../../sessions/domain/session.dart';
 import '../../sessions/presentation/session_search_screen.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../system/presentation/system_screen.dart';
@@ -55,6 +56,16 @@ class DesktopShell extends StatefulWidget {
 class DesktopNav {
   static bool Function()? back;
   static bool Function()? forward;
+
+  /// Select the Workspace page and open [Session] as a tab there (inbox rows, toasts).
+  /// False when no shell is showing, so the caller pushes a route instead.
+  static bool Function(Session)? openSession;
+
+  /// Show the Projects page (a project target has no deeper screen on the desktop yet).
+  static bool Function()? openProjects;
+
+  /// Set by the workspace: open a session as a tab (without switching pages).
+  static void Function(Session)? openInWorkspace;
 }
 
 class _DesktopShellState extends State<DesktopShell> {
@@ -67,12 +78,25 @@ class _DesktopShellState extends State<DesktopShell> {
     super.initState();
     DesktopNav.back = _back;
     DesktopNav.forward = _forward;
+    DesktopNav.openSession = (s) {
+      final open = DesktopNav.openInWorkspace;
+      if (open == null) return false;
+      _select(0);
+      open(s);
+      return true;
+    };
+    DesktopNav.openProjects = () {
+      _select(1);
+      return true;
+    };
   }
 
   @override
   void dispose() {
     DesktopNav.back = null;
     DesktopNav.forward = null;
+    DesktopNav.openSession = null;
+    DesktopNav.openProjects = null;
     super.dispose();
   }
 

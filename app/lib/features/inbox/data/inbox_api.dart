@@ -15,6 +15,14 @@ class InboxApi {
     return (res.data ?? []).map(InboxItem.tryParse).whereType<InboxItem>().toList();
   }
 
+  /// One row; null when it is gone (404: purged).
+  Future<InboxItem?> get(String id) async {
+    final res = await _dio.get<Map<String, dynamic>>('/inbox/$id');
+    if (res.statusCode == 404) return null;
+    if (res.statusCode != 200) throw Exception('inbox get failed (${res.statusCode})');
+    return InboxItem.tryParse(res.data);
+  }
+
   /// Each action returns false when the row is gone (404: purged), true on success.
   Future<bool> read(String id) => _post('/inbox/$id/read');
   Future<bool> done(String id) => _post('/inbox/$id/done');

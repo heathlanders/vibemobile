@@ -35,6 +35,27 @@ class InboxState {
       InboxState(items: items ?? this.items, loaded: loaded ?? this.loaded, offline: offline ?? this.offline);
 }
 
+/// A live `/events` frame, as the notification bridge sees it. Never produced by the
+/// initial fetch or a reconnect refetch, so those never raise toasts.
+class InboxLive {
+  const InboxLive.upsert(InboxItem this.item, {this.prev, required this.focused}) : id = null;
+  const InboxLive.remove(String this.id, {required this.focused})
+      : item = null,
+        prev = null;
+
+  /// The row as the frame carried it (null for a remove).
+  final InboxItem? item;
+
+  /// The row as held before the frame (null: unknown until now).
+  final InboxItem? prev;
+
+  /// Set for a remove.
+  final String? id;
+
+  /// Whether the app window had focus when the frame arrived.
+  final bool focused;
+}
+
 /// Inbox repository and state in one: `GET /inbox?state=open`, then `/events` frames
 /// on top (docs/protocols/inbox.md "Client behavior"). Reconnects with backoff and
 /// refetches each time; reports window focus so the daemon can skip pushes.
@@ -46,10 +67,15 @@ class InboxNotifier extends Notifier<InboxState> {
   bool _focused = true;
   late final _Focus _observer = _Focus(_setFocus);
   bool _observing = false;
+  final _live = StreamController<InboxLive>.broadcast(sync: true);
+
+  /// Live frames, after they were applied to [state].
+  Stream<InboxLive> get live => _live.stream;
 
   @override
   InboxState build() {
     ref.onDispose(_stop);
+    ref.onDispose(_live.close);
     return const InboxState();
   }
 
@@ -142,10 +168,15 @@ class InboxNotifier extends Notifier<InboxState> {
     switch (frame['t']) {
       case 'inbox.upsert':
         final item = InboxItem.tryParse(frame['item']);
-        if (item != null) _put(item);
+        if (item == null) return;
+        final prev = _find(item.id);
+        _put(item);
+        if (!_live.isClosed) _live.add(InboxLive.upsert(item, prev: prev, focused: _focused));
       case 'inbox.remove':
         final id = frame['id'];
-        if (id is String) _drop(id);
+        if (id is! String) return;
+        _drop(id);
+        if (!_live.isClosed) _live.add(InboxLive.remove(id, focused: _focused));
     }
   }
 

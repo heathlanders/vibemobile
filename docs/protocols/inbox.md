@@ -165,12 +165,51 @@ check.
 
 ## Client behavior
 
-- **Android channels:** Approvals & questions, Tickets, Merges, System. Muting is in OS
-  settings only.
-- **Desktop:** no FCM. When a push-kind item arrives over `/events` and the window is
-  unfocused, show a Windows toast. Tap opens the workspace tab for `target`/`targetId`,
-  not a pushed `ChatScreen`. `permission` and `question` toasts carry Approve, Deny or
-  answer actions that call the REST answer routes above.
+- **Android channels** (step A3): `vibe_approvals` Approvals & questions (`permission`,
+  `question`, `cli_permission`, `cli_question`), `vibe_tickets` Tickets
+  (`ticket_awaiting_approval`, `ticket_still_broken`, `ticket_urgent`), `vibe_merges`
+  Merges (`merge_ready`, `merge_bounced`), `vibe_system` System (`system_alert`,
+  `limit_paused`, `limit_gave_up`). A feed-only or unknown kind that arrives as a push goes
+  to System. The channels are created at startup and the old `vibe_prompts` and
+  `vibe_done` are deleted. Muting is in OS settings only; there is no in-app mute screen.
+- **Push text.** On a push with `inboxId` the phone calls `GET /inbox/:id` (4 s timeout).
+  A `404`, or a row with `doneAt` set, shows nothing and cancels a notification already
+  shown. A session row's `GET /sessions/:id/pending` then supplies the detail: the
+  command or the choices, with Approve / Deny or the choices as buttons (a single,
+  single-select question only, at most three choices), or the session's title for
+  other kinds. A `permission` or `question` whose request is already gone shows nothing.
+  If the daemon is unreachable or slow, the text is generic: title "VibeMobile needs
+  you", body the kind's phrase (the Inbox row text). A push without `inboxId` (an old
+  daemon) behaves as before A3.
+- **Notification id.** One notification per inbox row: id = FNV-1a of `inbox:<inboxId>`
+  (31 bit, the same in every isolate). A stacked or repeated push updates it in place; a
+  row stacked more than once shows `(×N)` in the body. When several permissions wait
+  on one row, the buttons act on the first.
+- **Cancel.** A live `inbox.remove`, or a live `inbox.upsert` that shows the row read,
+  done or snoozed, cancels its notification on the phone and the desktop, so reading a
+  row anywhere clears it everywhere (while the app has its `/events` socket open).
+  Answering from a button cancels it too.
+- **Tap.** A tap fetches the row (3 s timeout; the payload's own copy is used if that
+  fails), opens the target with the Inbox's own helper (`openInboxTarget`: session opens
+  chat or terminal; `merge` and `task` the project's Tasks; `system` Usage or Server
+  health; anything else the project) and calls `POST /inbox/:id/read`. A cold-start tap
+  is held until the app has started and its shell is up (up to 3 s). Buttons answer
+  through `POST /sessions/:id/permission` and `/dialog` without opening the app; the
+  daemon marks the row done.
+- **Desktop:** no FCM. A toast is raised only from a **live** `inbox.upsert` frame (never
+  from the initial fetch or a reconnect refetch) when all hold: the kind is a push kind
+  (the push set in the kinds table), the row is unread and open, it is new or stacked (no
+  copy held before, or `count` went up, or `updatedAt` is newer), and the window is not
+  focused (the focus the Inbox client reports; see below). Text, buttons, id and cancel
+  are the phone's. Tap opens the workspace tab for the session (the Inbox screen's
+  session rows do the same), not a pushed `ChatScreen`; a project target shows the
+  Projects page. Toasts have Approve / Deny or the choices (Windows and Linux plugin
+  actions; the Windows button carries the whole payload with its action id, since that
+  platform returns only the button's arguments). The old chat-driven desktop toasts are
+  gone; the chat's in-memory attention flag still outlines a workspace tab. On the
+  phone, a prompt in an attached but off-screen session still raises a local
+  notification while the app is in the foreground (the daemon sees a focused client and
+  sends no push); a backgrounded phone gets the push alone.
 - **Inbox screen:** replaces Live. Sections: **Needs you** (grouped by project), then
   **Running sessions**. Desktop badge counts unread Inbox rows.
 
