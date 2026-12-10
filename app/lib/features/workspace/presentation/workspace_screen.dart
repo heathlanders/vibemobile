@@ -16,6 +16,7 @@ import '../../chat/presentation/changed_files_sheet.dart';
 import '../../chat/presentation/chat_screen.dart';
 import '../../dashboard/presentation/desktop_shell.dart';
 import '../../notes/presentation/notes_panel.dart';
+import '../../tickets/presentation/ticket_list_panel.dart';
 import '../../chat/presentation/file_browser_screen.dart';
 import '../../editor/presentation/code_editor_screen.dart';
 import '../../editor/presentation/editor_controller.dart';
@@ -388,6 +389,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       onMenu: _sessionMenu,
       onCreate: _create,
       onNotes: (p) => showProjectNotes(context, widget.creds, p),
+      onTickets: (p) => showProjectTickets(context, widget.creds, p),
       onFiles: (p) => openProjectFiles(context, widget.creds, p, onOpenFile: (api, path) {
         Navigator.of(context).pop(); // the browser; the file opens as a tab behind it
         _openFile(api, path);
@@ -461,6 +463,7 @@ class _Sidebar extends StatelessWidget {
     required this.onMenu,
     required this.onCreate,
     required this.onNotes,
+    required this.onTickets,
     required this.onFiles,
     required this.onRefresh,
   });
@@ -474,6 +477,7 @@ class _Sidebar extends StatelessWidget {
   final SessionMenu onMenu;
   final CreateSession onCreate;
   final void Function(Project) onNotes;
+  final void Function(Project) onTickets;
   final void Function(Project) onFiles;
   final VoidCallback onRefresh;
 
@@ -511,6 +515,7 @@ class _Sidebar extends StatelessWidget {
                       onMenu: onMenu,
                       onCreate: onCreate,
                       onNotes: onNotes,
+                      onTickets: onTickets,
                       onFiles: onFiles,
                     ),
                   ],
@@ -538,6 +543,7 @@ class _ProjectSessions extends StatefulWidget {
     required this.onMenu,
     required this.onCreate,
     required this.onNotes,
+    required this.onTickets,
     required this.onFiles,
   });
 
@@ -550,6 +556,7 @@ class _ProjectSessions extends StatefulWidget {
   final SessionMenu onMenu;
   final CreateSession onCreate;
   final void Function(Project) onNotes;
+  final void Function(Project) onTickets;
   final void Function(Project) onFiles;
 
   @override
@@ -617,6 +624,11 @@ class _ProjectSessionsState extends State<_ProjectSessions> {
               icon: const Icon(Icons.sticky_note_2_outlined, size: 16),
               label: const Text('Notes'),
               onPressed: () => widget.onNotes(widget.project),
+            ),
+            TextButton.icon(
+              icon: const Icon(Icons.confirmation_number_outlined, size: 16),
+              label: const Text('Tickets'),
+              onPressed: () => widget.onTickets(widget.project),
             ),
             TextButton.icon(
               icon: const Icon(Icons.folder_outlined, size: 16),

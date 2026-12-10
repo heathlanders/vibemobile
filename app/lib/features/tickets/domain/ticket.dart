@@ -1,0 +1,236 @@
+import 'limited_markdown.dart';
+
+/// One row of a ticket list or search (`GET /projects/:id/tickets`, `/tickets/search`).
+/// Docs: protocols/discord-socket.md "App REST (read)". Titles are Discord text: they are
+/// cleaned of invisible characters on the way in.
+class TicketRow {
+  const TicketRow({
+    required this.id,
+    required this.number,
+    required this.type,
+    required this.state,
+    required this.title,
+    required this.createdAt,
+    required this.updatedAt,
+    this.projectId,
+    this.mergedInto,
+    this.hasChannel = false,
+    this.stillBroken = false,
+  });
+
+  final int id;
+  final int number;
+  final String type; // bug | feature | update
+  final String state;
+  final String title;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+  final String? projectId; // search rows only
+  final int? mergedInto; // ticket number in the same project
+  final bool hasChannel;
+  final bool stillBroken;
+
+  /// Null for a row without a usable id and number.
+  static TicketRow? tryParse(Object? j) {
+    if (j is! Map || j['id'] is! int || j['number'] is! int) return null;
+    DateTime t(String k) => DateTime.tryParse('${j[k]}') ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    return TicketRow(
+      id: j['id'] as int,
+      number: j['number'] as int,
+      type: '${j['type'] ?? 'bug'}',
+      state: '${j['state'] ?? ''}',
+      title: cleanLine('${j['title'] ?? ''}'),
+      createdAt: t('createdAt'),
+      updatedAt: t('updatedAt'),
+      projectId: j['projectId'] as String?,
+      mergedInto: j['mergedInto'] is int ? j['mergedInto'] as int : null,
+      hasChannel: j['hasChannel'] == true,
+      stillBroken: j['stillBroken'] == true,
+    );
+  }
+}
+
+class TicketEvent {
+  const TicketEvent({required this.id, required this.kind, required this.createdAt, this.author, this.text, this.files = const []});
+  final int id;
+  final String kind; // message | state | merge | note | outbox
+  final String? author;
+  final String? text;
+  final List<String> files; // attachment ids
+  final DateTime createdAt;
+
+  static TicketEvent? tryParse(Object? j) {
+    if (j is! Map || j['id'] is! int) return null;
+    return TicketEvent(
+      id: j['id'] as int,
+      kind: '${j['kind'] ?? ''}',
+      author: j['author'] as String?,
+      text: j['text'] as String?,
+      files: [for (final f in (j['files'] as List?) ?? const []) if (f is String) f],
+      createdAt: DateTime.tryParse('${j['createdAt']}') ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+    );
+  }
+}
+
+class TicketAttachment {
+  const TicketAttachment({required this.id, required this.name, required this.size, required this.mime, this.eventId});
+  final String id;
+  final String name;
+  final int size;
+  final String mime;
+  final int? eventId;
+
+  static TicketAttachment? tryParse(Object? j) {
+    if (j is! Map || j['id'] is! String) return null;
+    return TicketAttachment(
+      id: j['id'] as String,
+      name: '${j['name'] ?? 'file'}',
+      size: j['size'] is int ? j['size'] as int : 0,
+      mime: '${j['mime'] ?? ''}',
+      eventId: j['eventId'] is int ? j['eventId'] as int : null,
+    );
+  }
+
+  /// Shown inline only for these; everything else is download-only.
+  bool get isImage => imageMimes.contains(mime);
+}
+
+const imageMimes = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'};
+
+class TicketDetail {
+  const TicketDetail({required this.row, required this.projectId, required this.summary, required this.text, required this.events, required this.attachments, required this.hasMore, this.author, this.mergedIntoId, this.related, this.regressionOf});
+  final TicketRow row;
+  final String projectId;
+  final String summary;
+  final String text;
+  final String? author;
+  final int? mergedIntoId; // id of the ticket this one was merged into
+  final int? related;
+  final int? regressionOf;
+  final List<TicketEvent> events;
+  final List<TicketAttachment> attachments;
+  final bool hasMore;
+
+  static TicketDetail? tryParse(Object? j) {
+    if (j is! Map) return null;
+    final t = j['ticket'];
+    final row = TicketRow.tryParse(t);
+    if (row == null || t is! Map) return null;
+    final links = t['links'] is Map ? t['links'] as Map : const {};
+    return TicketDetail(
+      row: row,
+      projectId: '${t['projectId'] ?? ''}',
+      summary: '${t['summary'] ?? ''}',
+      text: '${t['text'] ?? ''}',
+      author: t['author'] as String?,
+      mergedIntoId: t['mergedIntoId'] is int ? t['mergedIntoId'] as int : null,
+      related: links['related'] is int ? links['related'] as int : null,
+      regressionOf: links['regressionOf'] is int ? links['regressionOf'] as int : null,
+      events: [for (final e in (j['events'] as List?) ?? const []) ?TicketEvent.tryParse(e)],
+      attachments: [for (final a in (j['attachments'] as List?) ?? const []) ?TicketAttachment.tryParse(a)],
+      hasMore: j['hasMore'] == true,
+    );
+  }
+}
+
+class TicketCount {
+  const TicketCount(this.projectId, this.open, this.waiting);
+  final String projectId;
+  final int open;
+  final int waiting;
+}
+
+const _stateLabels = {
+  'proposed': 'Proposed',
+  'in_review': 'In review',
+  'needs_info': 'Needs info',
+  'approved': 'Approved',
+  'rejected': 'Rejected',
+  'in_progress': 'In progress',
+  'ready_for_review': 'Ready for review',
+  'done_confirmed': 'Done',
+  'done_unconfirmed': 'Closed, unconfirmed',
+  'merged': 'Merged',
+};
+
+String ticketStateLabel(String state, {bool stillBroken = false}) =>
+    stillBroken ? 'Still broken' : (_stateLabels[state] ?? 'Unknown');
+
+String ticketTypeLabel(String type) => switch (type) {
+      'bug' => 'Bug',
+      'feature' => 'Feature',
+      'update' => 'Update',
+      _ => 'Ticket',
+    };
+
+/// What a `state` ticket event says: its text is a state name or one of the transition labels.
+String ticketStateEventText(String? text) => switch (text) {
+      'still_broken' => 'marked it still broken',
+      'force_close' => 'closed it',
+      'auto_close' => 'closed it (no answer in 3 days)',
+      final s? when _stateLabels.containsKey(s) => 'moved it to ${_stateLabels[s]}',
+      _ => 'changed its state',
+    };
+
+/// The Q9 list groups, in display order.
+enum TicketGroup {
+  waiting('Waiting on you'),
+  inProgress('In progress'),
+  review('Ready for review'),
+  done('Recently done'),
+  rejected('Rejected');
+
+  const TicketGroup(this.title);
+  final String title;
+}
+
+TicketGroup ticketGroupOf(TicketRow r) {
+  if (r.stillBroken) return TicketGroup.waiting;
+  return switch (r.state) {
+    'proposed' || 'in_review' => TicketGroup.waiting,
+    'ready_for_review' => TicketGroup.review,
+    'done_confirmed' || 'done_unconfirmed' || 'merged' => TicketGroup.done,
+    'rejected' => TicketGroup.rejected,
+    _ => TicketGroup.inProgress, // approved, in_progress, needs_info
+  };
+}
+
+/// Rows per group, newest change first. Empty groups are left out.
+Map<TicketGroup, List<TicketRow>> groupTickets(Iterable<TicketRow> rows) {
+  final by = <TicketGroup, List<TicketRow>>{};
+  for (final r in rows) {
+    (by[ticketGroupOf(r)] ??= []).add(r);
+  }
+  for (final l in by.values) {
+    l.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  }
+  return {for (final g in TicketGroup.values) if (by[g] != null) g: by[g]!};
+}
+
+final _snowflake = RegExp(r'^\d{17,20}$');
+
+/// Who wrote it, as a role label: Owner / Collaborator from the project's Discord members,
+/// else "Discord user …1234" (the last four digits). Never the raw id in full.
+String ticketAuthorLabel(String? author, Map<String, String> roles) {
+  if (author == null || author.isEmpty) return 'Unknown';
+  if (author == 'system') return 'System';
+  if (_snowflake.hasMatch(author)) {
+    return switch (roles[author]) {
+      'owner' => 'Owner',
+      'collaborator' => 'Collaborator',
+      _ => 'Discord user …${author.substring(author.length - 4)}',
+    };
+  }
+  final s = cleanLine(author);
+  return s.length > 40 ? '${s.substring(0, 40)}…' : s;
+}
+
+/// `[A-Za-z0-9._-]`, last path segment, at most 80 characters, never empty or hidden.
+/// Mirrors the daemon's `safeFileName`; the file name on disk is never taken as sent.
+String safeFileName(String name) {
+  final base = name.split(RegExp(r'[\\/]')).last;
+  var s = base.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
+  if (s.length > 80) s = s.substring(s.length - 80);
+  s = s.replaceFirst(RegExp(r'^\.+'), '');
+  return s.isEmpty ? 'file' : s;
+}

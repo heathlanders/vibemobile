@@ -34,32 +34,48 @@ and the target's own REST data (session title, ticket title, and so on).
 |------|------|-------|
 | `permission` | yes | Session needs an approval (TTL 120 s) |
 | `question` | yes | Session asked a question |
-| `ticket_awaiting_approval` | yes | |
-| `ticket_still_broken` | yes | |
-| `ticket_urgent` | yes | |
+| `ticket_awaiting_approval` | yes | A ticket was filed (state `proposed`) |
+| `ticket_still_broken` | yes | A ticket in `ready_for_review` was marked still broken |
+| `ticket_urgent` | yes | No producer yet (the urgent flag is a later idea) |
 | `merge_ready` | yes | Merge queue item waits for the owner |
 | `merge_bounced` | yes | Rebase or tests failed |
 | `limit_paused` | yes | Usage limit hit |
 | `limit_gave_up` | yes | Continue-after-limit ran out of attempts |
 | `cli_permission` | yes | A `claude` CLI session outside the daemon waits for an approval (answered in its terminal) |
 | `cli_question` | yes | Same, for a question or dialog |
-| `system_alert` | yes | |
+| `system_alert` | yes | Box problem (`targetId` `system`) or the ticket files size warning (`targetId` `ticket_files`) |
 | `done` | no | Turn finished |
 | `task_review` | no | |
 | `cli_waiting` | no | A CLI session has been idle waiting for a reply |
 | `limit_continued` | no | The daemon resumed a paused session after the limit reset |
 | `usage_reset` | no | |
-| `ticket_reply` | no | |
-| `ticket_confirmed`, `ticket_auto_closed` | no | |
+| `ticket_reply` | no | A collaborator wrote on a ticket (stacks per ticket) |
+| `ticket_confirmed`, `ticket_auto_closed` | no | A non-owner confirmed a ticket / the 3-day auto-close closed it |
 
 Pushes use TTL 1 h except `permission` and `cli_permission` (120 s). **No push for the
 owner's own actions**, such as an action taken in the app or from the owner's Discord
-ID. The row may still be written.
+ID. The row may still be written. `notify()` takes `push: false` for this: the row is
+written and broadcast, no push is sent (default `true`). The ticket kinds apply the rule
+as follows: for a push kind, the row is still written with `push: false`; a feed kind is
+not written at all.
 
 Targets today: session kinds (`permission`, `question`, `done`, `limit_*`, `cli_*`) point
 at the `session`; `merge_*` at the `merge` queue item; `task_review` at the `task`;
-`system_alert` (`targetId` `system`) and `usage_reset` (`targetId` `usage`) at `system`
-with no project. Several permission or question prompts waiting at once stack on one
+`system_alert` (`targetId` `system`, or `ticket_files` for the ticket files size warning,
+see [discord-socket.md](./discord-socket.md)) and `usage_reset` (`targetId` `usage`) at
+`system` with no project. The `ticket_*` kinds point at the `ticket`: `targetId` is the
+ticket's integer id as a string, `projectId` its project. They are raised by the ticket
+code itself (`tickets.ts`), so Discord socket ops and the app's routes both produce them:
+`ticket_awaiting_approval` when a ticket is created in state `proposed`, and done when the
+ticket leaves `proposed` and `in_review`; `ticket_still_broken` on the `still_broken`
+transition, done when the ticket leaves `in_progress`; `ticket_reply` for a `message` event
+whose author has the `collaborator` role (not a duplicate mirror, `note` or edit);
+`ticket_confirmed` when a non-owner confirms; `ticket_auto_closed` on the 3-day auto-close.
+When a ticket reaches any terminal state (including `merged` and `force_close`) every other
+open row of that ticket goes done, and the `ticket_confirmed` or `ticket_auto_closed` row
+raised by that very change stays. Owner's own action: if the actor (or the message author)
+is the owner (`owner` role in the Discord server, or the app), a push kind is still written
+but sends no push, and a feed kind is not written. Several permission or question prompts waiting at once stack on one
 row (`count`); it goes done when the last one is settled.
 
 ## `notify()` rules
@@ -118,11 +134,15 @@ Answers still use the existing routes (`POST /sessions/:id/permission`,
 - **Snooze.** At `snoozedUntil` the row returns as unread (`snoozedUntil` and `readAt`
   cleared, `updatedAt` bumped to the wake time) and an `inbox.upsert` is sent. No push.
   The daemon checks once a minute.
-- **Auto-done points today.** `permission`: the last waiting request is answered,
+- **Auto-done points today.** Ticket kinds: see Targets today. `permission`: the last waiting request is answered,
   denied, times out, is flushed by switching to auto mode, or the session stops.
   `question`: the last waiting AskUserQuestion / plan dialog is answered or cancelled.
-  `merge_ready`: rejected (and every row of that merge when approved). Other kinds have
-  no auto-done yet; the owner clears them with `done`.
+  `merge_ready`: rejected (and every row of that merge when approved). `ticket_reply`: none;
+  a collaborator reply on a ticket that is already closed or merged still opens the row, and
+  the owner clears it. The ticket files size warning (`system_alert`, `ticket_files`) is not
+  raised again while any row for it exists, open or done; after a `done` it returns only
+  once the purge has removed the row (30 days). Other kinds have no auto-done yet; the owner
+  clears them with `done`.
 - **Owner's own reject.** Rejecting a merge from the app resolves its `merge_ready` row
   and writes no `merge_bounced` row, so no push. A bounce the owner did not cause (rebase
   conflict, failed tests, internal error) resolves `merge_ready` and writes `merge_bounced`.
@@ -180,6 +200,8 @@ check.
   other kinds. A `permission` row only takes a permission request and a `question` row
   only a question, so a request of the other kind never stands in for it; none of the
   right kind (answered or timed out) shows nothing.
+  A `ticket` row's title is the ticket's own, from `GET /tickets/:id` (same 4 s timeout; the
+  id must match the id rule below and is percent-encoded).
   If the daemon is unreachable or slow, the text is generic: title "VibeMobile needs
   you", body the kind's phrase (the Inbox row text). A push without `inboxId` (an old
   daemon) behaves as before A3.
@@ -207,8 +229,8 @@ check.
   row anywhere clears it everywhere (while the app has its `/events` socket open).
 - **Tap.** A tap fetches the row (3 s timeout; the payload's own copy is used if that
   fails), opens the target with the Inbox's own helper (`openInboxTarget`: session opens
-  chat or terminal; `merge` and `task` the project's Tasks; `system` Usage or Server
-  health; anything else the project) and calls `POST /inbox/:id/read`. A cold-start tap
+  chat or terminal; `ticket` the ticket detail (fetched by id); `merge` and `task` the
+  project's Tasks; `system` Usage or Server health; anything else the project) and calls `POST /inbox/:id/read`. A cold-start tap
   is held until the app has started and its shell is up (up to 3 s). Buttons answer
   through `POST /sessions/:id/permission` and `/dialog` without opening the app; the
   daemon marks the row done.
@@ -250,7 +272,7 @@ check.
 - **Actions.** Tap = `read`, then open the target: session opens the chat or terminal
   (the daemon is asked if the app's session list lacks it); `merge` and `task` open the
   project's Tasks panel; `system` opens Usage for `usage_reset`, else Server health;
-  anything else (tickets, until they have a screen) selects the project. The row menu
+  `ticket` opens the ticket detail; anything else selects the project. The row menu
   has Done, Snooze 1 hour and Snooze until tomorrow 9:00 (local time, sent as UTC ISO).
   All three update the list at once and roll back, with a snackbar, if the call fails. A
   `404` means the row was purged: it stays gone and no error shows. A row already read

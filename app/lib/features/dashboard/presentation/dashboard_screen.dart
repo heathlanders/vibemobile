@@ -13,6 +13,8 @@ import '../../sessions/domain/session.dart';
 import '../../sessions/presentation/project_sessions_screen.dart';
 import '../../sessions/presentation/session_search_screen.dart';
 import '../../sessions/presentation/session_switcher.dart';
+import '../../tickets/data/ticket_api.dart';
+import '../../tickets/domain/ticket.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../usage/presentation/plan_usage_meter.dart';
 import '../../usage/presentation/usage_screen.dart';
@@ -32,11 +34,13 @@ class DashboardScreen extends ConsumerStatefulWidget {
 
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   late final SessionApi _api = SessionApi(dioFor(widget.creds));
-  late Future<(List<Project>, Map<String, int>)> _future = _load();
+  late Future<(List<Project>, Map<String, int>, Map<String, TicketCount>)> _future = _load();
 
-  Future<(List<Project>, Map<String, int>)> _load() async {
+  Future<(List<Project>, Map<String, int>, Map<String, TicketCount>)> _load() async {
     final projects = await _api.projects();
     final sessions = await _api.allSessions();
+    // Open / waiting-on-you tickets per project (75 Q8); the grid still loads without them.
+    final tickets = await TicketApi(dioFor(widget.creds)).counts().catchError((_) => <String, TicketCount>{});
     final counts = <String, int>{};
     for (final s in sessions.where((s) => s.isLive)) {
       counts[s.projectId] = (counts[s.projectId] ?? 0) + 1;
@@ -49,7 +53,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (y == null) return -1;
       return y.compareTo(x);
     });
-    return (projects, counts);
+    return (projects, counts, tickets);
   }
 
   void _go(Widget screen) => Navigator.of(context).push(sharedAxisRoute(screen));
@@ -120,7 +124,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         Expanded(
           child: RefreshIndicator(
         onRefresh: () async => setState(() => _future = _load()),
-        child: FutureBuilder<(List<Project>, Map<String, int>)>(
+        child: FutureBuilder<(List<Project>, Map<String, int>, Map<String, TicketCount>)>(
           future: _future,
           builder: (context, snap) {
             if (snap.connectionState == ConnectionState.waiting) {
@@ -133,7 +137,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               );
             }
             if (snap.hasError) return ErrorBody(message: '${snap.error}');
-            final (projects, counts) = snap.data!;
+            final (projects, counts, tickets) = snap.data!;
             if (projects.isEmpty) {
               return const EmptyState(
                 icon: Icons.folder_off_outlined,
@@ -150,6 +154,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 child: _ProjectCard(
                   project: projects[i],
                   liveCount: counts[projects[i].id] ?? 0,
+                  tickets: tickets[projects[i].id],
                   onTap: () => _go(ProjectSessionsScreen(creds: widget.creds, project: projects[i])),
                 ),
               ),
@@ -172,9 +177,10 @@ const _gridDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
 );
 
 class _ProjectCard extends StatelessWidget {
-  const _ProjectCard({required this.project, required this.liveCount, required this.onTap});
+  const _ProjectCard({required this.project, required this.liveCount, required this.onTap, this.tickets});
   final Project project;
   final int liveCount;
+  final TicketCount? tickets;
   final VoidCallback onTap;
 
   @override
@@ -212,6 +218,27 @@ class _ProjectCard extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
+              if (tickets != null && tickets!.open > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: Spacing.xs),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.confirmation_number_outlined, size: 14),
+                      const SizedBox(width: Spacing.xs),
+                      Expanded(
+                        child: Text(
+                          '${tickets!.open} open${tickets!.waiting > 0 ? ' · ${tickets!.waiting} waiting on you' : ''}',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: tickets!.waiting > 0 ? scheme.primary : null,
+                                fontWeight: tickets!.waiting > 0 ? FontWeight.w600 : null,
+                              ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),

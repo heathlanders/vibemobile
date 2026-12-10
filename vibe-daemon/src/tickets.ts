@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { DB } from "./db.js";
+import { notify, notifySystem, PUSH_KINDS, resolve as resolveInbox, type InboxKind, type PushSender } from "./inbox.js";
 
 export const STATES = [
   "proposed",
@@ -72,6 +73,28 @@ export function planTransition(from: string, op: StateOp | "auto_close", actor: 
 }
 
 const nowIso = () => new Date().toISOString();
+
+// ---------------------------------------------------------------------------
+// Inbox rows (protocols/inbox.md). Raised here so socket ops and app routes both hit them.
+// An owner's own action: a push kind still gets a row but no push, a feed kind gets no row.
+
+/** Tests set `send` to observe pushes; production leaves it unset (notify() default). */
+export const ticketPush: { send?: PushSender } = {};
+
+type TicketRef = { id: number; project_id: string };
+
+function raise(db: DB, t: TicketRef, kind: InboxKind, ownAction: boolean): void {
+  if (ownAction && !PUSH_KINDS.has(kind)) return;
+  notify(db, { kind, projectId: t.project_id, target: { kind: "ticket", id: String(t.id) }, push: !ownAction }, ticketPush.send);
+}
+
+/** Open rows for the ticket go done (`inbox.remove`); one kind, or all of them. */
+const settle = (db: DB, t: TicketRef, kind?: InboxKind) => resolveInbox(db, { targetKind: "ticket", targetId: String(t.id), kind });
+
+const memberRole = (db: DB, guild: string | null, user: string): string | null =>
+  guild
+    ? ((db.prepare("SELECT role FROM discord_members WHERE guild_id = ? AND user_id = ?").get(guild, user) as { role: string } | undefined)?.role ?? null)
+    : null;
 
 // ---------------------------------------------------------------------------
 // Cleaning hostile text
@@ -151,6 +174,18 @@ export function addEvent(
   return Number(info.lastInsertRowid);
 }
 
+/**
+ * A collaborator's new `message` event is news for the owner (feed row, stacks per ticket).
+ * Call it after the event's transaction has committed, and only for a new event (not a
+ * duplicate mirror, `note` or edit). The row has no auto-done on a closed ticket: the owner clears it.
+ */
+export function raiseReply(db: DB, ticketId: number, author: string): void {
+  const t = db
+    .prepare("SELECT id, project_id, COALESCE(guild_id, (SELECT guild_id FROM discord_servers s WHERE s.project_id = tickets.project_id)) AS g FROM tickets WHERE id = ?")
+    .get(ticketId) as (TicketRef & { g: string | null }) | undefined;
+  if (t && memberRole(db, t.g, author) === "collaborator") raise(db, t, "ticket_reply", false);
+}
+
 export type NewTicket = {
   projectId: string;
   guildId?: string | null;
@@ -171,7 +206,8 @@ export function createTicket(db: DB, t: NewTicket, at = nowIso()): { id: number;
   const summary = cleanText(t.summary).slice(0, 1000);
   const slug = makeSlug(title);
   const state = t.state ?? "proposed";
-  return db.transaction(() => {
+  let fresh = false;
+  const made = db.transaction(() => {
     if (t.originMsg) {
       // The bot may retry after a timeout or restart: one ticket per Discord message.
       const dup = db.prepare("SELECT id, number, slug FROM tickets WHERE project_id = ? AND origin_msg = ?").get(t.projectId, t.originMsg) as
@@ -194,8 +230,15 @@ export function createTicket(db: DB, t: NewTicket, at = nowIso()): { id: number;
       );
     const id = Number(info.lastInsertRowid);
     addEvent(db, id, { kind: "state", author: t.author ?? null, text: state }, at);
+    fresh = true;
     return { id, number: n, slug };
   })();
+  if (fresh && state === "proposed") {
+    // No author = filed in the app = the owner.
+    const own = !t.author || memberRole(db, t.guildId ?? null, t.author) === "owner";
+    raise(db, { id: made.id, project_id: t.projectId }, "ticket_awaiting_approval", own);
+  }
+  return made;
 }
 
 export type Changed = { ok: true; from: State; to: State } | { ok: false; error: "forbidden" | "bad_transition" };
@@ -205,9 +248,18 @@ export function changeState(db: DB, ticket: Ticket, op: StateOp | "auto_close", 
   const plan = planTransition(ticket.state, op, actor);
   if (!plan.ok) return plan;
   db.transaction(() => {
-    db.prepare("UPDATE tickets SET state = ?, updated_at = ?, state_changed_at = ? WHERE id = ?").run(plan.to, at, at, ticket.id);
+    db.prepare("UPDATE tickets SET state = ?, still_broken = ?, updated_at = ?, state_changed_at = ? WHERE id = ?").run(
+      plan.to, op === "still_broken" ? 1 : 0, at, at, ticket.id,
+    );
     addEvent(db, ticket.id, { kind: "state", author: who, text: plan.label }, at);
   })();
+  const own = OWNER.includes(actor);
+  if (plan.to !== "proposed" && plan.to !== "in_review") settle(db, ticket, "ticket_awaiting_approval");
+  if (plan.to !== "in_progress") settle(db, ticket, "ticket_still_broken");
+  if (TERMINAL.has(plan.to)) settle(db, ticket); // every other open row; the one raised below comes after
+  if (op === "still_broken") raise(db, ticket, "ticket_still_broken", own);
+  else if (op === "confirmed") raise(db, ticket, "ticket_confirmed", own);
+  else if (op === "auto_close") raise(db, ticket, "ticket_auto_closed", false);
   return { ok: true, from: ticket.state, to: plan.to };
 }
 
@@ -239,16 +291,18 @@ export function mergeTickets(db: DB, projectId: string, from: number, into: numb
   const b = getTicket(db, projectId, into);
   if (!a || !b) return { ok: false, error: "not_found" };
   if (TERMINAL.has(a.state) || b.state === "merged") return { ok: false, error: "bad_transition" };
-  return db.transaction((): MergeResult => {
+  const r = db.transaction((): MergeResult => {
     const moved = db.prepare("UPDATE ticket_events SET ticket_id = ? WHERE ticket_id = ?").run(b.id, a.id).changes;
     db.prepare("UPDATE ticket_attachments SET ticket_id = ? WHERE ticket_id = ?").run(b.id, a.id);
-    db.prepare("UPDATE tickets SET state = 'merged', merged_into = ?, updated_at = ?, state_changed_at = ? WHERE id = ?").run(
+    db.prepare("UPDATE tickets SET state = 'merged', still_broken = 0, merged_into = ?, updated_at = ?, state_changed_at = ? WHERE id = ?").run(
       into, at, at, a.id,
     );
     addEvent(db, a.id, { kind: "merge", author: who, text: `merged into #${into}` }, at);
     addEvent(db, b.id, { kind: "merge", author: who, text: `merged #${from} into this ticket` }, at);
     return { ok: true, moved };
   })();
+  if (r.ok) settle(db, a);
+  return r;
 }
 
 // ---------------------------------------------------------------------------
@@ -332,6 +386,22 @@ export function purgeUnclaimedAttachments(db: DB, now = new Date()): number {
     db.prepare("DELETE FROM ticket_attachments WHERE id = ?").run(r.id);
   }
   return rows.length;
+}
+
+/** Bytes stored in the ticket-files dir before the Inbox warns (75 G7). Nothing is ever deleted for it. */
+export const ticketFilesWarn = () => envBytes("VIBE_TICKET_FILES_WARN", 5 * 1024 ** 3);
+
+/**
+ * Hourly: raise one `system_alert` (target `system`/`ticket_files`) when stored files pass the warning size.
+ * Only if no row for it exists at all, open or done: a dismissed warning comes back once its done
+ * row has been purged (30 days), so at most one reminder a month.
+ */
+export function checkTicketFilesSize(db: DB): boolean {
+  const { n } = db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM ticket_attachments").get() as { n: number };
+  if (n < ticketFilesWarn()) return false;
+  if (db.prepare("SELECT 1 FROM inbox WHERE target_kind = 'system' AND target_id = 'ticket_files' AND kind = 'system_alert'").get()) return false;
+  notifySystem(db, "system_alert", "ticket_files");
+  return true;
 }
 
 export const randomPrefix = () => randomBytes(8).toString("hex");

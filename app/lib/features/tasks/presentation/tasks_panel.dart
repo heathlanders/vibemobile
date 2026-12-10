@@ -174,7 +174,7 @@ class _TasksPanelState extends State<TasksPanel> {
           IconButton(
             tooltip: 'Project settings',
             icon: const Icon(Icons.settings_outlined),
-            onPressed: () => showProjectSettings(context, _api, widget.project),
+            onPressed: () => showProjectSettings(context, _api, widget.project, creds: widget.creds),
           ),
           TextButton.icon(
             icon: const Icon(Icons.add, size: 18),

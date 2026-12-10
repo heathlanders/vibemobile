@@ -6,9 +6,9 @@
 // Rows and frames carry ids, kinds, counts and timestamps, never message text; the
 // client builds display text from the target's own REST data.
 //
-// Rule for the ticket kinds that have no caller yet: an action the owner took
-// themselves (in the app, or from their own Discord ID) writes a row at most and
-// never pushes.
+// Rule for the ticket kinds (tickets.ts): an action the owner took themselves (in the
+// app, or from their own Discord ID) writes a row at most and never pushes: a push kind
+// gets its row with `push: false`, a feed kind gets no row.
 
 import { randomBytes } from "node:crypto";
 import type { DB } from "./db.js";
@@ -155,6 +155,8 @@ export type NotifyInput = {
   // The author/owning session when the target is not itself a session (merge, task):
   // old app builds read `sessionId` from the push for one release (ADR 0033).
   sessionId?: string;
+  // false = write the row but send no push (the owner's own action; protocols/inbox.md). Default true.
+  push?: boolean;
 };
 
 const nowIso = () => new Date().toISOString();
@@ -181,7 +183,7 @@ export function notify(db: DB, input: NotifyInput, send: PushSender = notifyDevi
     const item = toItem(getRow(db, id)!);
     broadcast(db, { t: "inbox.upsert", item });
 
-    if (PUSH_KINDS.has(kind) && !anyFocused(db)) {
+    if (PUSH_KINDS.has(kind) && input.push !== false && !anyFocused(db)) {
       // Content-free: ids and kinds only (ADR 0013). sessionId is the one-release compat field.
       const data: Record<string, string> = { type: kind, inboxId: id, target: target.kind, targetId: target.id };
       const sid = target.kind === "session" ? target.id : input.sessionId;

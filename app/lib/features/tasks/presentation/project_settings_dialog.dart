@@ -1,20 +1,26 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/spacing.dart';
+import '../../../core/token_store.dart';
+import '../../../core/widgets.dart';
 import '../../sessions/domain/session.dart';
+import '../../tickets/presentation/discord_admin_screen.dart';
 import '../data/task_api.dart';
 import '../domain/merge_item.dart';
 
 /// View/edit the project's merge test command (ADR 0032).
-Future<void> showProjectSettings(BuildContext context, TaskApi api, Project project) => showDialog<void>(
+Future<void> showProjectSettings(BuildContext context, TaskApi api, Project project, {Creds? creds}) => showDialog<void>(
   context: context,
-  builder: (_) => ProjectSettingsDialog(api: api, project: project),
+  builder: (_) => ProjectSettingsDialog(api: api, project: project, creds: creds),
 );
 
 class ProjectSettingsDialog extends StatefulWidget {
-  const ProjectSettingsDialog({super.key, required this.api, required this.project});
+  const ProjectSettingsDialog({super.key, required this.api, required this.project, this.creds});
   final TaskApi api;
   final Project project;
+
+  /// Set by the app: enables the Discord tickets entry (75 G10). Null in tests of the test command alone.
+  final Creds? creds;
 
   @override
   State<ProjectSettingsDialog> createState() => _ProjectSettingsDialogState();
@@ -99,6 +105,15 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
               Padding(
                 padding: const EdgeInsets.only(top: Spacing.sm),
                 child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              ),
+            if (widget.creds != null)
+              Padding(
+                padding: const EdgeInsets.only(top: Spacing.md),
+                child: TextButton.icon(
+                  icon: const Icon(Icons.forum_outlined, size: 18),
+                  label: const Text('Discord tickets: server and members'),
+                  onPressed: () => Navigator.of(context).push(sharedAxisRoute(DiscordAdminScreen(creds: widget.creds!, project: widget.project))),
+                ),
               ),
           ],
         ),

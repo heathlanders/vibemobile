@@ -6,6 +6,7 @@ import '../../../core/widgets.dart';
 import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
 import '../../system/presentation/system_screen.dart';
+import '../../tickets/presentation/ticket_detail_screen.dart';
 import '../../tasks/presentation/tasks_panel.dart';
 import '../../usage/presentation/usage_screen.dart';
 import '../domain/inbox_item.dart';
@@ -16,7 +17,8 @@ import '../domain/inbox_item.dart';
 /// - session: that chat or terminal (looked up on the daemon if the host's list lacks it)
 /// - merge, task: the project's Tasks panel (it holds the merge queue)
 /// - system: Usage for `usage_reset`, else Server health
-/// - anything else (tickets have no screen yet): the project, if there is one
+/// - ticket: the ticket's detail screen (fetched by id)
+/// - anything else: the project, if there is one
 Future<void> openInboxTarget(
   BuildContext context,
   Creds creds,
@@ -41,6 +43,13 @@ Future<void> openInboxTarget(
     case 'system':
       final screen = item.kind == 'usage_reset' ? UsageScreen(creds: creds) : SystemScreen(creds: creds);
       await Navigator.of(context).push(sharedAxisRoute(screen));
+    case 'ticket':
+      final id = int.tryParse(item.targetId);
+      if (id != null) {
+        await Navigator.of(context).push(sharedAxisRoute(TicketDetailScreen(creds: creds, ticketId: id)));
+      } else if (project != null) {
+        openProject?.call(project);
+      }
     default:
       if (project != null) openProject?.call(project);
   }
