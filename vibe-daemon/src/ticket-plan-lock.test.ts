@@ -27,7 +27,7 @@ const DENIED = [
   "mcp__other__anything", "NotebookRead", "SomethingNew",
 ];
 const ALLOWED = [
-  "Read", "Glob", "Grep", "LS", "TodoWrite",
+  "Read", "Glob", "Grep", "TodoWrite", "ToolSearch",
   "mcp__vibe-peers__list_tickets", "mcp__vibe-peers__list_notes", "mcp__vibe-peers__list_sessions", "mcp__vibe-peers__list_tasks",
 ];
 
@@ -80,4 +80,111 @@ test("denials are audited without the tool input", async () => {
   await call(make(db), "Bash", { command: "SECRET-COMMAND" });
   const ev = db.prepare("SELECT detail FROM events WHERE kind = 'ticket.plan_deny'").all() as { detail: string }[];
   assert.deepEqual(ev.map((e) => e.detail), ["s1:Bash"]);
+});
+
+// ---- the PreToolUse hook (the layer that holds against settings allow rules, read-only Bash, preapproved hosts)
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(fn: () => boolean, ms = 1500) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (fn()) return;
+    await sleep(5);
+  }
+  throw new Error("timed out waiting for condition");
+}
+function fakeWs() {
+  const frames: any[] = [];
+  return { OPEN: 1, readyState: 1, frames, send: (s: string) => frames.push(JSON.parse(s)), on() {}, ping() {}, terminate() {}, close() {} } as any;
+}
+function capture() {
+  const calls: { options: any }[] = [];
+  const fn = (params: { prompt: AsyncIterable<any>; options: any }) => {
+    calls.push({ options: params.options });
+    const gen: any = (async function* () {
+      yield { type: "system", subtype: "init", session_id: "claude-t", model: "claude-x" };
+      await params.prompt[Symbol.asyncIterator]().next();
+      yield { type: "result", subtype: "success", total_cost_usd: 0 };
+    })();
+    gen.setPermissionMode = async () => {};
+    return gen;
+  };
+  return { fn, calls };
+}
+const hookOf = (options: any) => options.hooks?.PreToolUse?.[0]?.hooks?.[0] as ((i: any) => Promise<any>) | undefined;
+const denied = (o: any) => o?.hookSpecificOutput?.permissionDecision === "deny";
+
+test("start() passes the PreToolUse hook only for ticket-origin sessions", () => {
+  const a = capture();
+  const t = new ClaudeSession(seed("ticket"), "s1", "/tmp", a.fn as any, undefined, null, "plan");
+  t.start();
+  assert.equal(typeof hookOf(a.calls[0].options), "function");
+  t.stop();
+  const b = capture();
+  const n = new ClaudeSession(seed(null), "s1", "/tmp", b.fn as any, undefined, null, "plan");
+  n.start();
+  assert.equal(b.calls[0].options.hooks, undefined);
+  n.stop();
+});
+
+test("the hook denies in plan, passes through (never allow) for the read-only set, and reads the live mode", async () => {
+  const db = seed("ticket");
+  const a = capture();
+  const s = new ClaudeSession(db, "s1", "/tmp", a.fn as any, undefined, null, "plan");
+  s.start();
+  const hook = hookOf(a.calls[0].options)!;
+  for (const tool of DENIED) {
+    const out = await hook({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: {}, permission_mode: "plan" });
+    assert.ok(denied(out), tool);
+    assert.equal(out.hookSpecificOutput.hookEventName, "PreToolUse");
+    assert.match(out.hookSpecificOutput.permissionDecisionReason, /read-only/);
+  }
+  for (const tool of [...ALLOWED, "AskUserQuestion", "ExitPlanMode"]) {
+    assert.deepEqual(await hook({ hook_event_name: "PreToolUse", tool_name: tool }), {}, tool); // pass through, never "allow"
+  }
+  // a missing or odd tool name fails closed
+  assert.ok(denied(await hook({ hook_event_name: "PreToolUse" })));
+  // the input's own permission_mode is not trusted: the session's mode decides
+  assert.ok(denied(await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", permission_mode: "default" })));
+  assert.ok(s.setMode("auto"));
+  assert.deepEqual(await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", permission_mode: "plan" }), {});
+  assert.ok(s.setMode("plan"));
+  assert.ok(denied(await hook({ hook_event_name: "PreToolUse", tool_name: "Bash" })));
+  // audited by tool name only
+  const ev = db.prepare("SELECT detail FROM events WHERE kind = 'ticket.plan_deny'").all() as { detail: string }[];
+  assert.ok(ev.length >= DENIED.length);
+  assert.ok(ev.every((e) => e.detail.startsWith("s1:")));
+  s.stop();
+});
+
+test("approving a ticket session's plan with no mode picked returns to ask, not auto; an explicit pick wins", async () => {
+  for (const [picked, want] of [[undefined, "ask"], ["auto", "auto"], ["ask", "ask"]] as const) {
+    const db = seed("ticket");
+    let decision: any = null;
+    const a = capture();
+    const s = new ClaudeSession(db, "s1", "/tmp", a.fn as any, undefined, null, "plan");
+    const ws = fakeWs();
+    s.attach(ws);
+    s.start();
+    void call(s, "ExitPlanMode", { plan: "p" }).then((d) => (decision = d));
+    await waitFor(() => ws.frames.some((f: any) => f.t === "user_dialog"));
+    s.onDialogResponse(ws.frames.find((f: any) => f.t === "user_dialog").dialogId, true, { approve: true, ...(picked ? { mode: picked } : {}) });
+    await waitFor(() => decision !== null);
+    assert.equal(ws.frames.filter((f: any) => f.t === "mode").pop().mode, want, String(picked));
+    s.stop();
+  }
+  // an ordinary session still returns to where it was (auto here)
+  const db = seed(null);
+  const a = capture();
+  const s = new ClaudeSession(db, "s1", "/tmp", a.fn as any, undefined, null, "plan");
+  const ws = fakeWs();
+  s.attach(ws);
+  s.start();
+  let d: any = null;
+  void call(s, "ExitPlanMode", { plan: "p" }).then((x) => (d = x));
+  await waitFor(() => ws.frames.some((f: any) => f.t === "user_dialog"));
+  s.onDialogResponse(ws.frames.find((f: any) => f.t === "user_dialog").dialogId, true, { approve: true });
+  await waitFor(() => d !== null);
+  assert.equal(ws.frames.filter((f: any) => f.t === "mode").pop().mode, "auto");
+  s.stop();
 });

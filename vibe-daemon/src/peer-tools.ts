@@ -180,13 +180,15 @@ const MAX_TICKET_SUMMARY_LISTED = 400;
 // Tickets the owner has not approved (proposed, in_review, needs_info) are never listed: unreviewed text stays out of sessions.
 const LISTED_STATES = ["approved", "in_progress", "ready_for_review"];
 
+const q = (states: string[]) => states.map((s) => `'${s}'`).join(","); // constants only, never user input
+
 export function listTickets(d: PeerDeps, includeClosed = false): Result {
   const mine = projectOf(d.db, d.selfId);
   if (!mine) return fail("this session isn't registered");
   const rows = d.db
     .prepare(
       `SELECT number, type, state, title, summary FROM tickets WHERE project_id = ?
-         AND state IN (${[...LISTED_STATES, ...(includeClosed ? TERMINAL : [])].map((s) => `'${s}'`).join(",")}) ORDER BY number DESC LIMIT ?`,
+         AND (state IN (${q(LISTED_STATES)})${includeClosed ? ` OR (state IN (${q([...TERMINAL])}) AND approved_event_id IS NOT NULL)` : ""}) ORDER BY number DESC LIMIT ?`,
     )
     .all(mine, MAX_TICKETS_LISTED) as { number: number; type: string; state: string; title: string; summary: string }[];
   if (!rows.length) return ok(includeClosed ? "No approved or closed tickets in this project." : "No approved or in-flight tickets in this project.");

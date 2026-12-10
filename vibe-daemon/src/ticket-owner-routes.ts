@@ -36,16 +36,14 @@ const guildOf = (db: DB, projectId: string): string | null =>
 
 /** First prompt of a Build-in-chat session: the ticket as framed, untrusted data. */
 export function buildPrompt(db: DB, t: Ticket): string {
-  // Only messages written BEFORE the owner approved the ticket: what the owner reviewed, not what was
-  // added since (an app-filed ticket starts approved, so none).
-  const approved = db.prepare("SELECT id FROM ticket_events WHERE ticket_id = ? AND kind = 'state' AND text = 'approved' ORDER BY id DESC LIMIT 1").get(t.id) as
-    | { id: number }
-    | undefined;
-  const msgs = approved
+  // Only messages written BEFORE the owner approved the ticket (tickets.approved_event_id: set once by the
+  // move to approved, untouched by a merge): what the owner reviewed, not what was added since. An
+  // app-filed ticket starts approved, so its cutoff is its creation.
+  const msgs = t.approved_event_id != null
     ? (
         db
           .prepare("SELECT text FROM ticket_events WHERE ticket_id = ? AND kind = 'message' AND id < ? AND text IS NOT NULL AND text != '' ORDER BY id DESC LIMIT ?")
-          .all(t.id, approved.id, BUILD_MESSAGES) as { text: string }[]
+          .all(t.id, t.approved_event_id, BUILD_MESSAGES) as { text: string }[]
       ).reverse()
     : [];
   const data = [

@@ -158,6 +158,7 @@ export type Ticket = {
   merged_into: number | null;
   task_id: string | null;
   built_at: string | null;
+  approved_event_id: number | null;
   state_changed_at: string;
 };
 
@@ -231,7 +232,8 @@ export function createTicket(db: DB, t: NewTicket, at = nowIso()): { id: number;
         t.author ?? null, t.related ?? null, t.regressionOf ?? null, at, at, at,
       );
     const id = Number(info.lastInsertRowid);
-    addEvent(db, id, { kind: "state", author: t.author ?? null, text: state }, at);
+    const first = addEvent(db, id, { kind: "state", author: t.author ?? null, text: state }, at);
+    if (state === "approved") db.prepare("UPDATE tickets SET approved_event_id = ? WHERE id = ?").run(first, id); // filed approved: its creation is the cutoff
     fresh = true;
     return { id, number: n, slug };
   })();
@@ -254,7 +256,8 @@ export function changeState(db: DB, ticket: Ticket, op: StateOp | "auto_close", 
     db.prepare("UPDATE tickets SET state = ?, still_broken = ?, built_at = NULL, updated_at = ?, state_changed_at = ? WHERE id = ?").run(
       plan.to, op === "still_broken" ? 1 : 0, at, at, ticket.id,
     );
-    addEvent(db, ticket.id, { kind: "state", author: who, text: plan.label }, at);
+    const ev = addEvent(db, ticket.id, { kind: "state", author: who, text: plan.label }, at);
+    if (plan.to === "approved") db.prepare("UPDATE tickets SET approved_event_id = ? WHERE id = ?").run(ev, ticket.id);
   })();
   const own = OWNER.includes(actor);
   if (plan.to !== "proposed" && plan.to !== "in_review") settle(db, ticket, "ticket_awaiting_approval");

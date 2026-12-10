@@ -239,6 +239,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   merged_into         INTEGER,
   still_broken        INTEGER NOT NULL DEFAULT 0, -- set by the still_broken transition, cleared on leaving in_progress
   built_at            TEXT,               -- set by resolve_ticket (step C2)
+  approved_event_id   INTEGER,            -- the ticket_events id of the move to approved: the cutoff for what a Build prompt may include
   created_at          TEXT NOT NULL,
   updated_at          TEXT NOT NULL,
   state_changed_at    TEXT NOT NULL,
@@ -421,6 +422,10 @@ function migrate(db: DB): void {
   const has = (table: string, col: string) =>
     (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col);
   if (!has("tickets", "still_broken")) db.exec("ALTER TABLE tickets ADD COLUMN still_broken INTEGER NOT NULL DEFAULT 0");
+  if (!has("tickets", "approved_event_id")) {
+    db.exec("ALTER TABLE tickets ADD COLUMN approved_event_id INTEGER");
+    db.exec("UPDATE tickets SET approved_event_id = (SELECT MAX(e.id) FROM ticket_events e WHERE e.ticket_id = tickets.id AND e.kind = 'state' AND e.text = 'approved')");
+  }
   if (!has("sessions", "initial_prompt")) db.exec("ALTER TABLE sessions ADD COLUMN initial_prompt TEXT");
   if (!has("sessions", "tags")) db.exec("ALTER TABLE sessions ADD COLUMN tags TEXT");
   if (!has("sessions", "total_cost_usd")) db.exec("ALTER TABLE sessions ADD COLUMN total_cost_usd REAL NOT NULL DEFAULT 0");

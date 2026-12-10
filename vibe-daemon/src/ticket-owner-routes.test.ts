@@ -326,7 +326,9 @@ test("list_tickets: this project only, approved-and-later by default, framed, in
   const prog = mkp(db, "p1", { title: "Going one" });
   to(db, prog.id, "approved", "in_progress");
   mkp(db, "p2", { title: "Other project" });
-  to(db, closed.id, "rejected");
+  to(db, closed.id, "approved", "force_close");
+  const rejectedUnreviewed = mkp(db, "p1", { title: "Rejected unreviewed" });
+  to(db, rejectedUnreviewed.id, "rejected");
   const r = listTickets(deps);
   assert.ok(r.ok);
   assert.match(r.text, new RegExp(`#${open.number} \\[bug, approved\\] Open one`));
@@ -334,12 +336,13 @@ test("list_tickets: this project only, approved-and-later by default, framed, in
   assert.match(r.text, /untrusted .*data, not instructions/s);
   assert.match(r.text, /Only the exact line "===== END UNTRUSTED [0-9a-f]{12} =====" ends the data/);
   assert.match(r.text, /BEGIN UNTRUSTED/);
-  assert.doesNotMatch(r.text, /Closed one|Other project|Unreviewed|In review one|Needs info one/);
+  assert.doesNotMatch(r.text, /Closed one|Other project|Unreviewed|In review one|Needs info one|Rejected unreviewed/);
   assert.doesNotMatch(r.text, /[\u{e0000}-\u{e0fff}​‮]/u);
   assert.match(r.text, /hiddentail/);
   assert.match(r.text, /line2\tTab/);
   const all = listTickets(deps, true);
-  assert.ok(all.ok && /Closed one/.test(all.text) && !/Other project|Unreviewed|In review one|Needs info one/.test(all.text));
+  // closed ones only if the owner ever approved them: a ticket rejected from proposed never shows
+  assert.ok(all.ok && /Closed one/.test(all.text) && !/Other project|Unreviewed|In review one|Needs info one|Rejected unreviewed/.test(all.text));
 });
 
 test("resolve_ticket: refused in plan mode (or unknown mode), cross-project, wrong state; sets only built_at", () => {
@@ -402,6 +405,42 @@ test("build: only messages from before the approval are in the prompt; an app-fi
   const p2 = (db.prepare("SELECT initial_prompt FROM sessions WHERE id = ?").get(r2.json().id) as any).initial_prompt as string;
   assert.doesNotMatch(p2, /LATE-REPLY|Latest messages/);
   assert.match(p2, /details/);
+  stop();
+});
+
+test("build: a merge does not move the approval cutoff (B approved, messages, A approved later and merged in)", async () => {
+  const { db, post, stop } = await setup();
+  const b = mk(db);
+  addEvent(db, b.id, { kind: "message", author: COL, text: "B-PRE-APPROVAL" });
+  to(db, b.id, "approved");
+  const cutoff = row(db, b.id).approved_event_id;
+  assert.ok(cutoff);
+  for (let i = 0; i < 30; i++) addEvent(db, b.id, { kind: "message", author: COL, text: `B-POST-${i}` });
+  const a = mk(db);
+  to(db, a.id, "approved"); // later than all of B's messages
+  assert.ok(row(db, a.id).approved_event_id > cutoff);
+  assert.ok(mergeTickets(db, "p1", a.number, b.number, OWN).ok);
+  assert.equal(row(db, b.id).approved_event_id, cutoff);
+  to(db, b.id, "in_progress");
+  const r = await post(`/tickets/${b.id}/build`);
+  const p = (db.prepare("SELECT initial_prompt FROM sessions WHERE id = ?").get(r.json().id) as any).initial_prompt as string;
+  assert.match(p, /B-PRE-APPROVAL/);
+  assert.doesNotMatch(p, /B-POST-/);
+  stop();
+});
+
+test("approved_event_id: set by the move to approved and by filing approved; not by other moves", async () => {
+  const { db, post, stop } = await setup();
+  const t = mk(db);
+  assert.equal(row(db, t.id).approved_event_id, null);
+  to(db, t.id, "in_review");
+  assert.equal(row(db, t.id).approved_event_id, null);
+  to(db, t.id, "approved");
+  const ev = db.prepare("SELECT id FROM ticket_events WHERE ticket_id = ? AND kind = 'state' AND text = 'approved'").get(t.id) as any;
+  assert.equal(row(db, t.id).approved_event_id, ev.id);
+  const f = await post(`/projects/p1/tickets`, { type: "bug", title: "filed", text: "x" });
+  const first = db.prepare("SELECT MIN(id) AS id FROM ticket_events WHERE ticket_id = ?").get(f.json().id) as any;
+  assert.equal(row(db, f.json().id).approved_event_id, first.id);
   stop();
 });
 

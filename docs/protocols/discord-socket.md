@@ -256,20 +256,26 @@ in a path is the integer `id`; unknown is 404.
 Task, a session, a build or a `built_at` flag. State changes are posted to Discord from the
 `ticket.state` event; progress posts carry state only.
 
-**Plan lock (H1).** While a ticket-origin session is in plan mode, `ClaudeSession.canUseTool`
-allows only `Read`, `Glob`, `Grep`, `LS`, `TodoWrite`, `AskUserQuestion`, `ExitPlanMode` and the
-`vibe-peers` tools `list_tickets`, `list_notes`, `list_sessions`, `list_tasks`. Every other tool
-(Bash, Write, Edit, MultiEdit, NotebookEdit, WebFetch, WebSearch, Task/Agent, Skill,
-`send_message`, `read_messages`, any other `mcp__*`) is denied with a message, before auto-allow
-and the permission gate, and audited `ticket.plan_deny`. The flag is the `sessions.origin`
-column (kept through reload, limit-continue, restart and branching). `ExitPlanMode` still goes to
-the owner's dialog; when the owner approves the plan or changes the mode the session is no longer
-in `plan` and the lock is off.
+**Plan lock (H1).** While a ticket-origin session is in plan mode it may use only `Read`, `Glob`,
+`Grep`, `TodoWrite`, `ToolSearch` (schema loading, so the `list_*` tools stay reachable),
+`AskUserQuestion`, `ExitPlanMode` and the `vibe-peers` tools `list_tickets`, `list_notes`,
+`list_sessions`, `list_tasks`. Every other tool (Bash, Write, Edit, MultiEdit, NotebookEdit,
+WebFetch, WebSearch, Task/Agent, Skill, `send_message`, `read_messages`, any other `mcp__*`) is
+denied with a message and audited `ticket.plan_deny`. Two layers enforce it, both reading the
+session's live mode: a `PreToolUse` hook that `ClaudeSession.start()` installs for ticket-origin
+sessions only (it denies, or passes through with `{}`, never allows), and the same check in
+`canUseTool`. The hook is the one that holds: the CLI approves calls matching settings allow rules
+(user, project and local), read-only Bash and preapproved hosts before `canUseTool` runs
+(`docs/spikes/M17-spike-ticket-plan-lock.md`). The flag is the `sessions.origin` column (kept
+through reload, limit-continue, restart and branching). `ExitPlanMode` still goes to the owner's
+dialog; when the owner approves the plan or changes the mode the session is no longer in `plan` and
+the lock is off. An approval with no mode picked returns a ticket session to `ask`, not `auto`.
 
 **Build prompt.** The daemon composes it: a short instruction (plan mode; call `resolve_ticket`
 when built), then the ticket number, type, state, title, summary, original text and the latest
-10 mirrored `message` events written **before** the ticket was approved (the `state` event that
-moved it to `approved`; an app-filed ticket starts approved, so it has none), each cut at 600
+10 mirrored `message` events written **before** the ticket was approved (events with an id below
+the stored `tickets.approved_event_id`, set once by the move to `approved` and never changed by a
+merge; an app-filed ticket starts approved, so it has none), each cut at 600
 chars, the whole at about 12 000, with invisible and tag characters stripped, between
 `===== BEGIN UNTRUSTED <random> =====` and `===== END UNTRUSTED <random> =====` markers (the
 boundary is random per call, so ticket text cannot forge the end marker), preceded by a
@@ -286,7 +292,8 @@ by hand) the detail route says `taskMerged: true` and nothing else changes. The 
 - `list_tickets {include_closed?}`: read-only, available in every mode, this session's project
   only; by default only tickets the owner approved (`approved`, `in_progress`,
   `ready_for_review`), never `proposed`, `in_review` or `needs_info`; `include_closed` adds
-  rejected, done and merged ones (still never the unreviewed states). Up to 30, newest first;
+  rejected, done and merged ones, but only if the owner once approved them (a ticket rejected from
+  `proposed`, or merged away from it, never shows). Up to 30, newest first;
   number, type, state, title and summary, inside the same untrusted-data markers.
 - `resolve_ticket {number}`: sets only `tickets.built_at` ("built, awaiting owner"). It never
   changes the state and never emits to Discord or the Inbox. Refused in plan mode, and when the
