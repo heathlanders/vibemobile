@@ -13,7 +13,8 @@ import os from "node:os";
 import type { FastifyInstance } from "fastify";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
-import { fcmConfigured, notifyDevices } from "./push.js";
+import { fcmConfigured } from "./push.js";
+import { notifySystem, type SystemNotify } from "./inbox.js";
 import { daemonDataAlertGb, diskAlertPercent } from "./settings.js";
 import { footprint, totalBytes, type FootprintItem } from "./footprint.js";
 
@@ -345,7 +346,7 @@ export function registerSystemRoutes(app: FastifyInstance, db?: DB): void {
 // the phone just says the server needs attention.
 export function startSystemMonitor(
   db: DB,
-  { intervalMs = 60_000, cooldownMs = 6 * 3_600_000, src = realSources, notify = notifyDevices } = {},
+  { intervalMs = 60_000, cooldownMs = 6 * 3_600_000, src = realSources, notify = notifySystem as SystemNotify } = {},
 ): () => void {
   const lastPushed = new Map<string, number>();
   const tick = async () => {
@@ -357,7 +358,7 @@ export function startSystemMonitor(
       if (!fresh.length) return;
       for (const a of fresh) lastPushed.set(a.key, Date.now());
       logEvent(db, "system.alert", null, fresh.map((a) => a.message).join("; "));
-      notify(db, "system_alert", "");
+      notify(db, "system_alert", "system");
     } catch {
       /* monitoring must never take the daemon down */
     }

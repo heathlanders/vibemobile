@@ -19,6 +19,7 @@ import 'features/chat/presentation/chat_screen.dart';
 import 'features/dashboard/presentation/dashboard_screen.dart';
 import 'features/dashboard/presentation/desktop_shell.dart';
 import 'features/editor/window/editor_window_app.dart';
+import 'features/inbox/presentation/inbox_host.dart';
 import 'features/notifications/data/push_service.dart';
 import 'features/pairing/presentation/pairing_screen.dart';
 import 'features/phone/presentation/phone_shell.dart';
@@ -180,12 +181,15 @@ class _Root extends ConsumerWidget {
       data: (c) {
         if (c == null) return const PairingScreen();
         return UpdateHost(
-          child: DesktopShell.shown(context)
-              ? DesktopShell(creds: c)
-              // Phones get the Discord-style shell (proposal 54); narrow tablets the dashboard.
-              : isPhone(MediaQuery.sizeOf(context))
-                  ? PhoneShell(creds: c)
-                  : DashboardScreen(creds: c),
+          child: InboxHost(
+            creds: c,
+            child: DesktopShell.shown(context)
+                ? DesktopShell(creds: c)
+                // Phones get the Discord-style shell (proposal 54); narrow tablets the dashboard.
+                : isPhone(MediaQuery.sizeOf(context))
+                    ? PhoneShell(creds: c)
+                    : DashboardScreen(creds: c),
+          ),
         );
       },
       loading: () => const Scaffold(body: Center(child: CircularProgressIndicator())),

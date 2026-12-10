@@ -49,6 +49,12 @@ Uri ptyUrl(String baseUrl, String sessionId) => _wsUrl(baseUrl, 'pty', sessionId
 /// Claude event channel — `wss://…/session/<id>`.
 Uri claudeUrl(String baseUrl, String sessionId) => _wsUrl(baseUrl, 'session', sessionId);
 
+/// Global events channel (inbox, docs/protocols/inbox.md) — `wss://…/events`.
+Uri eventsUrl(String baseUrl) {
+  final base = Uri.parse(baseUrl);
+  return base.replace(scheme: base.scheme == 'https' ? 'wss' : 'ws', pathSegments: ['events']);
+}
+
 /// A running `vc` CLI session's own TUI (ADR 0012) — `wss://…/session/<id>/tty`.
 Uri ttyUrl(String baseUrl, String sessionId) {
   final base = Uri.parse(baseUrl);

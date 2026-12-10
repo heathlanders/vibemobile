@@ -2,11 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vibemobile/core/session_attention.dart';
 import 'package:vibemobile/core/token_store.dart';
 import 'package:vibemobile/features/dashboard/presentation/dashboard_screen.dart';
 import 'package:vibemobile/features/dashboard/presentation/desktop_shell.dart';
+import 'package:vibemobile/features/inbox/data/inbox_notifier.dart';
+import 'package:vibemobile/features/inbox/presentation/inbox_screen.dart';
 import 'package:vibemobile/features/prompts/presentation/prompt_list_screen.dart';
 import 'package:vibemobile/features/workspace/presentation/workspace_screen.dart';
+
+import 'inbox_fakes.dart';
 
 void main() {
   const creds = Creds('http://127.0.0.1:1', 't');
@@ -66,6 +71,43 @@ void main() {
     expect(find.byType(BackButton), findsNothing); // a page, not a pushed route
     // The workspace stays mounted (offstage) so its tabs keep their sockets.
     expect(find.byType(WorkspaceScreen, skipOffstage: false), findsOneWidget);
+
+    await drainRequests(tester);
+  });
+
+  testWidgets('the attention badge sits on Inbox (unread rows), not on Workspace', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final api = FakeInboxApi()
+      ..rows = [ibJson('i1'), ibJson('i2', kind: 'done'), ibJson('i3', kind: 'done', read: DateTime.utc(2026, 10, 10, 10))];
+    final events = FakeConnector();
+    await tester.pumpWidget(ProviderScope(
+      overrides: inboxOverrides(api, events),
+      child: const MaterialApp(home: DesktopShell(creds: creds)),
+    ));
+    Finder rail(String label) => find.descendant(of: find.byType(NavigationRail), matching: find.text(label));
+    expect(rail('Inbox'), findsOneWidget);
+    expect(rail('Live'), findsNothing);
+
+    ProviderScope.containerOf(tester.element(find.byType(DesktopShell))).read(inboxProvider.notifier).start(testCreds);
+    await tester.runAsync(() => settle(60));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // Unread count lives in the Inbox icon's badge only.
+    FlashingBadge inboxBadge() => tester.widgetList<FlashingBadge>(find.byType(FlashingBadge)).single;
+    expect(inboxBadge().count, 2);
+    expect(find.descendant(of: find.byType(FlashingBadge), matching: find.byIcon(Icons.inbox_outlined)), findsOneWidget);
+    expect(find.descendant(of: find.byType(FlashingBadge), matching: find.byIcon(Icons.space_dashboard_outlined)), findsNothing);
+
+    // A chat flagged by the old in-memory attention no longer lights the rail.
+    ProviderScope.containerOf(tester.element(find.byType(DesktopShell))).read(sessionAttentionProvider.notifier).raise('s1', Attention.done);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(inboxBadge().count, 2);
+
+    await tester.tap(rail('Inbox'));
+    await tester.pump();
+    expect(find.byType(InboxScreen), findsOneWidget);
+    expect(find.text('Needs you · 3'), findsOneWidget);
 
     await drainRequests(tester);
   });

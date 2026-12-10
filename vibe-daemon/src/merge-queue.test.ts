@@ -388,6 +388,53 @@ test("restart recovery: an item left mid-rebase is aborted, cleaned and requeued
   assert.ok((db.prepare("SELECT 1 FROM events WHERE kind='merge.requeue' AND detail LIKE '%restart'").get()));
 });
 
+// Inbox rows (ADR 0033): merge_ready while awaiting the owner, merge_bounced only for a
+// non-owner bounce, nothing at all for the owner's own reject.
+const inboxRows = (db: any, kind: string) =>
+  db.prepare("SELECT done_at FROM inbox WHERE target_kind = 'merge' AND kind = ? ORDER BY rowid").all(kind) as { done_at: string | null }[];
+
+test("inbox: ready row while awaiting approval; approve resolves it", async () => {
+  const { db, session, run, approve, row } = await setup();
+  const a = await session({ "i1.txt": "x\n" });
+  const id = await run(a.taskId);
+  assert.deepEqual(inboxRows(db, "merge_ready").map((r) => r.done_at), [null]);
+  assert.equal((await approve(id, row(id).tested_sha)).statusCode, 200);
+  assert.ok(inboxRows(db, "merge_ready")[0].done_at, "approved: done");
+});
+
+test("inbox: the owner's reject resolves merge_ready and writes no merge_bounced row", async () => {
+  const { db, session, run, app, auth } = await setup();
+  const a = await session({ "i2.txt": "x\n" });
+  const id = await run(a.taskId);
+  assert.equal((await app.inject({ method: "POST", url: `/merge-queue/${id}/reject`, headers: auth })).statusCode, 200);
+  assert.ok(inboxRows(db, "merge_ready")[0].done_at);
+  assert.deepEqual(inboxRows(db, "merge_bounced"), [], "owner's own action: no row, so no push");
+});
+
+test("inbox: a failed retest bounce writes merge_bounced (and pushes via notify)", async () => {
+  const { db, session, run } = await setup(NODE_FAIL);
+  const a = await session({ "i3.txt": "x\n" });
+  await run(a.taskId);
+  assert.deepEqual(inboxRows(db, "merge_ready"), []);
+  assert.deepEqual(inboxRows(db, "merge_bounced").map((r) => r.done_at), [null]);
+});
+
+test("inbox: target moved -> approve requeues, merge_ready is resolved, then raised again after the retest", async () => {
+  const { dir, db, session, run, approve, row, state } = await setup();
+  const a = await session({ "i4.txt": "x\n" });
+  const id = await run(a.taskId);
+  const old = row(id).tested_sha;
+  writeFileSync(join(dir, "later2.txt"), "later\n");
+  git(dir, "add", "later2.txt");
+  git(dir, "commit", "-q", "-m", "later");
+  assert.equal((await approve(id, old)).statusCode, 409);
+  await waitFor(() => state(id) === "awaiting_approval" && row(id).tested_sha !== old);
+  const rows = inboxRows(db, "merge_ready");
+  assert.equal(rows.length, 2, "old row done, a fresh one for the retest");
+  assert.ok(rows[0].done_at);
+  assert.equal(rows[1].done_at, null);
+});
+
 test("reject, requeue, and the attempt limit", async () => {
   const { db, session, run, app, auth, row, state, taskState } = await setup();
   const msgs: string[] = [];

@@ -5,10 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/platform.dart';
 import '../../../core/session_attention.dart';
 import '../../../core/token_store.dart';
+import '../../inbox/data/inbox_notifier.dart';
+import '../../inbox/presentation/inbox_screen.dart';
 import '../../multichat/presentation/multi_chat_screen.dart';
 import '../../prompts/presentation/prompt_list_screen.dart';
 import '../../sessions/presentation/session_search_screen.dart';
-import '../../sessions/presentation/session_switcher.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../system/presentation/system_screen.dart';
 import '../../usage/presentation/plan_usage_meter.dart';
@@ -106,7 +107,7 @@ class _DesktopShellState extends State<DesktopShell> {
 
   Widget _page(int i) => switch (i) {
         1 => DashboardScreen(creds: widget.creds, showNavActions: false),
-        2 => SessionSwitcherScreen(creds: widget.creds),
+        2 => InboxScreen(creds: widget.creds),
         3 => MultiChatScreen(creds: widget.creds),
         4 => PromptListScreen(creds: widget.creds),
         5 => SessionSearchScreen(creds: widget.creds),
@@ -115,11 +116,9 @@ class _DesktopShellState extends State<DesktopShell> {
         _ => SettingsScreen(creds: widget.creds),
       };
 
-  /// Workspace icon with a flashing red count of sessions that finished or are
-  /// waiting on us and haven't been looked at yet.
-  Widget _workspaceIcon(IconData icon) => Consumer(
-        builder: (context, ref, _) =>
-            FlashingBadge(count: ref.watch(sessionAttentionProvider).length, child: Icon(icon)),
+  /// Inbox icon with a flashing red count of unread open inbox rows (ADR 0033).
+  Widget _inboxIcon(IconData icon) => Consumer(
+        builder: (context, ref, _) => FlashingBadge(count: ref.watch(inboxProvider.select((s) => s.unread)), child: Icon(icon)),
       );
 
   @override
@@ -141,9 +140,9 @@ class _DesktopShellState extends State<DesktopShell> {
             ),
           ),
           destinations: [
-            NavigationRailDestination(icon: _workspaceIcon(Icons.space_dashboard_outlined), label: const Text('Workspace')),
+            const NavigationRailDestination(icon: Icon(Icons.space_dashboard_outlined), label: Text('Workspace')),
             const NavigationRailDestination(icon: Icon(Icons.folder_outlined), label: Text('Projects')),
-            const NavigationRailDestination(icon: Icon(Icons.dynamic_feed_outlined), label: Text('Live')),
+            NavigationRailDestination(icon: _inboxIcon(Icons.inbox_outlined), label: const Text('Inbox')),
             const NavigationRailDestination(icon: Icon(Icons.grid_view_outlined), label: Text('Multi-chat')),
             const NavigationRailDestination(icon: Icon(Icons.bookmarks_outlined), label: Text('Prompts')),
             const NavigationRailDestination(icon: Icon(Icons.search), label: Text('Search')),

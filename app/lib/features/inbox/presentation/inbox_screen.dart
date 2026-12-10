@@ -1,0 +1,76 @@
+import 'package:flutter/material.dart';
+
+import '../../../core/providers.dart';
+import '../../../core/token_store.dart';
+import '../../../core/widgets.dart';
+import '../../chat/presentation/chat_screen.dart';
+import '../../sessions/data/session_api.dart';
+import '../../sessions/domain/session.dart';
+import '../../terminal/presentation/terminal_screen.dart';
+import 'inbox_nav.dart';
+import 'inbox_view.dart';
+
+/// Desktop Inbox page (the rail's former Live item): Needs you, then Running sessions.
+/// A session opens as a pushed route, as Live did.
+class InboxScreen extends StatefulWidget {
+  const InboxScreen({super.key, required this.creds});
+  final Creds creds;
+
+  @override
+  State<InboxScreen> createState() => _InboxScreenState();
+}
+
+class _InboxScreenState extends State<InboxScreen> {
+  late final SessionApi _api = SessionApi(dioFor(widget.creds));
+  List<Project> _projects = const [];
+  List<Session> _sessions = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  /// Projects and sessions only name and open the rows; a failure leaves the lists as
+  /// they were (the inbox itself shows its own offline hint).
+  Future<void> _load() async {
+    try {
+      final projects = await _api.projects();
+      final sessions = await _api.allSessions();
+      if (!mounted) return;
+      setState(() {
+        _projects = projects;
+        _sessions = sessions;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _openSession(Session s) async {
+    final Widget screen = s.kind == 'claude'
+        ? ChatScreen(creds: widget.creds, session: s)
+        : TerminalScreen(creds: widget.creds, session: s);
+    await Navigator.of(context).push(sharedAxisRoute(screen));
+    if (mounted) _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Inbox')),
+      body: InboxView(
+        projects: _projects,
+        sessions: _sessions,
+        onRefresh: _load,
+        onOpenSession: _openSession,
+        onOpenItem: (item) => openInboxTarget(
+          context,
+          widget.creds,
+          item,
+          projects: _projects,
+          sessions: _sessions,
+          openSession: _openSession,
+        ),
+      ),
+    );
+  }
+}
