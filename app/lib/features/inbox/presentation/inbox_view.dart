@@ -52,7 +52,7 @@ class InboxView extends ConsumerWidget {
         for (final item in g.items)
           (ctx) => _InboxTile(
                 item: item,
-                title: item.targetKind == 'session' ? inboxSessionTitle(byId[item.targetId], titles) : inboxKindText(item.kind),
+                title: item.targetKind == 'session' ? inboxSessionTitle(byId[item.targetId], titles) : inboxRowText(item),
                 subtitle: item.targetKind == 'session' ? inboxKindText(item.kind) : null,
                 age: inboxAge(item.updatedAt, now),
                 onTap: () {

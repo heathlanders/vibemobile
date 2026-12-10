@@ -200,8 +200,38 @@ project: 404. Discord IDs are snowflake strings (`^\d{17,20}$`), else 400.
 | `PUT /projects/:id/discord/members/:user` | `{role: "owner" or "collaborator"}` | `{user, role}` (upsert). 409 if no server is mapped. |
 | `DELETE /projects/:id/discord/members/:user` | | 204, or 404 if not a member |
 
-One server per project and one project per server. Ticket read routes for the app come in a
-later step.
+One server per project and one project per server.
+
+## App REST (read)
+
+Ticket reads for the app, in `ticket-routes.ts`, behind the same device bearer hook as every
+route (no token: 401). Nothing here writes, and none of it is audited. A ticket id in a path
+is the integer `id` (not the per-project `number`): non-digits give 400, an unknown id 404.
+
+A **list row** is `{id, number, type, state, title, createdAt, updatedAt, mergedInto,
+hasChannel, stillBroken}`. `mergedInto` is a ticket `number` in the same project (or null),
+`hasChannel` is whether a Discord channel exists, and `stillBroken` is true when the state is
+`in_progress` and the ticket's latest `state` event is `still_broken` (the owner has not
+moved it on since).
+
+| Route | Result |
+|---|---|
+| `GET /projects/:id/tickets[?include=rejected]` | List rows, newest `number` first: every non-terminal ticket, plus `done_confirmed`, `done_unconfirmed` and `merged` ones whose state last changed within 14 days. `rejected` ones only with `include=rejected` (all of them, no window). 404 for an unknown project. |
+| `GET /tickets/counts` | `[{projectId, open, waiting}]`. `open` = non-terminal tickets; `waiting` = `proposed` + `in_review` + `stillBroken` ("waiting on you"). Projects with no open ticket are left out. |
+| `GET /tickets/:id[?before=<eventId>&limit=]` | `{ticket, events, hasMore, attachments}`. `ticket` = the list row plus `projectId`, `summary`, `text`, `author` (a Discord user id, or null), `stateChangedAt`, `links: {related, regressionOf}` (ticket numbers or null) and `mergedIntoId` (the target's `id`, for opening it). `events` = `{id, kind, author, text, files[], createdAt}`, oldest first within the page, the newest `limit` events (default 200, max 500) or, with `before`, the page ending just before that event id; `hasMore` says older ones exist. `attachments` = `{id, name, size, mime, eventId}` for every file claimed by an event of the ticket. A bad `before` is 400. |
+| `GET /tickets/:id/attachments/:fileId` | The file's bytes (see below). |
+| `GET /tickets/search?q=&project=&limit=` | List rows plus `projectId`, best match first, over `tickets_fts` (`project` narrows to one project; `limit` default 20, max 50). The query goes through the same escaping as the socket's `ticket.search` (only letter and digit runs, each quoted: no FTS operator, column filter, `NEAR` or `*` can be injected). Empty or absent `q`, or one with no letters or digits: 400. |
+
+**Attachment route.** The file must belong to that ticket and be claimed by an event (else
+404). The path is read from the database row only and never from the request. Its
+`realpath` must be inside the `realpath` of `VIBE_TICKET_FILES_DIR`, and a regular file; if
+the dir is unset, or the path is outside it (a symlink out, say), the answer is 404. The
+reply is always a download: `Content-Disposition: attachment; filename="<sanitised name>"`,
+`X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`. `Content-Type` is the
+stored mime only when it is `image/png`, `image/jpeg`, `image/gif` or `image/webp`; anything
+else (including `image/svg+xml` and `text/html`) is sent as `application/octet-stream`. The
+daemon never renders, executes or opens a file. The app shows the four image types inline
+and saves every other file under its sanitised name, without opening it.
 
 ## Errors
 
@@ -219,6 +249,12 @@ guild on any op means the bot should leave that server.
   traffic (`event.append` for every message) counts toward the 60/min per-connection cap, so
   use a separate connection for mirroring and for control requests if needed (4 connections
   in total, including the stream and any uploads).
+- **Ticket files size warning (75 G7).** Messages are kept forever and attachments are never
+  deleted by the daemon. The hourly ticket timer sums `ticket_attachments.size`; at or above
+  `VIBE_TICKET_FILES_WARN` bytes (default 5 GB = 5 x 1024^3) and with no open inbox row for it,
+  it raises one `system_alert` (target `system`, `targetId` `ticket_files`, no project).
+  It does not raise it again while that row is open (even if read or snoozed); once the owner
+  marks it done, the next hourly check can raise a new one if the total is still over.
 - Each op is audited in the `events` table (`discord.<op>`; guild, actor, result); ticket
   text is not written to the audit log. Replies with `rate_limited`, `bad_request` or
   `unknown_op` are not audited, to keep a flood from filling the table.

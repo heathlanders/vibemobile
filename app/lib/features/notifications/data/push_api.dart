@@ -16,6 +16,14 @@ class PushApi {
     return res.statusCode == 200 ? res.data : null;
   }
 
+  /// A ticket's title (cleaned by the caller), or null when it is gone. `limit=1` keeps the
+  /// reply small: only the title is wanted.
+  Future<String?> ticketTitle(String ticketId) async {
+    final res = await _dio.get<Map<String, dynamic>>('/tickets/${Uri.encodeComponent(ticketId)}', queryParameters: {'limit': 1});
+    final Object? t = res.statusCode == 200 ? (res.data ?? const {})['ticket'] : null;
+    return t is Map && t['title'] is String ? t['title'] as String : null;
+  }
+
   /// Answer a permission request. Returns the HTTP status: 204 ok, 410 when the
   /// request already timed out or was answered elsewhere.
   Future<int?> answerPermission(String sessionId, String toolUseID, bool allow) async {

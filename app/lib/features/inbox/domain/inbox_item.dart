@@ -128,6 +128,11 @@ String inboxKindText(String kind) => switch (kind) {
       _ => 'Needs your attention',
     };
 
+/// What a row says: its kind's phrase, except the `system_alert` row for the ticket files
+/// size warning (75 G7), which names its cause.
+String inboxRowText(InboxItem i) =>
+    i.kind == 'system_alert' && i.targetKind == 'system' && i.targetId == 'ticket_files' ? 'Ticket attachments passed the size warning' : inboxKindText(i.kind);
+
 IconData inboxKindIcon(InboxItem i) => switch (i.kind) {
       'permission' || 'cli_permission' => Icons.gpp_maybe_outlined,
       'question' || 'cli_question' => Icons.help_outline,

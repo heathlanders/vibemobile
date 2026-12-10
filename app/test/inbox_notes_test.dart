@@ -21,6 +21,8 @@ class FakePush implements PushApi {
   Map<String, dynamic>? pendingBody;
   Object? pendingError;
   Duration pendingDelay = Duration.zero;
+  String? ticketTitleBody;
+  Duration ticketDelay = Duration.zero;
   final calls = <String>[];
 
   @override
@@ -45,6 +47,13 @@ class FakePush implements PushApi {
 
   @override
   Future<void> registerToken(String token) async {}
+
+  @override
+  Future<String?> ticketTitle(String ticketId) async {
+    calls.add('ticket $ticketId');
+    if (ticketDelay > Duration.zero) await Future<void>.delayed(ticketDelay);
+    return ticketTitleBody;
+  }
 }
 
 class FakeSink implements InboxNoteSink {
@@ -696,6 +705,42 @@ void main() {
       connector.last.upsert(ibJson('ib1', count: 2, updated: DateTime.now().toUtc().add(const Duration(minutes: 1))));
       await settle();
       expect(sink.events, ['cancel ib1', 'toast ib1']);
+    });
+  });
+
+  group('ticket rows', () {
+    final row = ib('ib1', kind: 'ticket_awaiting_approval', targetKind: 'ticket', targetId: '42');
+
+    test('the title is the ticket\'s own, cleaned; the body is the kind\'s phrase', () async {
+      final push = FakePush()..ticketTitleBody = 'Fix\u200b the\u202e button';
+      final n = (await noteForRow(row, push: push))!;
+      expect(push.calls, ['ticket 42']);
+      expect(n.title, 'Fix the button');
+      expect(n.body, inboxKindText('ticket_awaiting_approval'));
+      expect(n.channel, NoteChannel.tickets);
+    });
+
+    test('a slow or missing daemon gives the generic text', () async {
+      final slow = FakePush()
+        ..ticketTitleBody = 'Never shown'
+        ..ticketDelay = const Duration(milliseconds: 200);
+      final n = (await noteForRow(row, push: slow, wait: const Duration(milliseconds: 20)))!;
+      expect(n.title, genericTitle);
+      final gone = FakePush();
+      expect((await noteForRow(row, push: gone))!.title, genericTitle);
+    });
+
+    test('an id that is not a plain id is never fetched', () async {
+      final push = FakePush()..ticketTitleBody = 'x';
+      final n = (await noteForRow(ib('ib1', kind: 'ticket_still_broken', targetKind: 'ticket', targetId: '../x'), push: push))!;
+      expect(push.calls, isEmpty);
+      expect(n.title, genericTitle);
+    });
+
+    test('the ticket files warning names its cause', () {
+      final n = rowNote(ib('ib2', kind: 'system_alert', targetKind: 'system', targetId: 'ticket_files', project: null));
+      expect(n.body, 'Ticket attachments passed the size warning');
+      expect(rowNote(ib('ib3', kind: 'system_alert', targetKind: 'system', targetId: 'system', project: null)).body, 'System alert');
     });
   });
 }

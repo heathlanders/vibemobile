@@ -18,7 +18,7 @@ import { discordEvents, emitDiscordEvent, type DiscordEvent } from "./discord-ev
 import { triage } from "./triage.js";
 import {
   addEvent, autoCloseStale, changeState, createTicket, getTicket, mergeTickets, randomPrefix, safeFileName,
-  purgeUnclaimedAttachments, searchTickets, STATE_OPS, STATES, TYPES, ticketFileMax, ticketFilesDir, ticketQuotaDay,
+  checkTicketFilesSize, purgeUnclaimedAttachments, searchTickets, STATE_OPS, STATES, TYPES, ticketFileMax, ticketFilesDir, ticketQuotaDay,
   ticketQuotaTicket, type Actor,
 } from "./tickets.js";
 
@@ -383,7 +383,6 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
         db.prepare("INSERT INTO ticket_attachments (id, ticket_id, name, size, mime, path, created_at) VALUES (?,?,?,?,?,?,?)").run(
           id, u.def.ticketId, u.def.name, u.def.size, u.def.mime, u.def.path, now().toISOString(),
         );
-        // TODO(75 G7): when the ticket-files dir passes 5 GB, raise an Inbox warning via notify() (step A1).
         audit("attachment.put", u.guild, "-", "ok");
         socket.end(JSON.stringify({ id: u.id, ok: true, file: id }) + "\n");
       } catch {
@@ -497,6 +496,7 @@ export function startTicketAutoClose(db: DB, everyMs = 3600_000, now: () => Date
     try {
       runAutoClose(db, now());
       purgeUnclaimedAttachments(db, now());
+      checkTicketFilesSize(db); // 75 G7: warn once while the row is open
     } catch (e) {
       console.error("[vibe-daemon] ticket auto-close failed:", (e as Error)?.message ?? e);
     }

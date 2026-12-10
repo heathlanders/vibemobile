@@ -11,6 +11,7 @@ import '../../inbox/data/inbox_notifier.dart';
 import '../../inbox/domain/inbox_item.dart';
 import '../../inbox/presentation/inbox_nav.dart';
 import '../../notes/presentation/notes_panel.dart';
+import '../../tickets/presentation/ticket_list_panel.dart';
 import '../../chat/presentation/file_browser_screen.dart';
 import '../../projects/presentation/new_project_screen.dart';
 import '../../sessions/data/session_api.dart';
@@ -303,6 +304,7 @@ class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProvid
                             onCreate: _create,
                             onNewProject: _newProject,
                             onNotes: (p) => showProjectNotes(context, widget.creds, p),
+                            onTickets: (p) => showProjectTickets(context, widget.creds, p),
                             onFiles: (p) => openProjectFiles(context, widget.creds, p),
                             onRefresh: _refresh,
                           ),

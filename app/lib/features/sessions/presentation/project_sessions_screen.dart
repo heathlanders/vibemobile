@@ -8,6 +8,7 @@ import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../chat/presentation/chat_screen.dart';
 import '../../notes/presentation/notes_panel.dart';
+import '../../tickets/presentation/ticket_list_panel.dart';
 import '../../tasks/presentation/tasks_panel.dart';
 import '../../chat/presentation/file_browser_screen.dart';
 import '../../projects/data/git_api.dart';
@@ -215,6 +216,11 @@ class _ProjectSessionsScreenState extends State<ProjectSessionsScreen> {
             tooltip: 'Notes',
             icon: const Icon(Icons.sticky_note_2_outlined),
             onPressed: () => showProjectNotes(context, widget.creds, widget.project),
+          ),
+          IconButton(
+            tooltip: 'Tickets',
+            icon: const Icon(Icons.confirmation_number_outlined),
+            onPressed: () => showProjectTickets(context, widget.creds, widget.project),
           ),
           IconButton(
             tooltip: 'Tasks',
