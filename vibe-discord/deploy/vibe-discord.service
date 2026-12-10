@@ -1,0 +1,37 @@
+# vibe-discord systemd USER unit (proposal 74, ADR 0034). The Discord ticket bot: a gateway
+# client that is outbound only (no listener, no HTTP interactions endpoint) and reaches the
+# daemon solely over ~/.config/vibe-daemon/discord.sock. Install to ~/.config/systemd/user/
+# (see deploy/README.md). Do not auto-enable from app code.
+
+[Unit]
+Description=VibeMobile Discord ticket bot
+After=network-online.target vibe-daemon.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Assumes the repo is cloned at ~/vibemobile; edit if yours lives elsewhere.
+WorkingDirectory=%h/vibemobile/vibe-discord
+# Runs TypeScript through tsx straight from the checkout (no build step), as the daemon does.
+# VIBE_NODE = absolute path of a Node 20 binary (`nvm which 20`); override it in vibe-discord.env.
+Environment=VIBE_NODE=%h/.nvm/versions/node/v20.20.2/bin/node
+# systemd does not expand variables in the executable itself, hence /usr/bin/env.
+ExecStart=/usr/bin/env ${VIBE_NODE} node_modules/tsx/dist/cli.mjs src/main.ts
+# on-failure, not always: a missing DISCORD_TOKEN exits 1 and would otherwise loop; backoff is in-process.
+Restart=on-failure
+RestartSec=5
+
+# Resource guardrails. A separate cgroup from the daemon, so a bot restart never touches sessions.
+MemoryHigh=200M
+MemoryMax=300M
+TasksMax=128
+OOMScoreAdjust=500
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+
+Environment=NODE_ENV=production
+# DISCORD_TOKEN (required), optionally VIBE_DISCORD_SOCKET, VIBE_NODE. Keep this file mode 600.
+EnvironmentFile=-%h/.config/vibe-discord.env
+
+[Install]
+WantedBy=default.target

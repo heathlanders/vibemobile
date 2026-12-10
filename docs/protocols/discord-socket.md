@@ -123,3 +123,43 @@ Socket mode 600; unknown op refused; collaborator refused on owner-only ops; ove
 attachment refused; non-sequential `attachment.put` sizes (short or long body) close the
 connection; slug cleaning; triage sends no tools and rejects output that fails the verdict schema; no op reaches
 tasks or sessions.
+
+## Bot behaviour (vibe-discord)
+
+Pinned by step B2 (`vibe-discord/`), where the protocol above is silent.
+
+- **Connections (max 4).** Stream (`subscribe`, watchdog: no line for 90 s, reconnect with
+  1 s to 60 s jittered backoff), control (requests from Discord events and the close flow) and
+  mirror (`event.append` only), plus one `attachment.put` connection at a time. The earlier
+  idea of 2 concurrent uploads does not fit: 3 long-lived connections leave 1 slot.
+- **Catch-up** on every stream (re)connect: `subscribe`, then per allowed server
+  `ticket.search {state:"open", limit:50}` (rebuilds the channel to ticket map and creates a
+  channel for any open ticket whose `channel` is null), `outbox.list`, and once per process a
+  close-flow retry over the terminal states. `ticket.search` is capped at 50 rows with no
+  paging, so more than 50 open tickets in one server are not all mirrored; the bot logs it.
+- **Mirror failures are recorded, not dropped.** An attachment over the cap (25 MB default,
+  checked from `attachment.size` before downloading), empty, over 10 per message, or refused
+  (`too_large`, `quota`, `no_store`) is noted as `[attachment not stored: name (reason)]` in
+  the event text. `rate_limited`/`busy`/connection errors are retried with backoff. The
+  in-memory queue holds 500; overflow is logged and left for the close flow's `event.missing`.
+  Messages from non-members get `forbidden` and so keep the channel from being deleted.
+- **Close flow** only looks at human messages (not bots, webhooks, system messages), so the bot's
+  own status and state posts never count as missing.
+- **Merged tickets need `merged_into`.** Events move to the `into` ticket on merge, so the check
+  and any re-mirroring must target `into`. The socket does not return `merged_into` today
+  (`ticket.search` hits and the `ticket.state` event lack it), so the bot reads an optional
+  `merged_into` field on `ticket.search` hits and **keeps the channel with a warning when it is
+  absent**. Expose `merged_into` on `ticket.search` to make merged channels delete.
+- **Buttons.** Custom ids: `in:<action>:<intake msg id>:<poster id>[:<ref>]` on proposals,
+  `st:<number>:<state op>` on the pinned status. Proposal state is read back from the embed
+  (title, summary, footer `vibe-intake verdict= ref= type=`); ticket state from the status
+  embed footer `vibe-ticket n= type= state=`. The status message is found again through the
+  channel's pins (the bot's own message with that footer).
+- **Untriaged.** `triage_unavailable`, `busy` and `rate_limited` all offer "Create untriaged"
+  (type defaults to `bug`, changeable; title is the first line of the post).
+- **Owner name.** No owner id is exposed, so outbox posts are prefixed with the display name
+  of the first member to press an owner-only status button successfully (memory only; "Owner"
+  until then and after a restart). An outbox row for a ticket with no channel yet stays pending.
+- **Add to #N** records `event.append` on N with text `added by <@poster>: ...` and posts a copy
+  in N's channel (channel found from the map, else one `ticket.search`).
+- No `/merge` command yet; `merge` is not called by the bot.
