@@ -247,7 +247,7 @@ closes in Discord with its full record in the daemon.
 - [x] B1 daemon: ticket tables (servers, members, tickets, events, attachments, outbox, FTS), `discord.sock` op set, Ollama triage, member admin REST (75 G10); `reviewer` pass
 - [x] B2 `vibe-discord/`: discord.js gateway client, `#intake` triage + buttons, channel per ticket, pinned status, live mirror + attachments, close flow + `#ticket-log`, ignore bots / webhooks; own systemd unit with memory cap; CI job
 - [ ] B3 scratch-server end-to-end; `reviewer` pass on bot + socket; ADR 0034 → Accepted
-- [ ] C1 app: tickets per project (grouped list), dashboard counts, ticket detail (limited markdown, link confirm, attachments), ticket Search route, Discord admin screen
+- [x] C1 app: tickets per project (grouped list), dashboard counts, ticket detail (limited markdown, link confirm, attachments), ticket Search route, Discord admin screen
 - [ ] C2 ticket → work: approve / reject, Build in chat (plan mode), Make Task, state automation (G1), `list_tickets` / `resolve_ticket` (G2), reply via outbox, file from app, promote Note; `reviewer` pass
 - [ ] C3 real server with the collaborator; 74 and 75 → `shipped`
 
