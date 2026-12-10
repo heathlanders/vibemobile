@@ -2,7 +2,9 @@
 
 Decision: [ADR 0034](../decisions/0034-vibe-discord-daemon-socket.md). Design:
 [proposal 74](../proposals/74-discord-ticket-front-door.md), app side
-[75](../proposals/75-project-management-and-notifications.md). Status: proposed, no code.
+[75](../proposals/75-project-management-and-notifications.md). Status: built (daemon side,
+step B1), not yet run against Discord. Code: `vibe-daemon/src/discord-socket.ts`,
+`tickets.ts`, `triage.ts`.
 
 ## Transport
 
@@ -16,9 +18,11 @@ Decision: [ADR 0034](../decisions/0034-vibe-discord-daemon-socket.md). Design:
 - Request: `{"id":"<client string>","op":"<name>", ...args}`. Response:
   `{"id":"<same>","ok":true, ...}` or `{"id":"...","ok":false,"error":"<code>"}`.
   Many requests may be in flight; match by `id`.
-- Any `op` not in the table below returns `unknown_op`. Malformed JSON returns `bad_request`.
-- IDs: Discord IDs are strings (snowflakes exceed JS safe integers). Ticket number is an
-  integer, per project.
+- Any `op` not in the table below returns `unknown_op`. Malformed JSON, a missing or invalid
+  field, or an over-long field returns `bad_request`.
+- IDs: Discord IDs are strings (snowflakes exceed JS safe integers) and must match
+  `^\d{17,20}$`. Ticket number is an integer, per project. The request `id` is the envelope
+  only; the outbox row id in `outbox.ack` is therefore sent as `row`.
 
 ## Roles
 
@@ -33,6 +37,32 @@ ID. Ops that take an `actor` are checked by the daemon against that table. A fai
 | ticket.state `confirmed` / `still_broken` | yes | yes |
 | merge | yes | no |
 
+## Ticket states
+
+Stored as snake_case: `proposed`, `in_review`, `needs_info`, `approved`, `rejected`,
+`in_progress`, `ready_for_review`, `done_confirmed`, `done_unconfirmed`, `merged`. Terminal:
+`rejected`, `done_confirmed`, `done_unconfirmed`, `merged`. `ticket.create` always starts at
+`proposed`. `ticket.state` takes an operation value, not a state name:
+
+| `state` value | From | To | Who |
+|---|---|---|---|
+| `in_review` | proposed, needs_info | in_review | owner |
+| `needs_info` | proposed, in_review | needs_info | owner |
+| `approved` | proposed, in_review, needs_info | approved | owner |
+| `rejected` | proposed, in_review, needs_info | rejected | owner |
+| `in_progress` | approved | in_progress | owner |
+| `ready_for_review` | in_progress | ready_for_review | owner |
+| `confirmed` | ready_for_review | done_confirmed | owner or collaborator |
+| `still_broken` | ready_for_review | in_progress (event `still_broken`) | owner or collaborator |
+| `force_close` | any non-terminal | done_unconfirmed (event `force_close`) | owner |
+
+Anything else is `bad_transition` (or `forbidden` when the role may not do it at all). The
+daemon also closes a ticket itself: `ready_for_review` untouched for 3 days becomes
+`done_unconfirmed` (event `auto_close`, actor `system`), checked hourly, and pushed on the
+stream as `ticket.state`. `merge` sets `merged` + `merged_into`. Every change writes a
+`state` ticket event with the actor; the table lives in `tickets.ts` `planTransition`, which
+the app's routes reuse (actor `owner-app`).
+
 ## Ops
 
 | op | Request fields | Response fields |
@@ -41,41 +71,96 @@ ID. Ops that take an `actor` are checked by the daemon against that table. A fai
 | `member.role` | `guild`, `user` | `role` |
 | `triage` | `guild`, `text`, `author` | `verdict` (`new` / `matches` / `done`), `ref` (#N or null), `type` (`bug`/`feature`/`update`), `title`, `summary`, `missing[]`; or `ok:false,error:"triage_unavailable"` |
 | `ticket.create` | `guild`, `author`, `type`, `title`, `summary`, `text`, `origin_msg`, `links?` (`related`/`regression_of`) | `number`, `slug` |
-| `ticket.channel` | `guild`, `number`, `channel` | `{}` (bot reports the channel it made) |
+| `ticket.channel` | `guild`, `number`, `channel` | `channel` (the stored one; set only if unset, so a lost race shows the winner) |
 | `ticket.state` | `guild`, `number`, `state`, `actor` | `state` |
 | `event.append` | `guild`, `number`, `author`, `text`, `msg`, `files[]` (refs from `attachment.put`), `kind?` | `event` (id) |
-| `attachment.put` | `guild`, `number`, `name`, `size`, `mime`, then raw bytes (see below) | `file` (opaque ref) |
+| `event.missing` | `guild`, `number`, `msgs[]` (Discord message ids, max 100) | `missing[]` (the ids with no mirrored event on that ticket) |
+| `attachment.put` | `guild`, `author`, `number`, `name`, `size` (`bytes` optional, must equal `size`), `mime`, then raw bytes (see below) | `ready:true`, then `file` (opaque ref) |
 | `outbox.list` | `guild`, `limit?` | `rows[]` (`id`, `number`, `text`, `files[]`) |
-| `outbox.ack` | `id`, `msg` (Discord message id) or `error` | `{}` |
+| `outbox.ack` | `guild`, `row` (outbox row id; must belong to that guild's project, else `not_found`), and exactly one of `msg` (Discord message id) or `error` | `{}` |
 | `merge` | `guild`, `from`, `into`, `actor` | `number`, `moved` (count of events) |
-| `ticket.search` | `guild`, `q`, `state?`, `limit?` | `tickets[]` (`number`, `title`, `state`, `type`) |
+| `ticket.search` | `guild`, `q?`, `state?` (a state name or `open` = non-terminal), `limit?` (max 50), `before?` (ticket number; pages the newest-first list) | `tickets[]` (`number`, `title`, `state`, `type`, `slug`, `channel`, `merged_into`) |
 | `subscribe` | `guild?` | stream, see below |
 
 Notes:
 
-- `triage` runs a local Ollama call (ADR 0034 §5: no tools, JSON format, 20 s timeout,
-  in-flight cap; excess returns `busy`; invalid output → untriaged). A keyword pre-filter feeds candidates; the verdict is advice
-  only. On `triage_unavailable` the bot offers "create untriaged".
+- `server.lookup` for an unmapped guild returns `{ok:true,unknown:true}`; every other op with
+  an unmapped guild returns `unknown_guild`.
+- `triage` runs a local Ollama call (ADR 0034 §5): plain `POST ${VIBE_OLLAMA_URL}/api/chat`,
+  `stream:false`, no `tools`, `format` = the verdict JSON schema, a string system prompt that
+  frames the post and candidates as untrusted data, `keep_alive` 1 m, 20 s timeout, one call
+  in flight (excess returns `busy`), 10 calls/min across all connections. Model:
+  `VIBE_TRIAGE_MODEL`, default `qwen3.5:9b`. Output is validated (title ≤120, summary ≤1000,
+  `missing` ≤5 short strings); a `ref` that is not one of the candidates shown downgrades the
+  verdict to `new`; `matches` also needs that ticket to be open (non-terminal) and `done`
+  closed (terminal), else the verdict becomes `new` with `ref` null. Unset `VIBE_OLLAMA_URL`, an HTTP error, a timeout or invalid output all
+  return `triage_unavailable`. Candidates: FTS keyword pre-filter over the project's open
+  tickets and those closed in the last 90 days, top 8, sent as number/title/summary/state
+  only. Titles and summaries from the model are cleaned like those at `ticket.create`
+  (zero-width, bidi and tag characters, `[text](url)` becomes text, HTML tags and `||spoiler||`
+  marks removed). The verdict is advice only. On `triage_unavailable` the bot offers "create
+  untriaged".
 - `ticket.create` assigns the number inside a transaction, per project. The daemon cleans the
-  slug to `[a-z0-9-]`, length-capped, and returns it; the bot uses that for the channel name.
-  Creating from `matches`/`done` verdicts is the bot's choice of `links`, after a person taps.
-- `ticket.state` accepts only valid transitions from the state list in 74. An invalid one
+  title and summary (same cleaner as triage) and the slug to `[a-z0-9-]` (40 chars max,
+  `ticket` if empty), and returns the slug; the bot uses that for the channel name.
+  `links.related` / `links.regression_of` must be existing numbers in the same project, else
+  `bad_request`. **Idempotent on `origin_msg`:** when it is set and the project already has a
+  ticket from that message, the existing `number` and `slug` are returned and nothing new is
+  made, so the bot can retry safely. Creating from `matches`/`done` verdicts is the bot's choice of `links`, after
+  a person taps.
+- `ticket.state` accepts only the transitions in "Ticket states" above. An invalid one
   returns `bad_transition`. State changes are written as ticket events with the actor.
+- `event.append` stores a `message` (or `note`) event; `files[]` must be refs from
+  `attachment.put` for the same ticket that no event has claimed yet, else `bad_request`.
+  A `message` with a `msg` already stored on that ticket is not written again: the reply is the
+  existing `event` plus `dup: true` (retries are safe; files sent with the repeat stay unclaimed
+  and are purged). `note` events are never deduped.
+- `outbox.ack` is idempotent: a second ack of a row that is no longer pending does nothing.
+  A successful ack also writes an `outbox` ticket event carrying the Discord message id.
+- `ticket.search` escapes user input for FTS: only letter and number runs are kept, so no
+  query syntax can be injected. Without `q` it lists newest first (the bot's catch-up read).
 - `merge` is owner only; moves events and files from `from` into `into`, leaves a
-  `merged_into` marker, and refuses across projects.
+  `merged_into` marker, and refuses across projects (`not_found`), onto itself
+  (`bad_request`), or when `from` is already closed (`bad_transition`). Returns the `into`
+  number and `moved` (events moved).
 - **No op creates a Task or session, or edits servers, members or projects.** Those are
   VibeMobile-only (G10).
+
+### Close flow (never delete an incompletely mirrored channel)
+
+`event.missing` is read-only, ids in and ids out (no text), and counts toward the per-connection
+rate cap. Before deleting a ticket channel on close, the bot pages the channel history in
+batches of 100 message ids and calls `event.missing` for each batch (more than 100 ids returns
+`bad_request`; an unknown ticket `not_found`). It re-mirrors whatever is missing (with its
+files, via `event.append`), then re-checks. It deletes the channel only when nothing is
+missing; otherwise it keeps the channel and posts a warning.
 
 ### `attachment.put` (binary)
 
 The bot downloads from the Discord CDN at once (links are signed and expire), then sends one
-request line with the metadata plus `"bytes":<size>`. The daemon replies `{"ok":true,
-"ready":true}`; the bot then writes exactly `size` raw bytes; the daemon replies with `file`.
-Cap per file 25 MB (configurable); above it, `too_large` before any bytes are read. Files are
-written under the ticket-files dir on the data disk (ADR 0025) as
-`<project>/<number>/<random>-<sanitised name>`; the name is never used as a path. The
-connection carrying bytes should be a dedicated one (open a second connection per upload) so
-control requests are not blocked.
+request line with the metadata (`size`, and optionally `"bytes":<size>`). The daemon replies
+`{"ok":true,"ready":true}`; the bot then writes exactly `size` raw bytes; the daemon replies
+with `file`. Cap per file 25 MB (`VIBE_TICKET_FILE_MAX`, bytes); above it, `too_large` before
+any bytes are read. Files are written under the ticket-files dir, `VIBE_TICKET_FILES_DIR` (on
+the data disk, ADR 0025), as `<project>/<number>/<random>-<sanitised name>`; the name is
+reduced to `[A-Za-z0-9._-]`, length-capped, and never used as a path. Directories are mode
+700, files 600. **If `VIBE_TICKET_FILES_DIR` is unset the daemon stores nothing and returns
+`no_store`** (there is no default location).
+
+`author` must be a member of the server (else `forbidden`). **Quotas**, summed from stored
+attachments and checked before any bytes are read, return `quota`: total per ticket ≤
+`VIBE_TICKET_QUOTA_TICKET` (default 250 MB), and per server over a rolling 24 h ≤
+`VIBE_TICKET_QUOTA_DAY` (default 1 GB). A write error (for example disk full) closes the
+connection and deletes the partial file. Files that no `event.append` has claimed 1 h after
+upload are deleted (row and file) by the daemon's hourly timer.
+
+**One upload per connection.** The connection carrying bytes is a dedicated one (open a
+second connection per upload) and carries exactly one `attachment.put`. After the `ready`
+reply the daemon reads exactly `size` bytes. Any byte beyond `size` (even in the same write
+as the request line) closes the connection and deletes the file, with no success reply; a
+body still incomplete 30 s after `ready` closes the connection and deletes the partial file;
+so does a disconnect mid-body. On success the daemon sends the one reply with `file` and
+closes the connection. Attachments are not read back over this socket.
 
 ### `subscribe` (pending-state stream)
 
@@ -88,7 +173,7 @@ and then pushes lines with no request id:
 | `event` | When | Fields |
 |---|---|---|
 | `ticket.needs_channel` | Ticket filed in the app, project has a mapped server (Q10) | `guild`, `number`, `slug`, `type`, `title`, `state` |
-| `ticket.state` | State changed in the app | `guild`, `number`, `state`, `actor` |
+| `ticket.state` | State changed in the app, or the 3-day auto-close | `guild`, `number`, `state`, `actor` |
 | `outbox.pending` | Reply typed in the app (Q11) | `guild`, `id`, `number` |
 | `ping` | Every 30 s | none |
 
@@ -96,23 +181,47 @@ Events are hints, not the record. On connect, and after any gap, the bot calls `
 and re-reads open tickets (`ticket.search` with `state`) to catch up; every action is
 idempotent (outbox rows are acked once; a channel is created only if `ticket.channel` is
 unset). If the bot misses 90 s of pings it reconnects with backoff. Server-side the stream
-buffers nothing: the database is the queue.
+buffers nothing: the database is the queue. In-process producers call
+`emitDiscordEvent()` (`discord-events.ts`).
 
 Progress posts carry state only, never session content or code.
+
+## Admin REST (app only)
+
+Server mapping and members are edited only from the owner's paired device, over normal REST
+with the device bearer token (75 G10). The bot's socket has no such op. Routes in
+`ticket-admin-routes.ts`; each change is audited (`discord.map`, `discord.member`). Unknown
+project: 404. Discord IDs are snowflake strings (`^\d{17,20}$`), else 400.
+
+| Route | Body | Result |
+|---|---|---|
+| `GET /projects/:id/discord` | | `{guild: string or null, members: [{user, role}]}` |
+| `PUT /projects/:id/discord` | `{guild}` or `{guild: null}` | `{guild}`. 409 if that server is mapped to another project. `null` unmaps. Changing or removing the server drops its members, and mapping a server always starts it with no members (stale roles from an earlier mapping are cleared). |
+| `PUT /projects/:id/discord/members/:user` | `{role: "owner" or "collaborator"}` | `{user, role}` (upsert). 409 if no server is mapped. |
+| `DELETE /projects/:id/discord/members/:user` | | 204, or 404 if not a member |
+
+One server per project and one project per server. Ticket read routes for the app come in a
+later step.
 
 ## Errors
 
 `bad_request`, `unknown_op`, `unknown_guild`, `forbidden`, `not_found`, `bad_transition`,
-`too_large`, `busy`, `triage_unavailable`, `rate_limited`, `internal`. Unknown guild on any
-op means the bot should leave that server.
+`too_large`, `quota`, `no_store`, `busy`, `triage_unavailable`, `rate_limited`, `internal`. Unknown
+guild on any op means the bot should leave that server.
 
 ## Limits and logging
 
-- Per-op rate caps (default 60 requests/min per connection, triage 10/min); `rate_limited`
-  beyond that.
+- Rate caps: 60 requests/min per connection; triage 10/min across all connections;
+  `rate_limited` beyond that.
 - Max 4 concurrent connections.
-- Each op is audited with op name, guild, actor and result; ticket text is not written to
-  the audit log.
+- **Notes for the bot (B2).** Post to Discord with `allowed_mentions: {parse: []}`: titles and
+  summaries are attacker-controlled text and may contain `@everyone` / `@here`. Mirroring
+  traffic (`event.append` for every message) counts toward the 60/min per-connection cap, so
+  use a separate connection for mirroring and for control requests if needed (4 connections
+  in total, including the stream and any uploads).
+- Each op is audited in the `events` table (`discord.<op>`; guild, actor, result); ticket
+  text is not written to the audit log. Replies with `rate_limited`, `bad_request` or
+  `unknown_op` are not audited, to keep a flood from filling the table.
 - All text from Discord is untrusted: stored as data, rendered in the app with limited
   markdown and a confirmation before links open (75 G6), and framed as data if a session ever
   reads it (`list_tickets` peer tool, in-process, not this socket).

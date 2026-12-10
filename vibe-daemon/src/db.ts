@@ -203,6 +203,94 @@ CREATE TABLE IF NOT EXISTS scaffolds ( -- foundation templates (proposal 17)
   updated_at  TEXT NOT NULL
 );
 
+-- Tickets from the Discord front door (proposal 74, ADR 0034). Text in these tables is
+-- hostile: stored as data, never an instruction.
+CREATE TABLE IF NOT EXISTS discord_servers ( -- one Discord server per project, one project per server
+  guild_id    TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+  created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS discord_members ( -- roles keyed by Discord user id, edited from the app only (75 G10)
+  guild_id    TEXT NOT NULL,
+  user_id     TEXT NOT NULL,
+  role        TEXT NOT NULL CHECK (role IN ('owner','collaborator')),
+  PRIMARY KEY (guild_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS tickets (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id          TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  number              INTEGER NOT NULL,   -- per project, assigned in a transaction
+  type                TEXT NOT NULL CHECK (type IN ('bug','feature','update')),
+  state               TEXT NOT NULL,      -- tickets.ts STATES
+  title               TEXT NOT NULL,
+  summary             TEXT NOT NULL,
+  text                TEXT NOT NULL,
+  slug                TEXT NOT NULL,
+  guild_id            TEXT,
+  channel_id          TEXT,
+  origin_msg          TEXT,
+  author              TEXT,
+  related             INTEGER,
+  regression_of       INTEGER,
+  promoted_from_note  TEXT,
+  task_id             TEXT,
+  merged_into         INTEGER,
+  built_at            TEXT,               -- set by resolve_ticket (step C2)
+  created_at          TEXT NOT NULL,
+  updated_at          TEXT NOT NULL,
+  state_changed_at    TEXT NOT NULL,
+  UNIQUE (project_id, number)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_origin ON tickets(project_id, origin_msg) WHERE origin_msg IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS ticket_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket_id   INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL,              -- message | state | merge | note | outbox
+  author      TEXT,
+  text        TEXT,
+  msg_id      TEXT,
+  files       TEXT,                       -- JSON array of ticket_attachments ids
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ticket_events_ticket ON ticket_events(ticket_id, id);
+
+CREATE TABLE IF NOT EXISTS ticket_attachments (
+  id          TEXT PRIMARY KEY,           -- random; the opaque ref the socket hands out
+  ticket_id   INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  event_id    INTEGER,
+  name        TEXT NOT NULL,              -- sanitised; never used as a path
+  size        INTEGER NOT NULL,
+  mime        TEXT NOT NULL,
+  path        TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ticket_outbox ( -- app replies waiting for the bot to post them (75 Q11)
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket_id   INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  text        TEXT NOT NULL,
+  files       TEXT,
+  state       TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','sent','error')),
+  msg_id      TEXT,
+  error       TEXT,
+  created_at  TEXT NOT NULL,
+  sent_at     TEXT
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS tickets_fts USING fts5(title, summary, text);
+CREATE TRIGGER IF NOT EXISTS tickets_fts_ai AFTER INSERT ON tickets BEGIN
+  INSERT INTO tickets_fts (rowid, title, summary, text) VALUES (new.id, new.title, new.summary, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS tickets_fts_ad AFTER DELETE ON tickets BEGIN
+  DELETE FROM tickets_fts WHERE rowid = old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS tickets_fts_au AFTER UPDATE OF title, summary, text ON tickets BEGIN
+  DELETE FROM tickets_fts WHERE rowid = old.id;
+  INSERT INTO tickets_fts (rowid, title, summary, text) VALUES (new.id, new.title, new.summary, new.text);
+END;
 CREATE TABLE IF NOT EXISTS inbox ( -- things that need the owner (inbox.ts, ADR 0033); no message text, ever
   id            TEXT PRIMARY KEY,   -- ib_<random>
   kind          TEXT NOT NULL,      -- see InboxKind in inbox.ts
