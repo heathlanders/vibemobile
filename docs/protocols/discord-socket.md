@@ -74,6 +74,7 @@ the app's routes reuse (actor `owner-app`).
 | `ticket.channel` | `guild`, `number`, `channel` | `channel` (the stored one; set only if unset, so a lost race shows the winner) |
 | `ticket.state` | `guild`, `number`, `state`, `actor` | `state` |
 | `event.append` | `guild`, `number`, `author`, `text`, `msg`, `files[]` (refs from `attachment.put`), `kind?` | `event` (id) |
+| `event.missing` | `guild`, `number`, `msgs[]` (Discord message ids, max 100) | `missing[]` (the ids with no mirrored event on that ticket) |
 | `attachment.put` | `guild`, `author`, `number`, `name`, `size` (`bytes` optional, must equal `size`), `mime`, then raw bytes (see below) | `ready:true`, then `file` (opaque ref) |
 | `outbox.list` | `guild`, `limit?` | `rows[]` (`id`, `number`, `text`, `files[]`) |
 | `outbox.ack` | `guild`, `row` (outbox row id; must belong to that guild's project, else `not_found`), and exactly one of `msg` (Discord message id) or `error` | `{}` |
@@ -121,6 +122,15 @@ Notes:
   number and `moved` (events moved).
 - **No op creates a Task or session, or edits servers, members or projects.** Those are
   VibeMobile-only (G10).
+
+### Close flow (never delete an incompletely mirrored channel)
+
+`event.missing` is read-only, ids in and ids out (no text), and counts toward the per-connection
+rate cap. Before deleting a ticket channel on close, the bot pages the channel history in
+batches of 100 message ids and calls `event.missing` for each batch (more than 100 ids returns
+`bad_request`; an unknown ticket `not_found`). It re-mirrors whatever is missing (with its
+files, via `event.append`), then re-checks. It deletes the channel only when nothing is
+missing; otherwise it keeps the channel and posts a warning.
 
 ### `attachment.put` (binary)
 

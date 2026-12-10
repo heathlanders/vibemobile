@@ -154,8 +154,8 @@ test("server.lookup, member.role, unknown_guild", async () => {
   assert.deepEqual(r.project, { id: "p1", name: "p1" });
   assert.equal((await s.c.call({ op: "member.role", guild: G1, user: OWNER })).role, "owner");
   assert.equal((await s.c.call({ op: "member.role", guild: G1, user: STRANGER })).role, "none");
-  for (const op of ["member.role", "triage", "ticket.create", "ticket.channel", "ticket.state", "event.append", "attachment.put", "outbox.list", "merge", "ticket.search", "subscribe"]) {
-    const body = { op, guild: GX, user: OWNER, text: "x", author: OWNER, type: "bug", title: "t", summary: "", number: 1, channel: CH, state: "approved", actor: OWNER, size: 1, name: "n", mime: "x", from: 1, into: 2, q: "x" };
+  for (const op of ["member.role", "triage", "ticket.create", "ticket.channel", "ticket.state", "event.append", "event.missing", "attachment.put", "outbox.list", "merge", "ticket.search", "subscribe"]) {
+    const body = { op, guild: GX, user: OWNER, text: "x", author: OWNER, type: "bug", title: "t", summary: "", number: 1, channel: CH, state: "approved", actor: OWNER, size: 1, name: "n", mime: "x", from: 1, into: 2, q: "x", msgs: [] };
     assert.equal((await s.c.call(body)).error, "unknown_guild", op);
   }
   await s.stop();
@@ -498,7 +498,7 @@ test("the op allowlist is exactly the protocol list", async () => {
   const table = doc.slice(doc.indexOf("## Ops"), doc.indexOf("Notes:"));
   const documented = [...table.matchAll(/^\| `([a-z.]+)` \|/gm)].map((m) => m[1]);
   assert.deepEqual([...s.ds.ops].sort(), documented.sort());
-  assert.equal(documented.length, 13);
+  assert.equal(documented.length, 14);
   await s.stop();
 });
 
@@ -518,6 +518,28 @@ test("closing the server removes the listener and stops timers", async () => {
   await s.ds.close();
   await sub.waitClosed();
   assert.equal(s.ds.server.listening, false);
+});
+
+test("event.missing: returns only ids with no mirrored event on that ticket", async () => {
+  const s = await setup();
+  await create(s.c);
+  await create(s.c);
+  const ids = (k: number) => Array.from({ length: k }, (_, i) => "6000000000000" + String(i).padStart(5, "0"));
+  const [m1, m2, m3] = ids(3);
+  await s.c.call({ op: "event.append", guild: G1, number: 1, author: COLLAB, text: "a", msg: m1 });
+  await s.c.call({ op: "event.append", guild: G1, number: 2, author: COLLAB, text: "b", msg: m2 }); // other ticket
+  const q = (extra: Record<string, unknown>) => s.c.call({ op: "event.missing", guild: G1, number: 1, msgs: [m1, m2, m3], ...extra });
+  assert.deepEqual((await q({})).missing, [m2, m3]);
+  assert.deepEqual((await q({ msgs: [m1] })).missing, []);
+  assert.deepEqual((await q({ msgs: [] })).missing, []);
+  assert.deepEqual((await q({ msgs: [m3, m3] })).missing, [m3]);
+  assert.equal((await q({ msgs: ids(100) })).missing.length, 99); // m1 is among them
+  assert.equal((await q({ msgs: ids(101) })).error, "bad_request");
+  assert.equal((await q({ msgs: ["12"] })).error, "bad_request");
+  assert.equal((await q({ number: 9 })).error, "not_found");
+  assert.equal((await q({ guild: G2 })).error, "not_found"); // G2 maps to a project with no tickets
+  assert.equal((await q({ guild: GX })).error, "unknown_guild");
+  await s.stop();
 });
 
 // ---- review fixes ------------------------------------------------------------

@@ -28,7 +28,7 @@ that is a bigger change than it sounds:
    It is the only way `vibe-discord` reaches the daemon. No bearer token, no change to
    `auth.ts`, no new HTTP route. The daemon never connects to the bot.
 2. **Allowlisted ops only.** The socket speaks a small fixed request set (server map lookup,
-   member role, triage, ticket create / state change / event append, attachment store, outbox
+   member role, triage, ticket create / state change / event append, a read-only "which message ids are not mirrored yet" check, attachment store, outbox
    read + ack, merge, search, pending-state stream). Anything else gets
    `{"ok":false,"error":"unknown_op"}`. There is no op that creates a Task or a session, runs
    a command, reads a file outside the ticket store, or edits settings.

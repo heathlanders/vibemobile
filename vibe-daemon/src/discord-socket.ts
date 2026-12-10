@@ -180,6 +180,17 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
         })();
       },
     },
+    "event.missing": {
+      // Read-only: which of these Discord message ids are not yet mirrored on the ticket (ids in, ids out).
+      schema: z.object({ guild: sf, number: num, msgs: z.array(sf).max(100) }),
+      run: (c, a) => {
+        const t = ticket(c, a.number);
+        const have = new Set(
+          (db.prepare(`SELECT msg_id FROM ticket_events WHERE ticket_id = ? AND msg_id IN (${a.msgs.map(() => "?").join(",") || "NULL"})`).all(t.id, ...a.msgs) as { msg_id: string }[]).map((r) => r.msg_id),
+        );
+        return { missing: [...new Set<string>(a.msgs)].filter((m) => !have.has(m)) };
+      },
+    },
     "attachment.put": {
       schema: z
         .object({
