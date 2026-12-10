@@ -244,7 +244,7 @@ closes in Discord with its full record in the daemon.
 - [ ] A3 app: push payload `{type, inboxId, target, targetId}`; four Android channels; desktop toasts open the workspace tab, with Approve / Deny actions (resolves the desktop-notification Note)
 - [ ] A4 verify on phone + Windows (75 G8); ADR 0033 → Accepted
 - [ ] B0 owner: scratch Discord server + bot app with Message Content intent; test category-only Manage Channels create/delete (no code)
-- [ ] B1 daemon: ticket tables (servers, members, tickets, events, attachments, outbox, FTS), `discord.sock` op set, Ollama triage, member admin REST (75 G10); `reviewer` pass
+- [x] B1 daemon: ticket tables (servers, members, tickets, events, attachments, outbox, FTS), `discord.sock` op set, Ollama triage, member admin REST (75 G10); `reviewer` pass
 - [x] B2 `vibe-discord/`: discord.js gateway client, `#intake` triage + buttons, channel per ticket, pinned status, live mirror + attachments, close flow + `#ticket-log`, ignore bots / webhooks; own systemd unit with memory cap; CI job
 - [ ] B3 scratch-server end-to-end; `reviewer` pass on bot + socket; ADR 0034 → Accepted
 - [ ] C1 app: tickets per project (grouped list), dashboard counts, ticket detail (limited markdown, link confirm, attachments), ticket Search route, Discord admin screen
