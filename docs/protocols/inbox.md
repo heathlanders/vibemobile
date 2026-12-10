@@ -40,16 +40,27 @@ and the target's own REST data (session title, ticket title, and so on).
 | `merge_ready` | yes | Merge queue item waits for the owner |
 | `merge_bounced` | yes | Rebase or tests failed |
 | `limit_paused` | yes | Usage limit hit |
+| `limit_gave_up` | yes | Continue-after-limit ran out of attempts |
+| `cli_permission` | yes | A `claude` CLI session outside the daemon waits for an approval (answered in its terminal) |
+| `cli_question` | yes | Same, for a question or dialog |
 | `system_alert` | yes | |
 | `done` | no | Turn finished |
 | `task_review` | no | |
+| `cli_waiting` | no | A CLI session has been idle waiting for a reply |
+| `limit_continued` | no | The daemon resumed a paused session after the limit reset |
+| `usage_reset` | no | |
 | `ticket_reply` | no | |
 | `ticket_confirmed`, `ticket_auto_closed` | no | |
-| `usage_reset` | no | |
 
-Pushes use TTL 1 h except `permission`. **No push for the owner's own actions**, such
-as an action taken in the app or from the owner's Discord ID. The row may still be
-written.
+Pushes use TTL 1 h except `permission` and `cli_permission` (120 s). **No push for the
+owner's own actions**, such as an action taken in the app or from the owner's Discord
+ID. The row may still be written.
+
+Targets today: session kinds (`permission`, `question`, `done`, `limit_*`, `cli_*`) point
+at the `session`; `merge_*` at the `merge` queue item; `task_review` at the `task`;
+`system_alert` (`targetId` `system`) and `usage_reset` (`targetId` `usage`) at `system`
+with no project. Several permission or question prompts waiting at once stack on one
+row (`count`); it goes done when the last one is settled.
 
 ## `notify()` rules
 
@@ -70,8 +81,11 @@ FCM `data`, content-free:
 { "type": "permission", "inboxId": "ib_123", "target": "session", "targetId": "s_456" }
 ```
 
-`type` is the kind. For session targets the daemon also keeps sending `sessionId` for
-one release, for old app builds. The phone then calls `GET /inbox/:id` for display
+`type` is the kind. The daemon also keeps sending `sessionId` for one release, for old
+app builds, whenever the caller has a session id: session targets (`sessionId` =
+`targetId`), and merge, task and limit targets whose old payload carried the author or
+paused session. System rows have none. No titles or text ever go in the payload. The
+phone then calls `GET /inbox/:id` for display
 text. If the daemon is unreachable it shows generic text per kind ("VibeMobile needs
 you").
 
@@ -79,11 +93,18 @@ you").
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `GET` | `/inbox?state=&project=&before=` | List, newest `updatedAt` first. `state`: `unread`, `open` (not done), `done`, `snoozed`. `before` is an ISO cursor |
+| `GET` | `/inbox?state=&project=&before=&limit=` | List, newest `updatedAt` first (default 100, max 200). `before` is an ISO `updatedAt` cursor. No `state` = every row. `400` for an unknown `state` or a bad `before` |
 | `GET` | `/inbox/:id` | One row. `404` if purged |
 | `POST` | `/inbox/:id/read` | Set `readAt`. `204` |
 | `POST` | `/inbox/:id/done` | Set `doneAt`. `204` |
-| `POST` | `/inbox/:id/snooze` | `{until}` (ISO). Hides the row until then. `204` |
+| `POST` | `/inbox/:id/snooze` | `{until}` (ISO, must be in the future, else `400`). Hides the row until then. `204` |
+
+`state` values: **open** = `doneAt` null and not currently snoozed (`snoozedUntil` null or
+past). **snoozed** = `doneAt` null and `snoozedUntil` in the future. **unread** = open and
+`readAt` null. **done** = `doneAt` set. The `404` also covers `read`, `done` and `snooze`
+for an unknown id. `read`, `done` and `snooze` broadcast on `/events`: `read` and
+`snooze` as `inbox.upsert` (the row carries `readAt` / `snoozedUntil`; a client hides a
+snoozed row itself), `done` as `inbox.remove`.
 
 Answers still use the existing routes (`POST /sessions/:id/permission`,
 `/sessions/:id/dialog`). The inbox does not add a second answer path.
@@ -93,15 +114,25 @@ Answers still use the existing routes (`POST /sessions/:id/permission`,
 - **Auto-done.** When the target resolves, the daemon sets `doneAt` and sends
   `inbox.remove`: permission or question answered, merge approved or rejected, ticket
   moved on.
-- **Snooze.** At `snoozedUntil` the row returns as unread and an `inbox.upsert` is
-  sent. No push.
+- **Snooze.** At `snoozedUntil` the row returns as unread (`snoozedUntil` and `readAt`
+  cleared, `updatedAt` bumped to the wake time) and an `inbox.upsert` is sent. No push.
+  The daemon checks once a minute.
+- **Auto-done points today.** `permission`: the last waiting request is answered,
+  denied, times out, is flushed by switching to auto mode, or the session stops.
+  `question`: the last waiting AskUserQuestion / plan dialog is answered or cancelled.
+  `merge_ready`: rejected (and every row of that merge when approved). Other kinds have
+  no auto-done yet; the owner clears them with `done`.
 - **Purge.** Rows done for more than 30 days are deleted.
 - **Read** on one device clears it everywhere (via `inbox.upsert` with `readAt` set).
 
 ## Events WebSocket
 
-`GET /events` (upgrade), authenticated like `/session/:id`. Same close codes as the
-other sockets for bad or missing auth. It carries **ids, kinds and counts only**.
+`GET /events` (upgrade), authenticated like `/session/:id`: the bearer hook runs on the
+upgrade request, so a missing or bad token is refused with `401` before any socket
+exists (the same rejection every WebSocket route gives). It carries **ids, kinds and
+counts only**. A plain `GET /events` (no upgrade) is still the audit-log read; both
+are one route. Client frames over 256 bytes, malformed JSON and unknown frames are
+ignored. The server pings every 15 s and drops a socket that stops answering.
 
 | Direction | Frame | Meaning |
 |-----------|-------|---------|

@@ -19,6 +19,8 @@ import { registerSessionImageRoute } from "./session-image.js";
 import { registerProjectTreeRoute } from "./project-tree.js";
 import { registerPtyWs } from "./pty-ws.js";
 import { registerSessionWs } from "./session-ws.js";
+import { eventsWsHandler } from "./events-ws.js";
+import { registerInboxRoutes } from "./inbox-routes.js";
 import { registerPromptRoutes } from "./prompts.js";
 import { registerNoteRoutes } from "./notes.js";
 import { registerTaskRoutes } from "./task-routes.js";
@@ -186,17 +188,24 @@ export async function buildApp(
   // client can mutate isn't an audit log, so there is no DELETE/PATCH here.
   // Deliberately NOT itself audited — logging every read of the log would
   // amplify without adding information.
-  app.get("/events", async (req) => {
-    const { limit, before, kind } = req.query as { limit?: string; before?: string; kind?: string };
-    const cap = Math.min(Number(limit) || 100, 200);
-    return db
-      .prepare(
-        `SELECT id, kind, device_id, detail, ts FROM events
-          WHERE (:before IS NULL OR ts < :before)
-            AND (:kind IS NULL OR kind LIKE :kind || '%')
-          ORDER BY ts DESC LIMIT :cap`,
-      )
-      .all({ before: before ?? null, kind: kind ?? null, cap });
+  // The same path is the global events WebSocket (inbox.upsert/remove + focus, ADR 0033):
+  // one route, plain GET = audit read, upgrade = socket, both behind the auth hook above.
+  app.route({
+    method: "GET",
+    url: "/events",
+    wsHandler: eventsWsHandler(db),
+    handler: async (req) => {
+      const { limit, before, kind } = req.query as { limit?: string; before?: string; kind?: string };
+      const cap = Math.min(Number(limit) || 100, 200);
+      return db
+        .prepare(
+          `SELECT id, kind, device_id, detail, ts FROM events
+            WHERE (:before IS NULL OR ts < :before)
+              AND (:kind IS NULL OR kind LIKE :kind || '%')
+            ORDER BY ts DESC LIMIT :cap`,
+        )
+        .all({ before: before ?? null, kind: kind ?? null, cap });
+    },
   });
 
   // Scan the project roots, sync the catalog, return it (auth-gated by the hook
@@ -253,6 +262,7 @@ export async function buildApp(
   registerSessionImageRoute(app, db); // chat image preview — GET /sessions/:id/image (ADR 0021, images only)
   registerPtyWs(app, db, tmux); // terminal bytes — WS /pty/:id
   registerSessionWs(app, db, registry, queryFn, streamTextFn); // claude + native events — WS /session/:id
+  registerInboxRoutes(app, db); // inbox list/read/done/snooze — /inbox (ADR 0033)
   registerPromptRoutes(app, db); // prompt library CRUD — /prompts
   registerNoteRoutes(app, db); // project notes/TODOs — /projects/:id/notes, /notes/:id (proposal 31)
   registerTaskRoutes(app, db, tmux, { start: (row) => void getOrStart(registry, db, row, queryFn, streamTextFn), registry }); // swarm tasks — /projects/:id/tasks, /tasks/:id[/dispatch] (proposal 65)

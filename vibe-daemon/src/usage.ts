@@ -12,7 +12,7 @@
 import type { FastifyInstance } from "fastify";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
-import { notifyDevices } from "./push.js";
+import { notifySystem, type SystemNotify } from "./inbox.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -197,7 +197,7 @@ export function dueNudges(u: Usage | null, now: number): string[] {
 // so it adds no endpoint load beyond the TTL. Silent in gateway mode.
 export function startUsageNudger(
   db: DB,
-  { intervalMs = 5 * 60_000, notify = notifyDevices, usage = getUsage } = {},
+  { intervalMs = 5 * 60_000, notify = notifySystem as SystemNotify, usage = getUsage } = {},
 ): () => void {
   const pushed = new Set<string>();
   const tick = async () => {
@@ -207,7 +207,7 @@ export function startUsageNudger(
       for (const k of fresh) pushed.add(k);
       if (pushed.size > 50) pushed.delete(pushed.values().next().value!); // bounded; old resets never recur
       logEvent(db, "usage.nudge", null, fresh.join("; "));
-      notify(db, "usage_reset", "");
+      notify(db, "usage_reset", "usage");
     } catch {
       /* best-effort; never take the daemon down */
     }

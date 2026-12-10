@@ -1,7 +1,7 @@
 // Push for `claude` CLI sessions running outside the daemon (ADR 0014,
 // security.md #18). A Claude Code `Notification` hook in ~/.claude/settings.json
-// pipes its stdin JSON to this Unix socket; we push the same content-free
-// `{type, sessionId}` the in-daemon sessions do (push.ts, ADR 0013).
+// pipes its stdin JSON to this Unix socket; we notify() the same way the in-daemon
+// sessions do (inbox.ts, ADR 0033; content-free push, ADR 0013).
 //
 // A Unix socket, not a route on the main port: `tailscale serve` proxies phone
 // traffic to 127.0.0.1, so "came from localhost" proves nothing there. The
@@ -15,7 +15,7 @@ import type { DB } from "./db.js";
 import type { ClaudeRegistry } from "./claude.js";
 import { discoverExternalSessions } from "./discover.js";
 import { Mirror, runningCliSessions } from "./external.js";
-import { notifyDevices, type PushType } from "./push.js";
+import { notifySession, type InboxKind } from "./inbox.js";
 
 export const hookSocketPath = () =>
   process.env.VIBE_HOOK_SOCKET ?? join(homedir(), ".config", "vibe-daemon", "hook.sock");
@@ -24,16 +24,16 @@ export const hookSocketPath = () =>
 // quota…) isn't worth a buzz. No Stop hook: it fires every turn, which would
 // buzz the phone while the operator sits at the PC; idle_prompt (~60 s of no
 // reply) is the "you walked away" signal.
-const TYPES: Record<string, PushType> = {
+const TYPES: Record<string, InboxKind> = {
   permission_prompt: "cli_permission",
   elicitation_dialog: "cli_question",
   idle_prompt: "cli_waiting",
 };
 
-type Push = (db: DB, type: PushType, sessionId: string) => void;
+type Push = (db: DB, type: InboxKind, sessionId: string) => void;
 
 // Returns why nothing was sent (for tests/logs), or "sent".
-export function handleHook(db: DB, registry: ClaudeRegistry, body: unknown, push: Push = notifyDevices): string {
+export function handleHook(db: DB, registry: ClaudeRegistry, body: unknown, push: Push = (d, type, sessionId) => void notifySession(d, type, sessionId)): string {
   const b = (body ?? {}) as { hook_event_name?: unknown; notification_type?: unknown; session_id?: unknown };
   if (b.hook_event_name !== "Notification" || typeof b.session_id !== "string") return "ignored";
   const type = TYPES[String(b.notification_type)];

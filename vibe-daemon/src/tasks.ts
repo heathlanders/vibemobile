@@ -11,7 +11,7 @@ import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
-import { notifyDevices } from "./push.js";
+import { notify } from "./inbox.js";
 import { gitRun } from "./git-run.js";
 
 export const MAX_SCOPE_ENTRIES = 50;
@@ -160,7 +160,7 @@ export function completeTask(db: DB, selfId: string, taskId: string, summary: st
     .run(body, new Date().toISOString(), t.id, selfId);
   if (r.changes !== 1) return { ok: false, error: "task is no longer running" };
   logEvent(db, "task.complete", null, `${selfId}:${taskId}`);
-  notifyDevices(db, "task_review", selfId);
+  notify(db, { kind: "task_review", projectId: t.project_id, target: { kind: "task", id: t.id }, sessionId: selfId });
   return { ok: true, text: `'${t.title}' is now in review. The user will merge it and mark it done.` };
 }
 

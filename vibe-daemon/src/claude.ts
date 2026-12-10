@@ -34,7 +34,7 @@ import { autoScopeDirs, fileToolInScope } from "./file-scope.js";
 import { bashInScope } from "./bash-scope.js";
 import { PermissionGate } from "./permission-gate.js";
 import { toolResultImages } from "./attachments.js";
-import { notifyDevices, type PushType } from "./push.js";
+import { notifySession, resolve as resolveInbox, type InboxKind } from "./inbox.js";
 import { leasedToolPath, leaseBlocker } from "./tasks.js";
 import { currentTitle, refineTitle, titleOnFirstUserTurn } from "./titler.js";
 import { DEFAULT_MODE, SESSION_MODES, type EngineSession, type RewindResult, type SessionMode } from "./engine.js";
@@ -131,8 +131,8 @@ export class ClaudeSession implements EngineSession {
   private readonly status = new TurnStatus((f) => this.send(f));
   private titlePrompt: string | null = null; // first turn, awaiting its LLM refine (ADR 0009)
   claudeSessionId: string | null = null;
-  // Phone push when nobody is attached (ADR 0013). Replaceable in tests.
-  notify: (type: PushType) => void = (type) => notifyDevices(this.db, type, this.id);
+  // Inbox row + phone push unless a client is focused (inbox.ts, ADR 0033). Replaceable in tests.
+  notify: (type: InboxKind) => void = (type) => void notifySession(this.db, type, this.id);
 
   constructor(
     private readonly db: DB,
@@ -152,15 +152,14 @@ export class ClaudeSession implements EngineSession {
       (f) => this.send(f),
       this.permissionTimeoutMs,
       this.cwd,
-      () => {
-        if (this.sockets.size === 0) this.notify("permission");
-      },
+      () => this.notify("permission"),
       // Auto mode never touches files outside the project folders silently, and a few
       // risky Bash shapes always ask (security.md #7, proposal 69 R9).
       (tool, input) => {
         const dirs = autoScopeDirs(this.db, this.cwd);
         return fileToolInScope(tool, input, this.cwd, dirs) && bashInScope(tool, input, this.cwd, dirs);
       },
+      () => this.settlePermissions(),
     );
     this.mode = initialMode;
     this.gate.setAutoAllow(initialMode !== "ask");
@@ -615,12 +614,13 @@ export class ClaudeSession implements EngineSession {
     return new Promise((resolve) => {
       const done = (r: any) => {
         this.pendingDialogs.delete(dialogId);
+        this.settleQuestions();
         const answers = r?.behavior === "completed" ? ((r.result as any)?.answers ?? {}) : undefined;
         resolve({ behavior: "allow", updatedInput: answers ? { ...input, answers } : input });
       };
       this.pendingDialogs.set(dialogId, { resolve: done, req });
       this.send(req);
-      if (this.sockets.size === 0) this.notify("question");
+      this.notify("question");
     });
   };
 
@@ -638,6 +638,7 @@ export class ClaudeSession implements EngineSession {
     return new Promise((resolve) => {
       const done = (r: any, deviceId: string | null = null) => {
         this.pendingDialogs.delete(dialogId);
+        this.settleQuestions();
         const res = r?.behavior === "completed" ? ((r.result ?? {}) as any) : null;
         if (!res?.approve) {
           const fb = typeof res?.feedback === "string" && res.feedback.trim() ? res.feedback.trim() : null;
@@ -653,9 +654,19 @@ export class ClaudeSession implements EngineSession {
       };
       this.pendingDialogs.set(dialogId, { resolve: done, req });
       this.send(req);
-      if (this.sockets.size === 0) this.notify("question");
+      this.notify("question");
     });
   };
+
+  // Inbox rows go done once nothing of that kind is still waiting (ADR 0033).
+  private settleQuestions(): void {
+    if (![...this.pendingDialogs.values()].some((p) => p.req.dialogKind === "ask_user_question" || p.req.dialogKind === "exit_plan"))
+      resolveInbox(this.db, { targetKind: "session", targetId: this.id, kind: "question" });
+  }
+
+  private settlePermissions(): void {
+    resolveInbox(this.db, { targetKind: "session", targetId: this.id, kind: "permission" });
+  }
 
   onPermission(toolUseID: string, allow: boolean, deviceId: string | null = null): boolean {
     const ok = this.gate.onPermission(toolUseID, allow, deviceId);
@@ -847,7 +858,7 @@ export class ClaudeSession implements EngineSession {
         }
         this.send({ t: "result", subtype: msg.subtype });
         this.status.end();
-        if (this.sockets.size === 0) this.notify("done");
+        this.notify("done");
         // Refresh the Max-plan meters after a turn (cached; ~1-min TTL).
         this.emitUsage();
         this.emitContext();
@@ -876,7 +887,7 @@ export class ClaudeSession implements EngineSession {
     if (plan && !row?.continue_at) {
       this.db.prepare("UPDATE sessions SET continue_at = ? WHERE id = ?").run(plan, this.id);
       logEvent(this.db, "session.limit_paused", null, `${this.id}:${plan}`);
-      if (this.sockets.size === 0) this.notify("limit_paused");
+      this.notify("limit_paused");
     }
     this.send({ t: "limit_wait", resetsAt, continueAt });
   }

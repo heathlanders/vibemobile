@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { openDb } from "./db.js";
 import { encodeProjectPath } from "./discover.js";
 import { handleHook, startHookSocket } from "./hook.js";
-import type { PushType } from "./push.js";
+import type { InboxKind as PushType } from "./inbox.js";
 import type { EngineSession } from "./engine.js";
 
 const tmp = mkdtempSync(join(tmpdir(), "vibe-hook-"));

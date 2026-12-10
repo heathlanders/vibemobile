@@ -703,7 +703,8 @@ test("detached: permission request pushes, and pending() + onPermission answer i
   assert.equal(ev.device_id, "dev-1");
 });
 
-test("attached: no pushes for permission or finished turn", async () => {
+// ADR 0033: an attached socket no longer suppresses the notification; notify() decides by focus.
+test("attached: permission and finished turn still notify (focus decides the push, not sockets)", async () => {
   const db = seedDb();
   const ws = fakeWs();
   const s = new ClaudeSession(db, "s1", "/tmp", fakeQuery);
@@ -716,7 +717,7 @@ test("attached: no pushes for permission or finished turn", async () => {
   await waitFor(() => ws.frames.some((f: any) => f.t === "permission_request"));
   s.onPermission("tu1", true);
   await waitFor(() => ws.frames.some((f: any) => f.t === "result"));
-  assert.deepEqual(pushes, []);
+  assert.deepEqual(pushes, ["permission", "done"]);
 });
 
 test("detached: AskUserQuestion waits (no longer auto-skipped) and pushes", async () => {

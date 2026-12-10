@@ -54,6 +54,9 @@ export class PermissionGate {
     // Auto-allow applies only when this says the call is in scope (file-scope.ts);
     // out of scope → ask the phone even in Auto mode. Absent ⇒ everything in scope.
     private readonly inScope: (toolName: string, input: Record<string, unknown>) => boolean = () => true,
+    // Called when the last waiting request is gone (answered, timed out, flushed or
+    // denied at session end) so the engine can mark its inbox row done (ADR 0033).
+    private readonly onSettled: () => void = () => {},
   ) {}
 
   get autoAllowOn(): boolean {
@@ -99,6 +102,7 @@ export class PermissionGate {
           logEvent(this.db, "permission.timeout", null, auditDetail(this.sessionId, toolName, input));
           this.send({ t: "permission_closed", toolUseID }); // other devices drop the card
           resolve({ behavior: "deny", message: "Approval timed out" });
+          this.settled();
         }
       }, this.timeoutMs);
     });
@@ -125,6 +129,7 @@ export class PermissionGate {
         ? { behavior: "allow", updatedInput: p.req.input as Record<string, unknown> }
         : { behavior: "deny", message: "User denied" },
     );
+    this.settled();
     return true;
   }
 
@@ -139,6 +144,11 @@ export class PermissionGate {
       this.send({ t: "permission_closed", toolUseID });
       p.resolve({ behavior: "allow", updatedInput: p.req.input as Record<string, unknown> });
     }
+    this.settled();
+  }
+
+  private settled(): void {
+    if (!this.pending.size) this.onSettled();
   }
 
   // The waiting permission_request frames, for GET /sessions/:id/pending.
@@ -158,5 +168,6 @@ export class PermissionGate {
       p.resolve({ behavior: "deny", message: "session ended" });
     }
     this.pending.clear();
+    this.settled();
   }
 }
