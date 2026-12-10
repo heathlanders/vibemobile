@@ -34,10 +34,10 @@ test("messages from a guild that is not allowed are ignored by the router", asyn
 
 test("discord adapter: ticket channel is created with name, type and parent only (no permissionOverwrites)", async () => {
   let opts: Record<string, unknown> | undefined;
-  const guild = { channels: { create: async (o: Record<string, unknown>) => ((opts = o), { id: "300000000000000042" }) } };
+  const guild = { channels: { create: async (o: Record<string, unknown>) => ((opts = o), { id: "300000000000000042", permissionsLocked: true }) } };
   const client = { guilds: { cache: new Map([[G, guild]]) } };
   const gw = new DiscordGateway(client as never);
-  assert.equal(await gw.createTicketChannel(G, "5-x", "900000000000000001"), "300000000000000042");
+  assert.deepEqual(await gw.createTicketChannel(G, "5-x", "900000000000000001"), { id: "300000000000000042", locked: true });
   assert.deepEqual(Object.keys(opts!).sort(), ["name", "parent", "type"]);
   assert.equal(opts!.parent, "900000000000000001");
 });

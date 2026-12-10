@@ -22,6 +22,12 @@ systemctl --user enable --now vibe-discord
 journalctl --user -u vibe-discord -f
 ```
 
+The unit is sandboxed (`ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`, address
+families limited to Unix and IP, kernel tunables/modules protected, `LockPersonality`). A user
+manager that lacks the privileges may reject one of them (`status=218/CAPABILITIES` or
+`226/NAMESPACE`); drop that line and note it, the rest still applies. The socket directory is
+listed in `ReadWritePaths` so it stays reachable.
+
 Restarting the bot never touches sessions or the daemon. The bot reconnects to the daemon with
 backoff, and re-syncs on every connect (outbox, open tickets, closed tickets whose channel is
 still there).
@@ -53,7 +59,16 @@ app-only). The bot leaves any server the daemon does not know.
   Manage Messages), and **Manage Channels on the three ticket categories** (to create and delete
   ticket channels). Never grant Manage Roles or Administrator; the bot needs neither. Scratch-test
   the category-level Manage Channels grant first (proposal 74, Security rules).
-- OAuth scope: `bot` only. Nothing else (no `applications.commands`, no slash commands).
+- **Threads:** deny **Create Public Threads** and **Create Private Threads** for everyone on the
+  three ticket categories (the bot mirrors threads under a ticket channel, but the close flow
+  must read them all before deleting, so fewer is safer). The bot needs **Manage Threads** on the
+  categories so it can list archived private threads; if it cannot list them, a closed ticket's
+  channel is kept (never deleted) and retried at the next start.
+- **Slowmode on `#intake`:** set a channel slowmode (for example 30 s). The bot also allows one
+  triage per person per 30 s, but slowmode keeps the channel readable.
+- OAuth scopes: `bot` and `applications.commands` (for `/merge`).
+- **`/merge from:<n> into:<n>`** (owner only; the daemon decides) is registered per allowed
+  server at start over Discord's REST API (outbound only). Replies are visible only to the caller.
 
 ## Behaviour notes
 

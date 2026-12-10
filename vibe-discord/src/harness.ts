@@ -4,7 +4,7 @@ import { FakeGateway, FakeRpc } from "./fakes.js";
 import { Intake } from "./intake.js";
 import { Mirror, type MirrorOpts } from "./mirror.js";
 import { makeRouter } from "./router.js";
-import { ChannelMap, GuildGate, OwnerNames } from "./state.js";
+import { ChannelMap, GuildGate, OwnerNames, RoleCache } from "./state.js";
 import { StreamHandler } from "./stream.js";
 import { Tickets } from "./tickets.js";
 
@@ -37,15 +37,16 @@ export function build(mirrorOpts: Partial<MirrorOpts> = {}) {
   });
   mirrorRpc.handlers["event.append"] = () => ({ event: 1 });
   const tickets = new Tickets({ rpc, gw, mirror, channels, owners, gate, sleep: async () => {} });
-  const intake = new Intake({ rpc, gw, gate, tickets, mirror, channels });
+  const roles = new RoleCache(rpc);
+  const intake = new Intake({ rpc, roles, gw, throttleMs: 0, gate, tickets, mirror, channels });
   const router = makeRouter({ gate, intake, tickets, mirror, channels });
   const streamRpc = new FakeRpc();
   streamRpc.handlers["subscribe"] = () => ({ stream: true });
-  const stream = new StreamHandler({ streamRpc, control: rpc, gw, gate, tickets, channels, owners });
+  const stream = new StreamHandler({ streamRpc, control: rpc, gw, gate, tickets, channels, owners, retryMs: 0 });
   rpc.handlers["server.lookup"] = () => ({ project: { id: "p", name: "P" } });
   rpc.handlers["member.role"] = (a) => ({ role: a.user === OWNER ? "owner" : a.user === POSTER ? "collaborator" : "none" });
   rpc.handlers["ticket.channel"] = (a) => ({ channel: a.channel });
-  return { rpc, mirrorRpc, streamRpc, gw, gate, channels, owners, mirror, tickets, intake, router, stream, uploads };
+  return { roles, rpc, mirrorRpc, streamRpc, gw, gate, channels, owners, mirror, tickets, intake, router, stream, uploads };
 }
 
 export const allowGuild = async (b: ReturnType<typeof build>) => void (await b.gate.check(G));

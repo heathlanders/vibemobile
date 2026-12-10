@@ -6,8 +6,8 @@
 //              footer "vibe-intake verdict=<new|matches|done|untriaged> ref=<n|-> type=<bug|feature|update>"
 
 import { ConnError, OpFailed, type Rpc } from "./socket-client.js";
-import { NoCategory, type Tickets } from "./tickets.js";
-import type { ChannelMap, GuildGate } from "./state.js";
+import { NoCategory, NotLocked, type Tickets } from "./tickets.js";
+import type { ChannelMap, GuildGate, RoleCache } from "./state.js";
 import { z } from "zod";
 import {
   TICKET_TYPES, isHuman, silentLogger,
@@ -86,16 +86,25 @@ const finished = (title: string, text: string): Out => ({ embed: { title: title.
 
 export type IntakeDeps = {
   rpc: Rpc;
+  roles: RoleCache;
   gw: Gateway;
   gate: GuildGate;
   tickets: Tickets;
   mirror: Mirror;
   channels: ChannelMap;
   log?: Logger;
+  now?: () => number;
+  /** Minimum gap between triage calls for one user. */
+  throttleMs?: number;
 };
+
+// Triage runs a local model (20 s limit on the daemon side): wait longer than that for the answer.
+export const TRIAGE_TIMEOUT_MS = 30_000;
 
 export class Intake {
   private log: Logger;
+  private lastTriage = new Map<string, number>();
+  private warned = new Set<string>();
   constructor(private d: IntakeDeps) {
     this.log = d.log ?? silentLogger;
   }
@@ -106,11 +115,25 @@ export class Intake {
     const text = m.content.trim() || (m.attachments.length ? `Attachment: ${m.attachments.map((a) => a.name).join(", ")}` : "");
     if (!text) return;
     try {
-      const role = (await this.d.rpc.request("member.role", { guild: m.guildId, user: m.authorId })).role;
+      const role = await this.d.roles.get(m.guildId, m.authorId);
       if (role !== "owner" && role !== "collaborator") {
         this.log.info("ignored intake post from a non-member", { guild: m.guildId, user: m.authorId });
         return;
       }
+      const now = (this.d.now ?? Date.now)();
+      const gap = this.d.throttleMs ?? 30_000;
+      const last = this.lastTriage.get(m.authorId);
+      if (last !== undefined && now - last < gap) {
+        this.log.info("intake post throttled", { guild: m.guildId, user: m.authorId });
+        if (!this.warned.has(m.authorId)) {
+          this.warned.add(m.authorId);
+          await this.d.gw.reply({ channelId: m.channelId, id: m.id }, { content: "One idea at a time, please: wait a few seconds and post again." }).catch(() => {});
+        }
+        return;
+      }
+      this.lastTriage.set(m.authorId, now);
+      this.warned.delete(m.authorId);
+      if (this.lastTriage.size > 5000) this.lastTriage.clear();
       const p = await this.triage(m, text);
       await this.d.gw.reply({ channelId: m.channelId, id: m.id }, proposalOut(p, m.id, m.authorId));
     } catch (e) {
@@ -124,13 +147,15 @@ export class Intake {
 
   private async triage(m: IncomingMessage, text: string): Promise<Proposal> {
     try {
-      const r = await this.d.rpc.request("triage", { guild: m.guildId, text: text.slice(0, 8000), author: m.authorId });
+      const r = await this.d.rpc.request("triage", { guild: m.guildId, text: text.slice(0, 8000), author: m.authorId }, { timeoutMs: TRIAGE_TIMEOUT_MS });
       const v = triageSchema.parse(r);
       const ref = parseRef(v.ref);
       const verdict = v.verdict !== "new" && !ref ? "new" : v.verdict;
       return { verdict, ref: verdict === "new" ? null : ref, type: v.type, title: v.title || untitled(text), summary: v.summary, missing: v.missing.slice(0, 5) };
     } catch (e) {
-      const soft = e instanceof OpFailed && ["triage_unavailable", "busy", "rate_limited"].includes(e.code);
+      const soft =
+        (e instanceof OpFailed && ["triage_unavailable", "busy", "rate_limited"].includes(e.code)) ||
+        (e instanceof ConnError && e.reason === "timeout");
       if (!soft && !(e instanceof z.ZodError)) throw e;
       return { verdict: "untriaged", ref: null, type: "bug", title: untitled(text), summary: "", missing: [] };
     }
@@ -146,7 +171,7 @@ export class Intake {
     if (p.userId !== poster) {
       let role = "none";
       try {
-        role = String((await this.d.rpc.request("member.role", { guild: p.guildId, user: p.userId })).role);
+        role = await this.d.roles.get(p.guildId, p.userId);
       } catch {}
       if (role !== "owner") return void (await p.followUp("Only the person who posted this, or an owner, can use these buttons."));
     }
@@ -185,6 +210,7 @@ export class Intake {
       await edit(proposalOut(prop, msgId, poster)); // put the buttons back
       const why =
         e instanceof NoCategory ? `The category ${e.category} does not exist on this server.` :
+        e instanceof NotLocked ? "I made the ticket channel but it did not inherit the private category's permissions, so I deleted it. Check that the BUGS, FEATURES and UPDATES categories are private and the bot may manage them, then try again." :
         e instanceof OpFailed && e.code === "forbidden" ? "You are not a member of this project." :
         "That did not work. Try again in a moment.";
       await p.followUp(why);

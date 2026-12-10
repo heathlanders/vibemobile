@@ -17,6 +17,8 @@ export type IncomingMessage = {
   guildId: string;
   channelId: string;
   channelName: string;
+  /** Set when the message is in a thread: the thread's parent channel. */
+  threadParentId?: string | null;
   authorId: string;
   authorBot: boolean;
   webhookId: string | null;
@@ -57,6 +59,17 @@ export type Press = {
   followUp(text: string): Promise<void>;
 };
 
+/** A slash command call (`/merge`). `defer` acknowledges at once; `reply` is visible only to the caller. */
+export type CommandCall = {
+  name: string;
+  userId: string;
+  guildId: string;
+  from: number;
+  into: number;
+  defer(): Promise<void>;
+  reply(text: string): Promise<void>;
+};
+
 export class ChannelGone extends Error {
   constructor() {
     super("channel_gone");
@@ -77,8 +90,17 @@ export interface Gateway {
   history(channelId: string, before: string | undefined, limit: number): Promise<IncomingMessage[]>;
   findChannelByName(guild: string, name: string): Promise<string | null>;
   findCategory(guild: string, name: string): Promise<string | null>;
-  /** Text channel under `parentId`. Deliberately takes no permission overwrites: it inherits the private category. */
-  createTicketChannel(guild: string, name: string, parentId: string): Promise<string>;
+  /**
+   * Text channel under `parentId`. Deliberately takes no permission overwrites: it inherits the
+   * private category. `locked` is Discord's `permissionsLocked`: true only if it really inherited.
+   */
+  createTicketChannel(guild: string, name: string, parentId: string): Promise<{ id: string; locked: boolean }>;
+  /** Guild and parent category of a channel, or null if it is gone. */
+  channelInfo(channelId: string): Promise<{ guildId: string; parentId: string | null } | null>;
+  /** Ids of the active and archived threads under a channel. Throws if they cannot be listed. */
+  listThreads(channelId: string): Promise<string[]>;
+  /** Register the bot's slash commands (`/merge`) in one guild. */
+  registerCommands(guild: string): Promise<void>;
   deleteChannel(channelId: string): Promise<void>;
   channelExists(channelId: string): Promise<boolean>;
   download(url: string, maxBytes: number): Promise<Buffer>;

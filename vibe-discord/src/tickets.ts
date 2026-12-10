@@ -1,13 +1,13 @@
 // Ticket channels: create (74 Flow 3), the pinned status message and its buttons (Q4/Q5),
-// state changes from buttons or from the app, and the close flow (never delete an
+// state changes from buttons or from the app, /merge, and the close flow (never delete an
 // incompletely mirrored channel).
 
 import type { Mirror } from "./mirror.js";
-import { OpFailed, type Rpc } from "./socket-client.js";
-import { ChannelMap, OwnerNames, searchTickets, whenRateLimited, type GuildGate, type SearchHit } from "./state.js";
+import { ConnError, OpFailed, type Rpc } from "./socket-client.js";
+import { ChannelMap, OwnerNames, searchAll, searchTickets, sleep, whenRateLimited, type GuildGate, type SearchHit } from "./state.js";
 import {
   isHuman, silentLogger, ChannelGone,
-  type AttachmentInfo, type Component, type Gateway, type Logger, type Out, type Press, type StoredMessage, type TicketType,
+  type AttachmentInfo, type CommandCall, type Component, type Gateway, type Logger, type Out, type Press, type StoredMessage, type TicketType,
 } from "./types.js";
 
 export const CATEGORY: Record<TicketType, string> = { bug: "BUGS", feature: "FEATURES", update: "UPDATES" };
@@ -79,11 +79,20 @@ export class NoCategory extends Error {
   }
 }
 
+/** The new channel did not inherit the category's permissions, so it could be visible to everyone. */
+export class NotLocked extends Error {
+  constructor() {
+    super("permissions_not_locked");
+  }
+}
+
 export class Tickets {
   private log: Logger;
   private closing = new Set<string>();
+  private nap: (ms: number) => Promise<void>;
   constructor(private d: TicketsDeps) {
     this.log = d.log ?? silentLogger;
+    this.nap = d.sleep ?? sleep;
   }
 
   /** Throws NoCategory before anything is created, so no orphan ticket exists for a missing category. */
@@ -93,31 +102,61 @@ export class Tickets {
     return id;
   }
 
+  private async postStatus(channel: string, t: NewTicket): Promise<void> {
+    const posted = await this.d.gw.send(channel, statusOut(t));
+    await this.d.gw.pin(channel, posted.id).catch((e) => this.log.warn("could not pin status", { error: String(e?.message ?? e) }));
+  }
+
+  /** ticket.channel, retried on connection trouble (it is idempotent: set only if unset). */
+  private async storeChannel(guild: string, number: number, channel: string): Promise<string> {
+    for (let i = 0; ; i++) {
+      try {
+        return String((await this.d.rpc.request("ticket.channel", { guild, number, channel })).channel);
+      } catch (e) {
+        if (!(e instanceof ConnError) || i >= 4) throw e;
+        await this.nap(500 * 2 ** i);
+      }
+    }
+  }
+
   /**
-   * Create the ticket's channel unless it already has one. The channel inherits the private
-   * category (no overwrites, no MANAGE_ROLES). `ticket.channel` decides a race: the loser deletes
-   * its channel. Returns the channel and whether this call won (and so posted the status).
+   * Make sure the ticket has a channel with a status message. A stored channel is reused (its
+   * status is posted if it has none). Otherwise a channel is created under the category with no
+   * overwrites (inherits the private category; never MANAGE_ROLES), and `ticket.channel` decides a
+   * race: the loser deletes its channel. Returns the channel and whether this call posted the status.
    */
   async ensureChannel(t: NewTicket): Promise<{ channel: string; created: boolean }> {
-    const { gw, rpc, channels } = this.d;
+    const { gw, channels } = this.d;
+    const existing = await this.channelFor(t.guild, t.number);
+    if (existing && (await gw.channelExists(existing))) {
+      const hasStatus = (await gw.pinned(existing)).some((m) => m.mine && parseStatus(m));
+      if (hasStatus) return { channel: existing, created: false };
+      await this.postStatus(existing, t);
+      return { channel: existing, created: true };
+    }
     const parent = await this.requireCategory(t.guild, t.type);
     const made = await gw.createTicketChannel(t.guild, `${t.number}-${t.slug}`.slice(0, 100), parent);
+    if (!made.locked) {
+      // Not inheriting the private category: never leave it standing.
+      await gw.deleteChannel(made.id).catch((e) => this.log.error("could not delete unlocked channel", { error: String(e?.message ?? e) }));
+      throw new NotLocked();
+    }
     let stored: string;
     try {
-      stored = String((await rpc.request("ticket.channel", { guild: t.guild, number: t.number, channel: made })).channel);
+      stored = await this.storeChannel(t.guild, t.number, made.id);
     } catch (e) {
-      await gw.deleteChannel(made).catch(() => {});
+      // After a connection failure the daemon may or may not have stored it: keep the channel then.
+      if (!(e instanceof ConnError)) await gw.deleteChannel(made.id).catch(() => {});
       throw e;
     }
-    if (stored !== made) {
-      await gw.deleteChannel(made).catch((e) => this.log.warn("could not delete duplicate channel", { error: String(e?.message ?? e) }));
+    if (stored !== made.id) {
+      await gw.deleteChannel(made.id).catch((e) => this.log.warn("could not delete duplicate channel", { error: String(e?.message ?? e) }));
       channels.set(t.guild, t.number, stored);
       return { channel: stored, created: false };
     }
-    channels.set(t.guild, t.number, made);
-    const posted = await gw.send(made, statusOut(t));
-    await gw.pin(made, posted.id).catch((e) => this.log.warn("could not pin status", { error: String(e?.message ?? e) }));
-    return { channel: made, created: true };
+    channels.set(t.guild, t.number, made.id);
+    await this.postStatus(made.id, t);
+    return { channel: made.id, created: true };
   }
 
   /** ticket.create (idempotent on origin_msg) then the channel, then the original post's files. */
@@ -165,6 +204,26 @@ export class Tickets {
     if (isTerminal(state)) void this.close({ guild: p.guildId, number, channel: p.message.channelId, title: cur.title, state });
   }
 
+  /** `/merge from into`: the daemon enforces the owner role. Replies are visible to the caller only. */
+  async handleMerge(c: CommandCall): Promise<void> {
+    await c.defer();
+    let r;
+    try {
+      r = await this.d.rpc.request("merge", { guild: c.guildId, from: c.from, into: c.into, actor: c.userId });
+    } catch (e) {
+      const code = e instanceof OpFailed ? e.code : "";
+      return void (await c.reply(
+        code === "forbidden" ? "Only an owner can merge tickets." :
+        code === "not_found" ? "One of those tickets does not exist." :
+        code === "bad_request" ? "A ticket cannot be merged into itself." :
+        code === "bad_transition" ? `#${c.from} is already closed.` :
+        "Could not merge right now. Try again.",
+      ));
+    }
+    await c.reply(`Merged #${c.from} into #${c.into} (${Number(r.moved ?? 0)} events moved).`);
+    await this.applyRemoteState(c.guildId, c.from, "merged").catch((e) => this.log.error("merge follow-up failed", { error: String(e?.message ?? e) }));
+  }
+
   /** A state change that happened in the app (or the 3-day auto-close). */
   async applyRemoteState(guild: string, number: number, state: string): Promise<void> {
     const channel = this.d.channels.channelFor(guild, number);
@@ -184,17 +243,20 @@ export class Tickets {
   }
 
   private async mergedInto(guild: string, number: number): Promise<number | undefined> {
-    const hits = await searchTickets(this.d.rpc, guild, "merged").catch(() => [] as SearchHit[]);
-    return hits.find((h) => h.number === number)?.merged_into ?? undefined;
+    // `before` is exclusive and the list is newest first, so limit 1 just under number+1 is this ticket.
+    const hits = await searchTickets(this.d.rpc, guild, "merged", 1, number + 1).catch(() => [] as SearchHit[]);
+    const h = hits[0];
+    return h && h.number === number ? (h.merged_into ?? undefined) : undefined;
   }
 
   /**
-   * Close flow: confirm every human message is saved, then log one line and delete the channel.
-   * For a merged ticket the events moved to the `into` ticket, so the check runs against that number.
-   * If the target is unknown, or anything is missing, the channel stays and a warning is posted.
+   * Close flow: confirm every human message (in the channel and in its threads) is saved, then log
+   * one line and delete the channel. For a merged ticket the events moved to the `into` ticket, so
+   * the check runs against that number. If anything is missing, a thread cannot be listed, a
+   * message arrived during the scan, or the channel is not the ticket's, the channel stays.
    */
   async close(t: { guild: string; number: number; channel: string; title: string; state: string; mergedInto?: number }): Promise<"deleted" | "kept" | "gone"> {
-    const { gw, rpc, mirror, channels } = this.d;
+    const { gw, channels } = this.d;
     if (this.closing.has(t.channel)) return "kept";
     this.closing.add(t.channel);
     try {
@@ -204,50 +266,81 @@ export class Tickets {
       }
       const target = t.state === "merged" ? t.mergedInto : t.number;
       if (target == null) {
-        await this.warn(t.channel, "Channel kept: this ticket was merged but the backend did not say into which ticket, so the saved copy cannot be verified.");
+        this.log.warn("merged ticket without a merge target; channel kept", { number: t.number });
+        await this.warn(t.channel, "Channel kept: the backend did not say which ticket this one was merged into, so the saved copy cannot be verified.");
         return "kept";
       }
-      const ids: string[] = [];
-      let before: string | undefined;
-      for (;;) {
-        const page = await gw.history(t.channel, before, 100);
-        if (!page.length) break;
-        before = page[page.length - 1].id;
-        const humans = page.filter(isHuman);
-        if (!humans.length) continue;
-        ids.push(...humans.map((m) => m.id));
-        const r = await whenRateLimited(() => rpc.request("event.missing", { guild: t.guild, number: target, msgs: humans.map((m) => m.id) }), this.d.sleep);
-        const miss = new Set<string>(r.missing ?? []);
-        for (const m of humans.filter((x) => miss.has(x.id))) {
-          await mirror.submit({ guild: t.guild, number: target, author: m.authorId, text: m.content, msg: m.id, attachments: m.attachments });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const { newest, still } = await this.scan(t.guild, t.channel, target);
+        if (still > 0) {
+          await this.warn(t.channel, `Channel kept: ${still} message(s) are not saved in the backend yet. It will be retried when the bot restarts.`);
+          return "kept";
         }
+        const latest = (await gw.history(t.channel, undefined, 1))[0]?.id;
+        if (latest !== newest) continue; // something was posted during the scan: scan again
+        if (!(await this.isTicketChannel(t))) {
+          this.log.error("refusing to delete: not a ticket channel of this server", { channel: t.channel, number: t.number });
+          return "kept";
+        }
+        const log = await gw.findChannelByName(t.guild, "ticket-log");
+        if (log) await gw.send(log, { content: `#${t.number} ${t.title} — ${stateLabel(t.state)}` });
+        else this.log.warn("no #ticket-log channel", { guild: t.guild });
+        await gw.deleteChannel(t.channel);
+        channels.delete(t.channel);
+        return "deleted";
       }
-      let still = 0;
-      for (let i = 0; i < ids.length; i += 100) {
-        const r = await whenRateLimited(() => rpc.request("event.missing", { guild: t.guild, number: target, msgs: ids.slice(i, i + 100) }), this.d.sleep);
-        still += (r.missing ?? []).length;
-      }
-      if (still > 0) {
-        await this.warn(t.channel, `Channel kept: ${still} message(s) are not saved in the backend yet. It will be retried when the bot restarts.`);
-        return "kept";
-      }
-      const log = await gw.findChannelByName(t.guild, "ticket-log");
-      if (log) await gw.send(log, { content: `#${t.number} ${t.title} — ${stateLabel(t.state)}` });
-      else this.log.warn("no #ticket-log channel", { guild: t.guild });
-      await gw.deleteChannel(t.channel);
-      channels.delete(t.channel);
-      return "deleted";
+      await this.warn(t.channel, "Channel kept: messages kept arriving while it was being checked. It will be retried when the bot restarts.");
+      return "kept";
     } catch (e) {
       if (e instanceof ChannelGone) {
         channels.delete(t.channel);
         return "gone";
       }
       this.log.error("close flow failed, channel kept", { number: t.number, error: e instanceof OpFailed ? e.code : String((e as Error)?.message) });
-      await this.warn(t.channel, "Channel kept: closing hit an error. It will be retried when the bot restarts.");
+      await this.warn(t.channel, "Channel kept: closing hit an error (for example its threads could not be read). It will be retried when the bot restarts.");
       return "kept";
     } finally {
       this.closing.delete(t.channel);
     }
+  }
+
+  /** Page the channel and its threads, re-mirror what the daemon lacks, then re-check every id. */
+  private async scan(guild: string, channel: string, target: number): Promise<{ newest: string | undefined; still: number }> {
+    const { gw, rpc, mirror } = this.d;
+    const places = [channel, ...(await gw.listThreads(channel))];
+    const ids: string[] = [];
+    let newest: string | undefined;
+    for (const place of places) {
+      let before: string | undefined;
+      for (let first = true; ; first = false) {
+        const page = await gw.history(place, before, 100);
+        if (first && place === channel) newest = page[0]?.id;
+        if (!page.length) break;
+        before = page[page.length - 1].id;
+        const humans = page.filter(isHuman);
+        if (!humans.length) continue;
+        ids.push(...humans.map((m) => m.id));
+        const r = await whenRateLimited(() => rpc.request("event.missing", { guild, number: target, msgs: humans.map((m) => m.id) }), this.d.sleep);
+        const miss = new Set<string>(r.missing ?? []);
+        for (const m of humans.filter((x) => miss.has(x.id))) {
+          await mirror.submit({ guild, number: target, author: m.authorId, text: m.content, msg: m.id, attachments: m.attachments });
+        }
+      }
+    }
+    let still = 0;
+    for (let i = 0; i < ids.length; i += 100) {
+      const r = await whenRateLimited(() => rpc.request("event.missing", { guild, number: target, msgs: ids.slice(i, i + 100) }), this.d.sleep);
+      still += (r.missing ?? []).length;
+    }
+    return { newest, still };
+  }
+
+  /** Right guild, and parented to one of the three ticket categories. */
+  private async isTicketChannel(t: { guild: string; channel: string }): Promise<boolean> {
+    const info = await this.d.gw.channelInfo(t.channel);
+    if (!info || info.guildId !== t.guild || !info.parentId) return false;
+    const cats = await Promise.all(Object.values(CATEGORY).map((n) => this.d.gw.findCategory(t.guild, n)));
+    return cats.includes(info.parentId);
   }
 
   private async warn(channel: string, text: string): Promise<void> {
@@ -257,18 +350,18 @@ export class Tickets {
   /** On start: retry the close flow for tickets already closed whose channel still exists. */
   async sweepClosed(guild: string): Promise<void> {
     for (const state of TERMINAL) {
-      const hits = await searchTickets(this.d.rpc, guild, state).catch(() => [] as SearchHit[]);
+      const hits = await searchAll(this.d.rpc, guild, state).catch(() => [] as SearchHit[]);
       for (const h of hits) {
         if (h.channel) await this.close({ guild, number: h.number, channel: h.channel, title: h.title, state: h.state, mergedInto: h.merged_into ?? undefined });
       }
     }
   }
 
-  /** Channel for a ticket, asking the daemon once if the map does not know it. */
+  /** Channel for a ticket, paging the daemon's open tickets once if the map does not know it. */
   async channelFor(guild: string, number: number): Promise<string | undefined> {
     const known = this.d.channels.channelFor(guild, number);
     if (known) return known;
-    const hits = await searchTickets(this.d.rpc, guild, "open").catch(() => [] as SearchHit[]);
+    const hits = await searchAll(this.d.rpc, guild, "open").catch(() => [] as SearchHit[]);
     for (const h of hits) if (h.channel) this.d.channels.set(guild, h.number, h.channel);
     return this.d.channels.channelFor(guild, number);
   }

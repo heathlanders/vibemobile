@@ -41,17 +41,52 @@ test("outbox falls back to the name 'Owner' until an owner has pressed a button"
   assert.equal(b.gw.sent[0].out.content, "**Owner:** hi");
 });
 
-test("a failed Discord post acks with an error so the row is not retried forever", async () => {
+const discordErr = (status: number, code: number, message = "x") => Object.assign(new Error(message), { status, code });
+
+test("transient Discord failure (5xx, network, rate limit) leaves the row pending, no ack", async () => {
+  for (const err of [discordErr(503, 0), new Error("fetch failed"), discordErr(429, 0)]) {
+    const b = build();
+    await allowGuild(b);
+    b.channels.set(G, 5, CH);
+    b.gw.send = async () => {
+      throw err;
+    };
+    b.rpc.handlers["outbox.list"] = () => ({ rows: [{ id: 2, number: 5, text: "hi", files: [] }] });
+    b.rpc.handlers["outbox.ack"] = () => ({});
+    await b.stream.drainOutbox(G);
+    assert.equal(b.rpc.of("outbox.ack").length, 0);
+  }
+});
+
+test("permanent failure (Missing Access) acks with an error; unknown channel only on the second failure", async () => {
   const b = build();
   await allowGuild(b);
   b.channels.set(G, 5, CH);
+  let err: Error = discordErr(403, 50001, "Missing Access");
   b.gw.send = async () => {
-    throw new Error("Missing Access");
+    throw err;
   };
   b.rpc.handlers["outbox.list"] = () => ({ rows: [{ id: 2, number: 5, text: "hi", files: [] }] });
   b.rpc.handlers["outbox.ack"] = () => ({});
   await b.stream.drainOutbox(G);
   assert.deepEqual(b.rpc.of("outbox.ack")[0].args, { guild: G, row: 2, error: "Missing Access" });
+  err = discordErr(404, 10003, "Unknown Channel");
+  b.rpc.handlers["outbox.list"] = () => ({ rows: [{ id: 3, number: 5, text: "hi", files: [] }] });
+  await b.stream.drainOutbox(G);
+  assert.equal(b.rpc.of("outbox.ack").length, 1, "first unknown-channel failure is retried");
+  await b.stream.drainOutbox(G);
+  assert.equal(b.rpc.of("outbox.ack").length, 2);
+});
+
+test("a row without a channel is skipped and does not block newer rows", async () => {
+  const b = build();
+  await allowGuild(b);
+  b.channels.set(G, 6, "300000000000000006");
+  b.rpc.handlers["outbox.list"] = () => ({ rows: [{ id: 1, number: 5, text: "a", files: [] }, { id: 2, number: 6, text: "b", files: [] }] });
+  b.rpc.handlers["outbox.ack"] = () => ({});
+  await b.stream.drainOutbox(G);
+  assert.deepEqual(b.rpc.of("outbox.ack").map((c) => c.args.row), [2]);
+  assert.equal(b.rpc.of("outbox.list")[0].args.limit, 100);
 });
 
 test("overlapping outbox hints never post a row twice", async () => {

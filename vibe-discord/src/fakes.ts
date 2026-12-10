@@ -6,10 +6,10 @@ import { ChannelGone, type Gateway, type IncomingMessage, type Out, type Press, 
 export type Handler = (args: Record<string, any>) => Resp | Promise<Resp>;
 
 export class FakeRpc implements Rpc {
-  calls: { op: string; args: Record<string, any> }[] = [];
+  calls: { op: string; args: Record<string, any>; timeoutMs?: number }[] = [];
   handlers: Record<string, Handler> = {};
-  async request(op: string, args: Record<string, unknown> = {}): Promise<Resp> {
-    this.calls.push({ op, args });
+  async request(op: string, args: Record<string, unknown> = {}, opts?: { timeoutMs?: number }): Promise<Resp> {
+    this.calls.push({ op, args, timeoutMs: opts?.timeoutMs });
     const h = this.handlers[op];
     if (!h) throw new OpFailed("unknown_op");
     return h(args);
@@ -81,11 +81,26 @@ export class FakeGateway implements Gateway {
   async findCategory(_g: string, name: string) {
     return this.categories.get(name.toUpperCase()) ?? null;
   }
-  async createTicketChannel(guild: string, name: string, parentId: string) {
+  async createTicketChannel(guild: string, name: string, parentId: string): Promise<{ id: string; locked: boolean }> {
     const id = this.nextChannel();
     this.created.push({ guild, name, parentId });
     this.createdIds.push(id);
-    return id;
+    return { id, locked: this.locked };
+  }
+  locked = true;
+  info = new Map<string, { guildId: string; parentId: string | null }>();
+  async channelInfo(id: string) {
+    return this.info.get(id) ?? { guildId: "100000000000000001", parentId: "900000000000000001" };
+  }
+  threads = new Map<string, string[]>();
+  threadsFail = false;
+  async listThreads(channelId: string) {
+    if (this.threadsFail) throw new Error("Missing Permissions");
+    return this.threads.get(channelId) ?? [];
+  }
+  commandsRegistered: string[] = [];
+  async registerCommands(g: string) {
+    this.commandsRegistered.push(g);
   }
   async deleteChannel(id: string) {
     this.deleted.push(id);

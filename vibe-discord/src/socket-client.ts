@@ -25,7 +25,7 @@ export class ConnError extends Error {
 
 export type Resp = Record<string, any>;
 export interface Rpc {
-  request(op: string, args?: Record<string, unknown>): Promise<Resp>;
+  request(op: string, args?: Record<string, unknown>, opts?: { timeoutMs?: number }): Promise<Resp>;
 }
 
 export type ClientOpts = {
@@ -80,8 +80,8 @@ export class SocketClient implements Rpc {
     this.sock?.destroy();
   }
 
-  request(op: string, args: Record<string, unknown> = {}): Promise<Resp> {
-    const timeoutMs = this.o.requestTimeoutMs ?? 10_000;
+  request(op: string, args: Record<string, unknown> = {}, opts: { timeoutMs?: number } = {}): Promise<Resp> {
+    const timeoutMs = opts.timeoutMs ?? this.o.requestTimeoutMs ?? 10_000;
     return new Promise<Resp>((resolve, reject) => {
       const id = String(this.nextId++);
       const timer = setTimeout(() => {

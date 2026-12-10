@@ -1,12 +1,15 @@
 // Small in-memory state the bot rebuilds from the daemon on every start: which guilds are
 // allowed, which channel is which ticket, and the owner's display name.
 
-import { OpFailed, type Rpc } from "./socket-client.js";
+import { ConnError, OpFailed, type Rpc } from "./socket-client.js";
 import { silentLogger, type Gateway, type Logger } from "./types.js";
+
+export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** Guild gate (74 Q1): a server the daemon does not map is left. */
 export class GuildGate {
   private allowed = new Set<string>();
+  private retrying = new Set<string>();
   constructor(private rpc: Rpc, private gw: Gateway, private log: Logger = silentLogger) {}
 
   isAllowed(guild: string): boolean {
@@ -27,6 +30,36 @@ export class GuildGate {
     return true;
   }
 
+  /**
+   * Check every guild not yet allowed (call at start and on each control/stream (re)connect).
+   * A daemon that is down (ConnError) is retried with backoff until it answers; `onAllowed` runs
+   * once a guild is allowed. Does not block: one background loop per guild.
+   */
+  ensure(guilds: string[], onAllowed: (guild: string) => Promise<void> | void = () => {}, nap: (ms: number) => Promise<void> = sleep): void {
+    for (const g of guilds) {
+      if (this.allowed.has(g) || this.retrying.has(g)) continue;
+      this.retrying.add(g);
+      void (async () => {
+        try {
+          for (let n = 0; ; n++) {
+            try {
+              if (await this.check(g)) await onAllowed(g);
+              return;
+            } catch (e) {
+              if (!(e instanceof ConnError)) {
+                this.log.error("guild check failed", { guild: g, error: e instanceof OpFailed ? e.code : String((e as Error)?.message) });
+                return;
+              }
+              await nap(Math.min(60_000, 1000 * 2 ** n));
+            }
+          }
+        } finally {
+          this.retrying.delete(g);
+        }
+      })();
+    }
+  }
+
   async leave(guild: string): Promise<void> {
     this.allowed.delete(guild);
     this.log.warn("leaving unmapped server", { guild });
@@ -36,9 +69,9 @@ export class GuildGate {
   /** Wrap an Rpc so any `unknown_guild` answer makes the bot leave that server. */
   wrap(rpc: Rpc): Rpc {
     return {
-      request: async (op, args) => {
+      request: async (op, args, opts) => {
         try {
-          return await rpc.request(op, args);
+          return await rpc.request(op, args, opts);
         } catch (e) {
           if (e instanceof OpFailed && e.code === "unknown_guild" && typeof args?.guild === "string") await this.leave(args.guild);
           throw e;
@@ -77,18 +110,45 @@ export class ChannelMap {
 
 export type SearchHit = { number: number; title: string; state: string; type: string; slug: string; channel: string | null; merged_into?: number | null };
 
-export async function searchTickets(rpc: Rpc, guild: string, state: string, limit = 50): Promise<SearchHit[]> {
-  const r = await rpc.request("ticket.search", { guild, state, limit });
+export async function searchTickets(rpc: Rpc, guild: string, state: string, limit = 50, before?: number): Promise<SearchHit[]> {
+  const r = await rpc.request("ticket.search", { guild, state, limit, ...(before ? { before } : {}) });
   return (r.tickets ?? []) as SearchHit[];
 }
 
-/** Rebuild one guild's channel map from the open tickets. The daemon caps a search at 50 rows. */
-export async function refreshChannels(rpc: Rpc, map: ChannelMap, guild: string, log: Logger = silentLogger): Promise<SearchHit[]> {
-  const hits = await searchTickets(rpc, guild, "open");
+/** Every ticket in a state, paging the newest-first list with the `before` cursor. */
+export async function searchAll(rpc: Rpc, guild: string, state: string, maxPages = 40): Promise<SearchHit[]> {
+  const all: SearchHit[] = [];
+  let before: number | undefined;
+  for (let i = 0; i < maxPages; i++) {
+    const page = await searchTickets(rpc, guild, state, 50, before);
+    all.push(...page);
+    if (page.length < 50) break;
+    before = page[page.length - 1].number;
+  }
+  return all;
+}
+
+/** Rebuild one guild's channel map from the open tickets. */
+export async function refreshChannels(rpc: Rpc, map: ChannelMap, guild: string, _log: Logger = silentLogger): Promise<SearchHit[]> {
+  const hits = await searchAll(rpc, guild, "open");
   map.clearGuild(guild);
   for (const h of hits) if (h.channel) map.set(guild, h.number, h.channel);
-  if (hits.length >= 50) log.warn("ticket.search returned its 50-row cap; older open tickets may not be mirrored", { guild });
   return hits;
+}
+
+/** member.role answers cached per (guild, user) for a minute, "none" included. The daemon still enforces roles. */
+export class RoleCache {
+  private m = new Map<string, { role: string; at: number }>();
+  constructor(private rpc: Rpc, private ttlMs = 60_000, private now: () => number = Date.now) {}
+  async get(guild: string, user: string): Promise<string> {
+    const k = `${guild}:${user}`;
+    const hit = this.m.get(k);
+    if (hit && this.now() - hit.at < this.ttlMs) return hit.role;
+    const role = String((await this.rpc.request("member.role", { guild, user })).role);
+    this.m.set(k, { role, at: this.now() });
+    if (this.m.size > 5000) this.m.clear();
+    return role;
+  }
 }
 
 /** The owner's name for outbox posts. The protocol gives no owner id, so the name is learned from
@@ -103,8 +163,6 @@ export class OwnerNames {
     return this.names.get(guild) ?? "Owner";
   }
 }
-
-export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** Retry a control call while the daemon answers rate_limited. */
 export async function whenRateLimited<T>(fn: () => Promise<T>, sleepFn = sleep, tries = 6, baseMs = 2000): Promise<T> {

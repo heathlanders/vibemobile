@@ -4,12 +4,12 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Events } from "discord.js";
-import { DiscordGateway, incomingOf, makeClient, pressOf } from "./discord.js";
+import { DiscordGateway, commandOf, incomingOf, makeClient, pressOf } from "./discord.js";
 import { Intake } from "./intake.js";
 import { Mirror, DEFAULT_FILE_MAX } from "./mirror.js";
 import { makeRouter } from "./router.js";
 import { SocketClient, uploadFile } from "./socket-client.js";
-import { ChannelMap, GuildGate, OwnerNames, refreshChannels } from "./state.js";
+import { ChannelMap, GuildGate, OwnerNames, RoleCache } from "./state.js";
 import { StreamHandler } from "./stream.js";
 import { Tickets } from "./tickets.js";
 import { consoleLogger as log } from "./types.js";
@@ -27,12 +27,15 @@ const gw = new DiscordGateway(client);
 
 // Three long-lived connections (control, mirror, stream) + one upload at a time = the daemon's cap of 4.
 let stream!: StreamHandler;
-const rawControl = new SocketClient({ path, name: "control", log });
+const rawControl = new SocketClient({ path, name: "control", log, onConnect: () => ensureGuilds() });
 const rawMirror = new SocketClient({ path, name: "mirror", log });
 const streamConn = new SocketClient({
   path, name: "stream", log, watchdogMs: 90_000,
   onLine: (o) => void stream.onLine(o),
-  onConnect: () => stream.onConnect(),
+  onConnect: async () => {
+    ensureGuilds();
+    await stream.onConnect();
+  },
 });
 
 const gate = new GuildGate(rawControl, gw, log);
@@ -47,30 +50,44 @@ const mirror = new Mirror({
   onUnknownGuild: (g) => void gate.leave(g),
 });
 const tickets = new Tickets({ rpc: control, gw, mirror, channels, owners, gate, log });
-const intake = new Intake({ rpc: control, gw, gate, tickets, mirror, channels, log });
+const roles = new RoleCache(control);
+const intake = new Intake({ rpc: control, roles, gw, gate, tickets, mirror, channels, log });
 const router = makeRouter({ gate, intake, tickets, mirror, channels });
 stream = new StreamHandler({ streamRpc: streamConn, control, gw, gate, tickets, channels, owners, log });
 
-async function checkGuild(id: string): Promise<void> {
-  try {
-    if (await gate.check(id)) await refreshChannels(control, channels, id, log);
-  } catch (e) {
-    log.error("guild check failed", { guild: id, error: String((e as Error)?.message ?? e) });
-  }
+/** Check any server not yet allowed; retried with backoff while the daemon is unreachable. */
+function ensureGuilds(): void {
+  gate.ensure(gw.guildIds(), async (id) => {
+    await stream.catchUpGuild(id);
+    await gw.registerCommands(id).catch((e) => log.error("command registration failed", { guild: id, error: String(e?.message ?? e) }));
+  });
 }
 
 client.once(Events.ClientReady, async () => {
   log.info("discord ready");
   rawControl.start();
   rawMirror.start();
-  for (const id of gw.guildIds()) await checkGuild(id);
   streamConn.start(); // its onConnect subscribes and catches up
+  ensureGuilds();
 });
-client.on(Events.GuildCreate, (g) => void checkGuild(g.id));
+client.on(Events.GuildCreate, () => ensureGuilds());
 client.on(Events.MessageCreate, (m) => {
   if (m.inGuild()) router.onMessage(incomingOf(m)).catch((e) => log.error("message handler failed", { error: String(e?.message ?? e) }));
 });
+client.on(Events.MessageUpdate, async (before, after) => {
+  try {
+    const m = after.partial ? await after.fetch() : after;
+    if (!m.inGuild() || (!before.partial && before.content === m.content)) return;
+    await router.onEdit(incomingOf(m));
+  } catch (e) {
+    log.error("edit handler failed", { error: String((e as Error)?.message ?? e) });
+  }
+});
 client.on(Events.InteractionCreate, (i) => {
+  if (i.isChatInputCommand()) {
+    router.onCommand(commandOf(i)).catch((e) => log.error("command handler failed", { error: String(e?.message ?? e) }));
+    return;
+  }
   if (!i.isButton() && !i.isStringSelectMenu()) return;
   router.onPress(pressOf(i, client.user?.id)).catch((e) => log.error("press handler failed", { error: String(e?.message ?? e) }));
 });

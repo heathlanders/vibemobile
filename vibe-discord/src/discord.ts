@@ -1,11 +1,12 @@
 // The only file that touches discord.js. Everything else uses the `Gateway` interface.
 
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, GatewayIntentBits, GuildMember, MessageFlags,
+  ApplicationCommandOptionType, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, GatewayIntentBits, GuildMember, MessageFlags, Partials,
   StringSelectMenuBuilder, type BaseMessageOptions, type Guild, type Message, type MessageActionRowComponentBuilder,
-  type ButtonInteraction, type StringSelectMenuInteraction,
+  type ButtonInteraction, type ChatInputCommandInteraction, type StringSelectMenuInteraction,
 } from "discord.js";
-import { ChannelGone, type Component, type Embed, type Gateway, type IncomingMessage, type Out, type Press, type StoredMessage } from "./types.js";
+import { downloadCdn } from "./download.js";
+import { ChannelGone, type CommandCall, type Component, type Embed, type Gateway, type IncomingMessage, type Out, type Press, type StoredMessage } from "./types.js";
 
 const NO_MENTIONS = { parse: [] as never[], repliedUser: false };
 
@@ -14,6 +15,7 @@ export const makeClient = (): Client =>
   new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
     allowedMentions: { parse: [] },
+    partials: [Partials.Message], // so edits of messages from before a restart still arrive
   });
 
 const STYLE = { primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary, success: ButtonStyle.Success, danger: ButtonStyle.Danger };
@@ -66,6 +68,7 @@ export const incomingOf = (m: Message): IncomingMessage => ({
   guildId: m.guildId ?? "",
   channelId: m.channelId,
   channelName: "name" in m.channel && typeof m.channel.name === "string" ? m.channel.name : "",
+  threadParentId: m.channel.isThread() ? m.channel.parentId : null,
   authorId: m.author.id,
   authorBot: m.author.bot,
   webhookId: m.webhookId,
@@ -90,7 +93,17 @@ export function pressOf(i: ButtonInteraction | StringSelectMenuInteraction, self
   };
 }
 
-const CDN = /(^|\.)(discordapp\.com|discordapp\.net|discord\.com|discordcdn\.com)$/;
+export function commandOf(i: ChatInputCommandInteraction): CommandCall {
+  return {
+    name: i.commandName,
+    userId: i.user.id,
+    guildId: i.guildId ?? "",
+    from: i.options.getInteger("from", true),
+    into: i.options.getInteger("into", true),
+    defer: async () => void (await i.deferReply({ flags: MessageFlags.Ephemeral })),
+    reply: async (text) => void (await i.editReply({ content: text, allowedMentions: { parse: [] } })),
+  };
+}
 
 export class DiscordGateway implements Gateway {
   constructor(private client: Client) {}
@@ -157,10 +170,48 @@ export class DiscordGateway implements Gateway {
     const chans = await (await this.guild(guild)).channels.fetch();
     return chans.find((c) => c?.type === ChannelType.GuildCategory && c.name.toLowerCase() === name.toLowerCase())?.id ?? null;
   }
-  async createTicketChannel(guild: string, name: string, parentId: string): Promise<string> {
+  async createTicketChannel(guild: string, name: string, parentId: string): Promise<{ id: string; locked: boolean }> {
     // No permissionOverwrites on purpose: the channel inherits the private category (74 Security rules).
     const c = await (await this.guild(guild)).channels.create({ name, type: ChannelType.GuildText, parent: parentId });
-    return c.id;
+    return { id: c.id, locked: c.permissionsLocked === true };
+  }
+  async channelInfo(channelId: string): Promise<{ guildId: string; parentId: string | null } | null> {
+    const c = await this.client.channels.fetch(channelId).catch(() => null);
+    if (!c || c.isDMBased()) return null;
+    return { guildId: c.guildId, parentId: "parentId" in c ? c.parentId : null };
+  }
+  async listThreads(channelId: string): Promise<string[]> {
+    const c = await this.textChannel(channelId);
+    if (c.isThread() || !("threads" in c)) return [];
+    const ids = new Set<string>();
+    const active = await c.guild.channels.fetchActiveThreads();
+    for (const t of active.threads.values()) if (t.parentId === channelId) ids.add(t.id);
+    for (const type of ["public", "private"] as const) {
+      let before: string | undefined;
+      for (;;) {
+        const r = await c.threads.fetchArchived({ type, fetchAll: true, limit: 100, ...(before ? { before } : {}) });
+        for (const t of r.threads.values()) ids.add(t.id);
+        if (!r.hasMore || r.threads.size === 0) break;
+        before = r.threads.last()!.id;
+      }
+    }
+    return [...ids];
+  }
+  async registerCommands(guild: string): Promise<void> {
+    await this.client.application?.commands.set(
+      [
+        {
+          name: "merge",
+          description: "Merge one ticket into another (owner only)",
+          dmPermission: false,
+          options: [
+            { name: "from", description: "Ticket number to merge away", type: ApplicationCommandOptionType.Integer, required: true, minValue: 1 },
+            { name: "into", description: "Ticket number to keep", type: ApplicationCommandOptionType.Integer, required: true, minValue: 1 },
+          ],
+        },
+      ],
+      guild,
+    );
   }
   async deleteChannel(channelId: string): Promise<void> {
     const c = await this.client.channels.fetch(channelId).catch(() => null);
@@ -169,15 +220,7 @@ export class DiscordGateway implements Gateway {
   async channelExists(channelId: string): Promise<boolean> {
     return (await this.client.channels.fetch(channelId).catch(() => null)) !== null;
   }
-  async download(url: string, maxBytes: number): Promise<Buffer> {
-    const u = new URL(url);
-    if (u.protocol !== "https:" || !CDN.test(u.hostname)) throw new Error("not a Discord CDN url");
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`download ${res.status}`);
-    const len = Number(res.headers.get("content-length") ?? 0);
-    if (len > maxBytes) throw new Error("too large");
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > maxBytes) throw new Error("too large");
-    return buf;
+  download(url: string, maxBytes: number): Promise<Buffer> {
+    return downloadCdn(url, maxBytes);
   }
 }

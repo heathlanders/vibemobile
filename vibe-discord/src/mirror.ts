@@ -16,6 +16,8 @@ export type MirrorItem = {
   author: string;
   text: string;
   msg: string | null;
+  /** "note" for edits (event.append kind). Default "message". */
+  kind?: "message" | "note";
   attachments: AttachmentInfo[];
 };
 export type MirrorResult = "ok" | "dropped" | "failed";
@@ -157,7 +159,7 @@ export class Mirror {
     try {
       await this.retrying(() =>
         this.o.rpc.request("event.append", {
-          guild: item.guild, number: item.number, author: item.author, text, msg: item.msg, files,
+          guild: item.guild, number: item.number, author: item.author, text, msg: item.msg, files, ...(item.kind ? { kind: item.kind } : {}),
         }),
       );
       return "ok";
