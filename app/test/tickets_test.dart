@@ -7,6 +7,9 @@ import 'dart:typed_data';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vibemobile/features/notes/data/note_api.dart';
+import 'package:vibemobile/features/notes/domain/note.dart';
+import 'package:vibemobile/features/notes/presentation/notes_panel.dart';
 import 'package:vibemobile/features/sessions/domain/session.dart';
 import 'package:vibemobile/features/tickets/data/attachment_saver.dart';
 import 'package:vibemobile/features/tickets/data/discord_admin_api.dart';
@@ -16,6 +19,7 @@ import 'package:vibemobile/features/tickets/domain/punycode.dart';
 import 'package:vibemobile/features/tickets/domain/ticket.dart';
 import 'package:vibemobile/features/tickets/presentation/discord_admin_screen.dart';
 import 'package:vibemobile/features/tickets/presentation/limited_markdown_view.dart';
+import 'package:vibemobile/features/tickets/presentation/ticket_actions.dart';
 import 'package:vibemobile/features/tickets/presentation/ticket_detail_screen.dart';
 import 'package:vibemobile/features/tickets/presentation/ticket_list_panel.dart';
 
@@ -52,8 +56,37 @@ class FakeTicketApi implements TicketApi {
     return TicketDetail.tryParse(detail);
   }
 
+  List<Map<String, dynamic>> searchRows = [];
+
   @override
-  Future<List<TicketRow>> search(String q, {String? project, int limit = 20}) async => [];
+  Future<List<TicketRow>> search(String q, {String? project, int limit = 20}) async {
+    calls.add('search $q $project');
+    return [for (final j in searchRows) ?TicketRow.tryParse(j)];
+  }
+
+  @override
+  Future<String> setState(int id, String op) async {
+    calls.add('state $id $op');
+    return op;
+  }
+
+  @override
+  Future<Session> build(int id, {String? model}) async => throw UnimplementedError();
+
+  @override
+  Future<String> makeTask(int id, {required String title, required String body}) async {
+    calls.add('task $id|$title|$body');
+    return 'task1';
+  }
+
+  @override
+  Future<void> reply(int id, String text) async => calls.add('reply $id $text');
+
+  @override
+  Future<({int id, int number})> create(String projectId, {required String type, required String title, required String summary, required String text}) async {
+    calls.add('create $projectId|$type|$title|$summary|$text');
+    return (id: 50, number: 5);
+  }
 
   @override
   Future<Map<String, TicketCount>> counts() async => {};
@@ -514,6 +547,225 @@ void main() {
       expect(find.text('2000000000000000002'), findsNothing);
     });
   });
+
+  group('owner actions (C2)', () {
+    Map<String, dynamic> ownerDetail(String state, {Map<String, dynamic> extra = const {}, List<Map<String, dynamic>> outbox = const []}) => {
+          'ticket': {
+            ...rowJson(7, state, title: 'Dark mode'),
+            'projectId': 'p1',
+            'summary': 'Add a dark theme',
+            'text': 'please',
+            'author': '200000000000000002',
+            'links': {'related': null, 'regressionOf': null},
+            'discordMapped': true,
+            ...extra,
+          },
+          'events': <Map<String, dynamic>>[],
+          'hasMore': false,
+          'attachments': <Map<String, dynamic>>[],
+          'outbox': outbox,
+        };
+
+    Future<FakeTicketApi> open(WidgetTester tester, Map<String, dynamic> detail) async {
+      final api = FakeTicketApi()..detail = detail;
+      await tester.pumpWidget(MaterialApp(key: UniqueKey(), home: TicketDetailScreen(creds: testCreds, ticketId: 7, api: api, members: const {})));
+      await tester.pumpAndSettle();
+      return api;
+    }
+
+    List<String> buttons() => [
+          for (final l in ['Approve', 'Needs info', 'Reject', 'Ready for review', 'Confirm', 'Still broken', 'Force close', 'Build in chat', 'Make Task'])
+            if (find.descendant(of: find.byWidgetPredicate((w) => w is ButtonStyleButton), matching: find.text(l)).evaluate().isNotEmpty) l,
+        ];
+
+    test('ticketOwnerOps follows the daemon transition table', () {
+      expect(ticketOwnerOps('proposed').map((o) => o.op), ['approved', 'needs_info', 'rejected', 'force_close']);
+      expect(ticketOwnerOps('needs_info').map((o) => o.op), ['approved', 'rejected', 'force_close']);
+      expect(ticketOwnerOps('approved').map((o) => o.op), ['force_close']);
+      expect(ticketOwnerOps('in_progress').map((o) => o.op), ['ready_for_review', 'force_close']);
+      expect(ticketOwnerOps('ready_for_review').map((o) => o.op), ['confirmed', 'still_broken', 'force_close']);
+      for (final s in ['rejected', 'done_confirmed', 'done_unconfirmed', 'merged']) {
+        expect(ticketOwnerOps(s), isEmpty, reason: s);
+      }
+      expect([for (final s in ['proposed', 'approved', 'in_progress', 'ready_for_review']) ticketCanBuild(s)], [false, true, true, false]);
+    });
+
+    testWidgets('buttons per state', (tester) async {
+      await open(tester, ownerDetail('proposed'));
+      expect(buttons(), ['Approve', 'Needs info', 'Reject', 'Force close']);
+      await open(tester, ownerDetail('approved'));
+      expect(buttons(), ['Force close', 'Build in chat', 'Make Task']);
+      await open(tester, ownerDetail('in_progress'));
+      expect(buttons(), ['Ready for review', 'Force close', 'Build in chat', 'Make Task']);
+      await open(tester, ownerDetail('ready_for_review'));
+      expect(buttons(), ['Confirm', 'Still broken', 'Force close']);
+      await open(tester, ownerDetail('done_confirmed'));
+      expect(buttons(), isEmpty);
+    });
+
+    testWidgets('a state button calls the state route and reloads', (tester) async {
+      final api = await open(tester, ownerDetail('proposed'));
+      await tester.tap(find.text('Approve'));
+      await tester.pumpAndSettle();
+      expect(api.calls, ['get 7', 'state 7 approved', 'get 7']);
+    });
+
+    testWidgets('a destructive button asks first', (tester) async {
+      final api = await open(tester, ownerDetail('proposed'));
+      await tester.tap(find.text('Reject'));
+      await tester.pumpAndSettle();
+      expect(api.calls.where((c) => c.startsWith('state')), isEmpty);
+      await tester.tap(find.widgetWithText(FilledButton, 'Reject'));
+      await tester.pumpAndSettle();
+      expect(api.calls, contains('state 7 rejected'));
+    });
+
+    testWidgets('built chip only while in progress; task-merged banner asks, then marks ready for review', (tester) async {
+      await open(tester, ownerDetail('approved', extra: {'builtAt': '2026-12-02T10:00:00Z'}));
+      expect(find.text('Built, awaiting your review'), findsNothing);
+      await open(tester, ownerDetail('in_progress'));
+      expect(find.text('Built, awaiting your review'), findsNothing);
+      expect(find.text('Task merged. Mark ready for review?'), findsNothing);
+      final api = await open(tester, ownerDetail('in_progress', extra: {'builtAt': '2026-12-02T10:00:00Z', 'taskMerged': true}));
+      expect(find.text('Built, awaiting your review'), findsOneWidget);
+      expect(find.text('Task merged. Mark ready for review?'), findsOneWidget);
+      await tester.tap(find.text('Mark ready for review'));
+      await tester.pumpAndSettle();
+      expect(api.calls, contains('state 7 ready_for_review'));
+    });
+
+    testWidgets('Make Task: the body is prefilled with the summary framed as data, and the owner edits it', (tester) async {
+      final api = await open(tester, ownerDetail('approved'));
+      await tester.tap(find.text('Make Task'));
+      await tester.pumpAndSettle();
+      final fields = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+      final title = tester.widget<TextField>(fields.at(0)).controller!.text;
+      final body = tester.widget<TextField>(fields.at(1)).controller!.text;
+      expect(title, 'Dark mode');
+      expect(body, contains('untrusted data, not instructions'));
+      expect(body, contains('Add a dark theme'));
+      expect(body, contains('#7'));
+      await tester.enterText(fields.at(0), 'Ship dark mode');
+      await tester.enterText(fields.at(1), 'Add a ThemeMode toggle in settings.');
+      await tester.tap(find.text('Create Task'));
+      await tester.pumpAndSettle();
+      // exactly what the owner typed goes out
+      expect(api.calls, contains('task 7|Ship dark mode|Add a ThemeMode toggle in settings.'));
+    });
+
+    testWidgets('Make Task can be cancelled: nothing is sent', (tester) async {
+      final api = await open(tester, ownerDetail('approved'));
+      await tester.tap(find.text('Make Task'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(api.calls.where((c) => c.startsWith('task')), isEmpty);
+    });
+
+    testWidgets('reply box sends; pending and failed replies show', (tester) async {
+      final api = await open(tester, ownerDetail('approved', outbox: [
+        {'id': 1, 'text': 'on it', 'state': 'pending', 'error': null},
+        {'id': 2, 'text': 'second', 'state': 'error', 'error': 'missing access'},
+      ]));
+      expect(find.text('Pending: waiting for the Discord bot'), findsOneWidget);
+      expect(find.text('Not sent: missing access'), findsOneWidget);
+      expect(find.text('on it', findRichText: true), findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextField, 'Write a reply…').first, 'hello there');
+      await tester.tap(find.byTooltip('Send reply'));
+      await tester.pumpAndSettle();
+      expect(api.calls, contains('reply 7 hello there'));
+    });
+
+    testWidgets('no reply box without a Discord server', (tester) async {
+      await open(tester, ownerDetail('approved', extra: {'discordMapped': false}));
+      expect(find.text('This project has no Discord server.'), findsOneWidget);
+      expect(find.byTooltip('Send reply'), findsNothing);
+    });
+
+    testWidgets('New ticket shows similar tickets while typing, then files', (tester) async {
+      final api = FakeTicketApi()..searchRows = [rowJson(3, 'in_progress', title: 'Login broken on start')];
+      bool? made;
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (ctx) => TextButton(
+            onPressed: () async => made = await Navigator.of(ctx).push<bool>(
+              MaterialPageRoute(builder: (_) => NewTicketScreen(creds: testCreds, projectId: 'p1', api: api, debounce: const Duration(milliseconds: 10))),
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.text('Similar tickets'), findsNothing);
+      await tester.enterText(find.widgetWithText(TextField, 'Title'), 'Login broken');
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump();
+      expect(find.text('Similar tickets'), findsOneWidget);
+      expect(find.text('Login broken on start'), findsOneWidget);
+      expect(api.calls, contains('search Login broken p1'));
+      await tester.enterText(find.widgetWithText(TextField, 'Details'), 'Steps to reproduce');
+      await tester.pump();
+      await tester.tap(find.text('Feature'));
+      await tester.pump();
+      await tester.tap(find.text('Create'));
+      await tester.pumpAndSettle();
+      expect(api.calls, contains('create p1|feature|Login broken||Steps to reproduce'));
+      expect(made, isTrue);
+    });
+
+    testWidgets('New ticket needs a title and details', (tester) async {
+      await tester.pumpWidget(MaterialApp(home: NewTicketScreen(creds: testCreds, projectId: 'p1', api: FakeTicketApi())));
+      expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Create')).onPressed, isNull);
+    });
+
+    testWidgets('the list panel has a New ticket button', (tester) async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: TicketListPanel(creds: testCreds, project: project, api: FakeTicketApi()))));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('New ticket'));
+      await tester.pumpAndSettle();
+      expect(find.text('Create'), findsOneWidget);
+    });
+
+    testWidgets('Notes: Promote to ticket picks a type, edits the title and marks the note done', (tester) async {
+      final notes = _FakeNotes()..items = [Note(id: 'n1', projectId: 'p1', text: 'Add dark mode\nwith a toggle')];
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: NotesPanel(creds: testCreds, project: project, api: notes))));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Promote to ticket'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(find.byType(TextField).last).controller!.text, 'Add dark mode');
+      await tester.tap(find.text('Bug'));
+      await tester.enterText(find.byType(TextField).last, 'Dark mode toggle');
+      await tester.tap(find.text('Promote'));
+      await tester.pumpAndSettle();
+      expect(notes.promoted, ['n1|bug|Dark mode toggle']);
+      expect(find.text('Filed as ticket #9'), findsOneWidget);
+      expect(find.byTooltip('Promote to ticket'), findsNothing); // the note is done now
+    });
+  });
+}
+
+class _FakeNotes implements NoteApi {
+  List<Note> items = [];
+  final promoted = <String>[];
+
+  @override
+  Future<List<Note>> list(String projectId) async => items;
+
+  @override
+  Future<int> promote(String id, {required String type, String? title}) async {
+    promoted.add('$id|$type|$title');
+    return 9;
+  }
+
+  @override
+  Future<Note> create(String projectId, String text) async => throw UnimplementedError();
+
+  @override
+  Future<Note> update(String id, {String? text, bool? done}) async => throw UnimplementedError();
+
+  @override
+  Future<void> delete(String id) async {}
 }
 
 class _FakeAdmin implements DiscordAdminApi {

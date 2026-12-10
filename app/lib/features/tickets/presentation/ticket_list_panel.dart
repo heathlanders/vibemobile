@@ -8,6 +8,7 @@ import '../../../core/widgets.dart';
 import '../../sessions/domain/session.dart';
 import '../data/ticket_api.dart';
 import '../domain/ticket.dart';
+import 'ticket_actions.dart';
 import 'ticket_detail_screen.dart';
 
 /// Opens a project's tickets (proposal 75 Q8/Q9): a bottom sheet on mobile, a dialog on
@@ -58,6 +59,11 @@ class _TicketListPanelState extends State<TicketListPanel> {
     if (mounted) _reload();
   }
 
+  Future<void> _new() async {
+    final made = await Navigator.of(context).push<bool>(sharedAxisRoute(NewTicketScreen(creds: widget.creds, projectId: widget.project.id, api: widget.api)));
+    if (made == true && mounted) _reload();
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -68,6 +74,7 @@ class _TicketListPanelState extends State<TicketListPanel> {
           child: Row(
             children: [
               Expanded(child: Text('Tickets · ${widget.project.label}', style: theme.textTheme.titleMedium, overflow: TextOverflow.ellipsis)),
+              TextButton.icon(icon: const Icon(Icons.add, size: 18), label: const Text('New ticket'), onPressed: _new),
               FilterChip(
                 label: const Text('Show rejected'),
                 selected: _rejected,

@@ -2,7 +2,6 @@
 // Claude session through the same createSession() POST /sessions uses, then starts
 // its first turn itself (no WS attach needed) via the injected `start`.
 
-import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { DB } from "./db.js";
 import type { Tmux } from "./tmux.js";
@@ -10,7 +9,7 @@ import { logEvent, type Device } from "./auth.js";
 import { createSession } from "./sessions.js";
 import { taskInQueue } from "./merge-queue.js";
 import {
-  COLS, MAX_BODY_CHARS, MAX_DEPS, MAX_TITLE_CHARS, bindSession, broadcastTaskDone, getTask, normalizeScope, releaseTask,
+  COLS, MAX_BODY_CHARS, MAX_DEPS, MAX_TITLE_CHARS, bindSession, broadcastTaskDone, getTask, insertTask, normalizeScope, releaseTask,
   reserveTask, taskPrompt, toTask,
 } from "./tasks.js";
 
@@ -68,11 +67,7 @@ export function registerTaskRoutes(
     if (isErr(scope)) return reply.code(400).send(scope);
     const depIds = checkDeps(b.deps ?? [], projectId);
     if (isErr(depIds)) return reply.code(400).send(depIds);
-    const id = randomUUID();
-    const ts = nowIso();
-    db.prepare(`INSERT INTO tasks (${COLS}) VALUES (?,?,?,?,?,?,'ready',NULL,?,?)`).run(
-      id, projectId, title, text, JSON.stringify(scope), JSON.stringify(depIds), ts, ts,
-    );
+    const id = insertTask(db, projectId, title, text, scope, depIds);
     logEvent(db, "task.create", device(req), id);
     return reply.code(201).send(getTask(db, id));
   });

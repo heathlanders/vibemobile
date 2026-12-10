@@ -7,6 +7,7 @@
 // held by that task's session. It lifts when the task is done or back to ready.
 // Leases are advisory coordination, not a security boundary (security.md #35).
 
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DB } from "./db.js";
@@ -120,6 +121,16 @@ export function reserveTask(db: DB, taskId: string, sessionId: string | null): R
     if (r.changes !== 1) return { ok: false, error: "task is no longer ready" };
     return { ok: true, task: { ...t, state: "running", session_id: sessionId } };
   })();
+}
+
+// The one place a task row is created (POST /projects/:id/tasks, and the owner's Make Task on a ticket).
+export function insertTask(db: DB, projectId: string, title: string, body: string, scope: string[], deps: string[]): string {
+  const id = randomUUID();
+  const ts = new Date().toISOString();
+  db.prepare(`INSERT INTO tasks (${COLS}) VALUES (?,?,?,?,?,?,'ready',NULL,?,?)`).run(
+    id, projectId, title, body, JSON.stringify(scope), JSON.stringify(deps), ts, ts,
+  );
+  return id;
 }
 
 export const bindSession = (db: DB, taskId: string, sessionId: string): void => {

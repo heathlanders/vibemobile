@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import '../../sessions/domain/session.dart';
 import '../domain/ticket.dart';
 
 /// Ticket read routes (docs/protocols/discord-socket.md "App REST (read)"). Bearer-gated
@@ -55,6 +56,45 @@ class TicketApi {
     );
     _check(res);
     return Uint8List.fromList(res.data ?? const []);
+  }
+
+  // ---- owner actions (docs/protocols/discord-socket.md "App REST (owner actions)") ----
+
+  /// Moves the ticket with an owner op (approved, rejected, needs_info, ready_for_review,
+  /// confirmed, still_broken, force_close, ...). Returns the new state; 409 throws `bad_transition`.
+  Future<String> setState(int id, String op) async {
+    final res = await _dio.post<dynamic>('/tickets/$id/state', data: {'op': op});
+    _check(res);
+    return '${(res.data as Map)['state']}';
+  }
+
+  /// Build in chat: the daemon starts a NEW session in plan mode with the ticket framed as
+  /// data as its first prompt. There is no mode parameter. [model] is the picker's choice.
+  Future<Session> build(int id, {String? model}) async {
+    final res = await _dio.post<Map<String, dynamic>>('/tickets/$id/build', data: {'model': ?model});
+    _check(res);
+    return Session.fromJson(res.data!);
+  }
+
+  /// Make Task: [title] and [body] are the owner's text; the daemon adds a `Ticket #N` line.
+  Future<String> makeTask(int id, {required String title, required String body}) async {
+    final res = await _dio.post<dynamic>('/tickets/$id/task', data: {'title': title, 'body': body});
+    _check(res);
+    return '${(res.data as Map)['taskId']}';
+  }
+
+  /// Queues a text reply for the bot to post in the ticket's Discord channel.
+  Future<void> reply(int id, String text) async => _check(await _dio.post<dynamic>('/tickets/$id/reply', data: {'text': text}));
+
+  /// File a ticket from the app: it starts approved. Returns its `{id, number}`.
+  Future<({int id, int number})> create(String projectId, {required String type, required String title, required String summary, required String text}) async {
+    final res = await _dio.post<dynamic>(
+      '/projects/${Uri.encodeComponent(projectId)}/tickets',
+      data: {'type': type, 'title': title, 'summary': summary, 'text': text},
+    );
+    _check(res);
+    final j = res.data as Map;
+    return (id: j['id'] as int, number: j['number'] as int);
   }
 
   void _check(Response<dynamic> res) {

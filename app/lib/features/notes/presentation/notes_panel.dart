@@ -9,6 +9,7 @@ import '../../chat/presentation/chat_screen.dart';
 import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
 import '../../sessions/presentation/model_picker.dart';
+import '../../tickets/presentation/ticket_actions.dart';
 import '../data/note_api.dart';
 import '../domain/note.dart';
 
@@ -35,16 +36,19 @@ Future<void> showProjectNotes(BuildContext context, Creds creds, Project project
 }
 
 class NotesPanel extends StatefulWidget {
-  const NotesPanel({super.key, required this.creds, required this.project});
+  const NotesPanel({super.key, required this.creds, required this.project, this.api});
   final Creds creds;
   final Project project;
+
+  /// Tests inject a fake; the app builds one from [creds].
+  final NoteApi? api;
 
   @override
   State<NotesPanel> createState() => _NotesPanelState();
 }
 
 class _NotesPanelState extends State<NotesPanel> {
-  late final NoteApi _api = NoteApi(dioFor(widget.creds));
+  late final NoteApi _api = widget.api ?? NoteApi(dioFor(widget.creds));
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
   List<Note>? _notes;
@@ -132,6 +136,22 @@ class _NotesPanelState extends State<NotesPanel> {
       nav.push(sharedAxisRoute(ChatScreen(creds: widget.creds, session: s, initialDraft: buildNotesPrompt(open))));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not start a chat: $e')));
+    }
+  }
+
+  /// Proposal 75 Q1: file the note as an approved ticket (type + editable title); the daemon
+  /// marks the note done and links it.
+  Future<void> _promote(Note n) async {
+    final first = n.text.trim().split('\n').first;
+    final r = await showPromoteDialog(context, title: first.length > 120 ? first.substring(0, 120) : first);
+    if (r == null || !mounted) return;
+    try {
+      final number = await _api.promote(n.id, type: r.type, title: r.title);
+      if (!mounted) return;
+      setState(() => _notes = _sorted([for (final x in _notes!) x.id == n.id ? x.copyWith(done: true) : x]));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Filed as ticket #$number')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not promote: $e')));
     }
   }
 
@@ -223,9 +243,10 @@ class _NotesPanelState extends State<NotesPanel> {
                 : null,
           ),
           onTap: () => _edit(n),
-          trailing: isMobile
-              ? null
-              : IconButton(tooltip: 'Delete', icon: const Icon(Icons.delete_outline, size: 18), onPressed: () => _delete(n)),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (!n.done) IconButton(tooltip: 'Promote to ticket', icon: const Icon(Icons.confirmation_number_outlined, size: 18), onPressed: () => _promote(n)),
+            if (!isMobile) IconButton(tooltip: 'Delete', icon: const Icon(Icons.delete_outline, size: 18), onPressed: () => _delete(n)),
+          ]),
         );
         if (!isMobile) return row;
         return Dismissible(

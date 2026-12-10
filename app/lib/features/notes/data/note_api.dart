@@ -25,6 +25,14 @@ class NoteApi {
     return Note.fromJson(res.data!);
   }
 
+  /// Promote to ticket: files an approved ticket from the note and marks the note done.
+  /// Returns the ticket's number.
+  Future<int> promote(String id, {required String type, String? title}) async {
+    final res = await _dio.post<Map<String, dynamic>>('/notes/$id/promote', data: {'type': type, 'title': ?title});
+    _check(res);
+    return res.data!['number'] as int;
+  }
+
   Future<void> delete(String id) async => _check(await _dio.delete<void>('/notes/$id'));
 
   // dioFor doesn't throw on 4xx; surface them so the panel can revert.

@@ -85,9 +85,12 @@ export function registerTicketRoutes(app: FastifyInstance, db: DB): void {
     if (!TICKET_ID.test(id)) return reply.code(400).send({ error: "bad id" });
     const t = db
       .prepare(`SELECT ${LIST_COLS}, t.summary, t.text, t.author, t.related, t.regression_of, t.state_changed_at,
-                       (SELECT m.id FROM tickets m WHERE m.project_id = t.project_id AND m.number = t.merged_into) AS merged_into_id
+                       (SELECT m.id FROM tickets m WHERE m.project_id = t.project_id AND m.number = t.merged_into) AS merged_into_id,
+                       t.built_at, t.task_id,
+                       (SELECT k.state FROM tasks k WHERE k.id = t.task_id) AS task_state,
+                       EXISTS (SELECT 1 FROM discord_servers s WHERE s.project_id = t.project_id) AS mapped
                   FROM tickets t WHERE t.id = ?`)
-      .get(Number(id)) as (Row & { summary: string; text: string; author: string | null; related: number | null; regression_of: number | null; state_changed_at: string; merged_into_id: number | null }) | undefined;
+      .get(Number(id)) as (Row & { summary: string; text: string; author: string | null; related: number | null; regression_of: number | null; state_changed_at: string; merged_into_id: number | null; built_at: string | null; task_id: string | null; task_state: string | null; mapped: number }) | undefined;
     if (!t) return reply.code(404).send({ error: "ticket not found" });
     const qs = req.query as { before?: string; limit?: string };
     const before = qs.before === undefined ? null : Number(qs.before);
@@ -105,12 +108,19 @@ export function registerTicketRoutes(app: FastifyInstance, db: DB): void {
         id: string; name: string; size: number; mime: string; event_id: number;
       }[]
     ).map((a) => ({ id: a.id, name: a.name, size: a.size, mime: a.mime, eventId: a.event_id }));
+    // App replies the bot has not posted yet (or failed to); posted ones show up as `outbox` events.
+    const outbox = (
+      db.prepare("SELECT id, text, state, error, created_at FROM ticket_outbox WHERE ticket_id = ? AND state != 'sent' ORDER BY id DESC LIMIT 50").all(t.id) as {
+        id: number; text: string; state: string; error: string | null; created_at: string;
+      }[]
+    ).reverse().map((o) => ({ id: o.id, text: o.text, state: o.state, error: o.error, createdAt: o.created_at }));
     return {
       ticket: {
         ...listRow(t), projectId: t.project_id, summary: t.summary, text: t.text, author: t.author, stateChangedAt: t.state_changed_at,
         links: { related: t.related, regressionOf: t.regression_of }, mergedIntoId: t.merged_into_id,
+        builtAt: t.built_at, taskId: t.task_id, taskMerged: t.task_state === "done", discordMapped: t.mapped === 1,
       },
-      events, hasMore, attachments,
+      events, hasMore, attachments, outbox,
     };
   });
 
