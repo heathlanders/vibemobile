@@ -11,6 +11,8 @@ import 'package:vibemobile/features/dashboard/presentation/desktop_shell.dart';
 import 'package:vibemobile/features/workspace/presentation/workspace_screen.dart';
 import 'package:vibemobile/main.dart';
 
+import 'inbox_fakes.dart';
+
 void main() {
   const creds = Creds('http://127.0.0.1:1', 't');
 
@@ -44,7 +46,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     setWindow(tester, width, 800);
     await tester.pumpWidget(ProviderScope(
-      overrides: [credsProvider.overrideWith((ref) async => creds)],
+      // The inbox connects from the app root; give it fakes so no retry timer outlives the test.
+      overrides: [credsProvider.overrideWith((ref) async => creds), ...inboxOverrides(FakeInboxApi(), FakeConnector())],
       child: const VibeMobileApp(),
     ));
     await tester.pump();

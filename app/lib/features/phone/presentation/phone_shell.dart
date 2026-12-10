@@ -7,6 +7,9 @@ import '../../../core/spacing.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../chat/presentation/chat_screen.dart';
+import '../../inbox/data/inbox_notifier.dart';
+import '../../inbox/domain/inbox_item.dart';
+import '../../inbox/presentation/inbox_nav.dart';
 import '../../notes/presentation/notes_panel.dart';
 import '../../chat/presentation/file_browser_screen.dart';
 import '../../projects/presentation/new_project_screen.dart';
@@ -133,6 +136,17 @@ class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProvid
     _setOpen(false);
   }
 
+  /// An inbox row's target: a session slides the panel away; other targets open over it.
+  void _openInboxItem(InboxItem item) => openInboxTarget(
+        context,
+        widget.creds,
+        item,
+        projects: _projects ?? const [],
+        sessions: _sessions,
+        openSession: _openSession,
+        openProject: (p) => _select(p.id),
+      );
+
   void _closeSession(String id) {
     if (_session?.id != id) return;
     setState(() => _session = null);
@@ -232,7 +246,7 @@ class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProvid
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final attention = ref.watch(sessionAttentionProvider);
+    final unread = ref.watch(inboxProvider.select((s) => s.unread));
     return PopScope(
       // Back with a session showing opens the panel; back on the panel leaves the app.
       canPop: _open,
@@ -269,6 +283,7 @@ class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProvid
                             activeSessionId: _session?.id,
                             onSelect: _select,
                             onOpen: _openSession,
+                            onOpenItem: _openInboxItem,
                             onCreate: _create,
                             onNewProject: _newProject,
                             onNotes: (p) => showProjectNotes(context, widget.creds, p),
@@ -312,9 +327,9 @@ class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProvid
                                 label: 'Home',
                               ),
                               NavigationDestination(
-                                icon: FlashingBadge(count: attention.length, child: const Icon(Icons.bolt_outlined)),
-                                selectedIcon: FlashingBadge(count: attention.length, child: const Icon(Icons.bolt)),
-                                label: 'Live',
+                                icon: FlashingBadge(count: unread, child: const Icon(Icons.inbox_outlined)),
+                                selectedIcon: FlashingBadge(count: unread, child: const Icon(Icons.inbox)),
+                                label: 'Inbox',
                               ),
                               const NavigationDestination(icon: Icon(Icons.search), label: 'Search'),
                               const NavigationDestination(icon: Icon(Icons.insights_outlined), label: 'Usage'),

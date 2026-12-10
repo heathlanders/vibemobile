@@ -4,10 +4,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/session_attention.dart';
 import '../../../core/spacing.dart';
 import '../../../core/widgets.dart';
+import '../../inbox/data/inbox_notifier.dart';
+import '../../inbox/domain/inbox_item.dart';
+import '../../inbox/presentation/inbox_view.dart';
 import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
 
-/// Rail selection meaning "running or needs-you sessions across all projects".
+/// Rail selection meaning the Inbox: what needs you across all projects, then running sessions.
 const phoneLiveId = '__live';
 
 /// Width of the project rail (Discord's server list).
@@ -16,7 +19,7 @@ const phoneRailWidth = 72.0;
 typedef PhoneCreate = void Function(String kind, {String? preset, bool worktree});
 
 /// The navigation panel behind the content: project rail on the left, the
-/// selected project's sessions (or the Live list) beside it.
+/// selected project's sessions (or the Inbox) beside it.
 class PhonePanel extends ConsumerWidget {
   const PhonePanel({
     super.key,
@@ -29,6 +32,7 @@ class PhonePanel extends ConsumerWidget {
     required this.activeSessionId,
     required this.onSelect,
     required this.onOpen,
+    required this.onOpenItem,
     required this.onCreate,
     required this.onNewProject,
     required this.onNotes,
@@ -46,6 +50,7 @@ class PhonePanel extends ConsumerWidget {
   final String? activeSessionId;
   final void Function(String) onSelect;
   final void Function(Session) onOpen;
+  final void Function(InboxItem) onOpenItem;
   final PhoneCreate onCreate;
   final VoidCallback onNewProject;
   final void Function(Project) onNotes;
@@ -54,7 +59,7 @@ class PhonePanel extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final attention = ref.watch(sessionAttentionProvider);
+    final inbox = ref.watch(inboxProvider);
     final scheme = Theme.of(context).colorScheme;
     final all = projects ?? const <Project>[];
     final project = all.where((p) => p.id == selected).firstOrNull;
@@ -77,11 +82,11 @@ class PhonePanel extends ConsumerWidget {
                       padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
                       children: [
                         _RailItem(
-                          tooltip: 'Live',
+                          tooltip: 'Inbox',
                           selected: selected == phoneLiveId,
-                          badge: attention.length,
+                          badge: inbox.unread,
                           onTap: () => onSelect(phoneLiveId),
-                          icon: Icons.bolt_outlined,
+                          icon: Icons.inbox_outlined,
                         ),
                         const Padding(
                           padding: EdgeInsets.symmetric(horizontal: Spacing.lg, vertical: Spacing.xs),
@@ -112,8 +117,8 @@ class PhonePanel extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _Header(
-                    title: selected == phoneLiveId ? 'Live' : (project?.label ?? ''),
-                    subtitle: selected == phoneLiveId ? 'Running or waiting for you' : project?.gitBranch,
+                    title: selected == phoneLiveId ? 'Inbox' : (project?.label ?? ''),
+                    subtitle: selected == phoneLiveId ? 'Needs you and running sessions' : project?.gitBranch,
                     actions: [
                       if (project != null && presets.isNotEmpty)
                         PopupMenuButton<AgentPreset>(
@@ -138,7 +143,7 @@ class PhonePanel extends ConsumerWidget {
                   ),
                   if (project != null) _Actions(onCreate: onCreate),
                   const Divider(height: 1),
-                  Expanded(child: _list(context, attention, project)),
+                  Expanded(child: _list(context, inbox.sessionsNeedingYou)),
                 ],
               ),
             ),
@@ -148,36 +153,37 @@ class PhonePanel extends ConsumerWidget {
     );
   }
 
-  Widget _list(BuildContext context, Map<String, Attention> attention, Project? project) {
+  Widget _list(BuildContext context, Set<String> needingYou) {
     if (error != null && projects == null) return ErrorBody(message: error!);
     if (projects == null) return const SkeletonList(rows: 5);
-    final live = selected == phoneLiveId;
-    final rows =
-        sessions
-            .where(
-              (s) =>
-                  live ? (s.isLive && s.canOpen) || attention.containsKey(s.id) : s.projectId == selected && s.canOpen,
-            )
-            .toList()
-          ..sort((a, b) {
-            final byLive = (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0);
-            return byLive != 0 ? byLive : b.createdAt.compareTo(a.createdAt);
-          });
-    final names = {for (final p in projects!) p.id: p.label};
+    if (selected == phoneLiveId) {
+      return InboxView(
+        projects: projects!,
+        sessions: sessions,
+        titles: titles,
+        activeSessionId: activeSessionId,
+        onOpenItem: onOpenItem,
+        onOpenSession: onOpen,
+        onRefresh: onRefresh,
+      );
+    }
+    final rows = sessions.where((s) => s.projectId == selected && s.canOpen).toList()
+      ..sort((a, b) {
+        final byLive = (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0);
+        return byLive != 0 ? byLive : b.createdAt.compareTo(a.createdAt);
+      });
     return RefreshIndicator(
       onRefresh: onRefresh,
       child: rows.isEmpty
           ? ListView(
               physics: const AlwaysScrollableScrollPhysics(),
-              children: [
+              children: const [
                 SizedBox(
                   height: 280,
                   child: EmptyState(
-                    icon: live ? Icons.bolt_outlined : Icons.chat_bubble_outline,
-                    title: live ? 'Nothing running' : 'No sessions yet',
-                    hint: live
-                        ? 'Sessions that are live or need you show up here.'
-                        : 'Start a chat or a terminal above.',
+                    icon: Icons.chat_bubble_outline,
+                    title: 'No sessions yet',
+                    hint: 'Start a chat or a terminal above.',
                   ),
                 ),
               ],
@@ -190,8 +196,8 @@ class PhonePanel extends ConsumerWidget {
                 return _SessionTile(
                   session: s,
                   title: titles[s.id] ?? s.label,
-                  subtitle: live ? names[s.projectId] : (s.externalStatus != null ? 'on PC' : s.worktreeBranch),
-                  attention: attention[s.id],
+                  subtitle: s.externalStatus != null ? 'on PC' : s.worktreeBranch,
+                  needsYou: needingYou.contains(s.id),
                   selected: s.id == activeSessionId,
                   onTap: () => onOpen(s),
                 );
@@ -257,7 +263,7 @@ class _RailItem extends StatelessWidget {
             onTap: onTap,
             behavior: HitTestBehavior.opaque,
             child: badgeColor == null
-                // Live: the red pulsing attention badge.
+                // Inbox: the red pulsing unread badge.
                 ? FlashingBadge(count: badge, child: avatar)
                 : Badge(label: Text('$badge'), isLabelVisible: badge > 0, backgroundColor: badgeColor, child: avatar),
           ),
@@ -341,14 +347,14 @@ class _SessionTile extends StatelessWidget {
     required this.session,
     required this.title,
     required this.subtitle,
-    required this.attention,
+    required this.needsYou,
     required this.selected,
     required this.onTap,
   });
   final Session session;
   final String title;
   final String? subtitle;
-  final Attention? attention;
+  final bool needsYou;
   final bool selected;
   final VoidCallback onTap;
 
@@ -366,7 +372,7 @@ class _SessionTile extends StatelessWidget {
       ),
       title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: subtitle == null ? null : Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: attention != null
+      trailing: needsYou
           ? Icon(Icons.circle, size: 10, color: scheme.error, semanticLabel: 'Needs you')
           : (session.isLive ? Icon(Icons.circle, size: 10, color: scheme.primary, semanticLabel: 'Live') : null),
       onTap: onTap,

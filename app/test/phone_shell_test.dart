@@ -6,7 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibemobile/features/usage/presentation/usage_screen.dart';
-import 'package:vibemobile/core/session_attention.dart';
+import 'package:vibemobile/features/inbox/data/inbox_notifier.dart';
 import 'package:vibemobile/features/chat/presentation/chat_controller_pool.dart';
 import 'package:vibemobile/features/chat/presentation/chat_screen.dart';
 import 'package:vibemobile/features/phone/presentation/phone_shell.dart';
@@ -14,6 +14,7 @@ import 'package:vibemobile/features/phone/presentation/you_screen.dart';
 import 'package:vibemobile/features/sessions/presentation/session_search_screen.dart';
 
 import '../screenshots/fakes.dart';
+import 'inbox_fakes.dart';
 
 Map<String, dynamic> _session(String id, String project, String title, {String status = 'live'}) => {
       'id': id,
@@ -48,6 +49,8 @@ void main() {
   }
 
   late ProviderContainer container;
+  late FakeInboxApi inboxApi;
+  late FakeConnector events;
 
   Future<void> pumpShell(WidgetTester tester, {Map<String, Object> prefs = const {}}) async {
     tester.view.devicePixelRatio = 1;
@@ -65,7 +68,9 @@ void main() {
         c.dispose();
       }
     });
-    container = ProviderContainer(overrides: [chatControllerPoolProvider.overrideWithValue(pool)]);
+    inboxApi = FakeInboxApi();
+    events = FakeConnector();
+    container = ProviderContainer(overrides: [chatControllerPoolProvider.overrideWithValue(pool), ...inboxOverrides(inboxApi, events)]);
     addTearDown(container.dispose);
     await tester.pumpWidget(UncontrolledProviderScope(
       container: container,
@@ -148,19 +153,31 @@ void main() {
     expect(find.byType(PhoneShell), findsOneWidget);
   });
 
-  testWidgets('Live badge counts sessions needing attention and Live lists them', (tester) async {
+  testWidgets('Inbox badge counts unread rows; the Inbox lists them by project, then running sessions', (tester) async {
     await pumpShell(tester);
-    container.read(sessionAttentionProvider.notifier)
-      ..raise('s1', Attention.done)
-      ..raise('s3', Attention.needsInput);
-    await tester.pump(const Duration(milliseconds: 50));
-    expect(find.text('2'), findsWidgets); // rail + bottom bar
-    await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('Live')));
+    inboxApi.rows = [
+      ibJson('i1', targetId: 's1', project: 'p1'),
+      ibJson('i2', kind: 'merge_ready', targetKind: 'merge', targetId: 'm1', project: 'p2'),
+      ibJson('i3', kind: 'done', targetId: 's3', project: 'p2', read: DateTime.utc(2026, 10, 10, 10)),
+    ];
+    container.read(inboxProvider.notifier).start(creds);
+    await load(tester);
+    expect(find.text('2'), findsWidgets); // rail + bottom bar: two unread of three
+    await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('Inbox')));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Fix links'), findsOneWidget);
-    expect(find.text('Login flow'), findsOneWidget);
-    expect(find.text('docs-site'), findsOneWidget); // project name under a live session
+    expect(find.text('Needs you · 3'), findsOneWidget);
+    expect(find.text('Merge ready to approve'), findsOneWidget);
+    expect(find.text('Running sessions'), findsOneWidget);
+    expect(find.text('docs-site'), findsWidgets); // group header, and the project under a running session
+    expect(find.descendant(of: find.byKey(const ValueKey('inbox-i1')), matching: find.text('Login flow')), findsOneWidget);
     expect(find.text('New chat'), findsNothing);
+
+    // Tapping a session row marks it read and opens that chat.
+    await tester.tap(find.byKey(const ValueKey('inbox-i1')));
+    await load(tester);
+    expect(inboxApi.calls, ['read i1']);
+    expect(find.byType(ChatScreen), findsOneWidget);
+    expect(container.read(inboxProvider).unread, 1);
   });
 
   testWidgets('empty content, search, Usage and You', (tester) async {
