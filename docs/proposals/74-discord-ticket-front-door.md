@@ -86,6 +86,14 @@ are the accepted cost; the FTS pre-filter carries most of it and a person always
 triage fails or Ollama is down, the bot offers "create untriaged". (Rejected: API key on Haiku,
 ~$1/month; subscription login, grey.) See [ADR 0034](../decisions/0034-vibe-discord-daemon-socket.md).
 
+**Which model where (rule for every later feature):** if the collaborator (or any Discord user)
+triggers an LLM call, or its output is posted to Discord without the owner writing or
+approving it, it runs on local Ollama or uses no LLM. Work the owner starts in VibeMobile on a
+ticket ("Build in chat", "Does this fit?", Tasks) is the owner's own Claude Code use and runs on
+the owner's subscription as usual. Applied to the ideas below: voice-note transcription and
+the weekly digest run locally; changelog drafts are owner-triggered and owner-approved before
+posting; progress posts carry state only, no LLM.
+
 ## Backend (source of truth)
 
 - Tables, sketch: servers (→ project), members (role), tickets (project, number, type, state,
