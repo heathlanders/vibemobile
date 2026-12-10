@@ -193,6 +193,12 @@ structured export with files into a self-hosted backend, no inbound traffic.
 - **Urgent flag.** Collaborator marks a ticket urgent → push to the owner's phone.
 - **`/ticket search`** over the backend history from Discord.
 
+## Update 2026-12-10
+
+Owner decided to skip the scratch server and set up directly on the real server with
+`vibe-discord/scripts/setup-server.ts`. The bot gets a temporary setup grant (Manage Channels,
+Manage Roles server-wide); the owner removes it afterwards and `--verify` checks it is gone.
+
 ## Open questions
 
 - ~~Retention~~ **Decided (75 G7):** messages forever; attachments kept with a size warning (default 5 GB).
