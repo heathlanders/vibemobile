@@ -24,7 +24,7 @@ import type { WebSocket } from "ws";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { PermissionGate } from "./permission-gate.js";
-import { notifyDevices, type PushType } from "./push.js";
+import { notifySession, resolve as resolveInbox, type InboxKind } from "./inbox.js";
 import { DEFAULT_MODE, type EngineSession, type SessionMode } from "./engine.js";
 import { buildNativeTools, nativeTier } from "./native-tools.js";
 import { TurnStatus } from "./turn-status.js";
@@ -126,8 +126,8 @@ export class NativeSession implements EngineSession {
   // Running/phase/elapsed for the chat's status line (proposal 32).
   private readonly status = new TurnStatus((f) => this.send(f));
   private titlePrompt: string | null = null; // first turn, awaiting its LLM refine (ADR 0009)
-  // Phone push when nobody is attached (ADR 0013). Replaceable in tests.
-  notify: (type: PushType) => void = (type) => notifyDevices(this.db, type, this.id);
+  // Inbox row + phone push unless a client is focused (inbox.ts, ADR 0033). Replaceable in tests.
+  notify: (type: InboxKind) => void = (type) => void notifySession(this.db, type, this.id);
 
   constructor(
     private readonly db: DB,
@@ -143,9 +143,7 @@ export class NativeSession implements EngineSession {
     // Persisted mode (proposal 25); 'plan' is meaningless here and treated as auto.
     initialMode: SessionMode = DEFAULT_MODE,
   ) {
-    this.gate = new PermissionGate(this.db, this.id, (f) => this.send(f), this.permissionTimeoutMs, this.cwd, () => {
-      if (this.sockets.size === 0) this.notify("permission");
-    });
+    this.gate = new PermissionGate(this.db, this.id, (f) => this.send(f), this.permissionTimeoutMs, this.cwd, () => this.notify("permission"), undefined, () => this.settlePermissions());
     this.mode = initialMode === "ask" ? "ask" : "auto";
     this.gate.setAutoAllow(this.mode !== "ask");
     this.loadHistory();
@@ -387,7 +385,7 @@ export class NativeSession implements EngineSession {
       )?.total_cost_usd ?? cost;
     this.insert("result", null, JSON.stringify({ subtype: "success", cost }));
     this.send({ t: "result", subtype: "success", cost, sessionCost: total });
-    if (this.sockets.size === 0) this.notify("done");
+    this.notify("done");
     this.flushTitleRefine();
   }
 
@@ -402,6 +400,11 @@ export class NativeSession implements EngineSession {
   }
 
   // ---- permissions (delegate to the shared gate) ---------------------------
+
+  // The inbox row goes done once no request is still waiting (ADR 0033).
+  private settlePermissions(): void {
+    resolveInbox(this.db, { targetKind: "session", targetId: this.id, kind: "permission" });
+  }
 
   onPermission(toolUseID: string, allow: boolean, deviceId: string | null = null): boolean {
     const ok = this.gate.onPermission(toolUseID, allow, deviceId);
