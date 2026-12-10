@@ -26,7 +26,7 @@ RestartSec=2
 # every spawned claude SDK subprocess and terminal. MemoryHigh throttles before MemoryMax
 # hard-kills. OOMScoreAdjust >0 makes the daemon the kernel's preferred OOM victim.
 # Tune with the session caps too (VIBE_MAX_CLAUDE / VIBE_MAX_TERMINAL, sessions.ts).
-MemoryHigh=8G
+MemoryHigh=11G
 MemoryMax=18G
 TasksMax=1024
 OOMScoreAdjust=500
