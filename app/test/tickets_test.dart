@@ -169,7 +169,12 @@ void main() {
         home: Scaffold(body: LimitedMarkdown('go to https://example.com/x now', onOpenUrl: (_, u) async => opened.add(u))),
       ));
       final rich = tester.widget<RichText>(find.byType(RichText).first);
-      final link = (rich.text as TextSpan).children!.whereType<TextSpan>().firstWhere((s) => s.recognizer != null);
+      final spans = <TextSpan>[];
+      rich.text.visitChildren((s) {
+        if (s is TextSpan && s.recognizer != null) spans.add(s);
+        return true;
+      });
+      final link = spans.single;
       expect(link.text, 'https://example.com/x');
       expect(opened, isEmpty);
       (link.recognizer! as TapGestureRecognizer).onTap!();

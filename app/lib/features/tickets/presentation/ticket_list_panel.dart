@@ -49,7 +49,9 @@ class _TicketListPanelState extends State<TicketListPanel> {
 
   Future<List<TicketRow>> _load() => _api.list(widget.project.id, includeRejected: _rejected);
 
-  void _reload() => setState(() => _future = _load());
+  void _reload() => setState(() {
+        _future = _load();
+      });
 
   Future<void> _open(TicketRow t) async {
     await Navigator.of(context).push(sharedAxisRoute(TicketDetailScreen(creds: widget.creds, ticketId: t.id, api: widget.api)));

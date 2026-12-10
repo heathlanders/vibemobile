@@ -76,7 +76,10 @@ class _DiscordAdminScreenState extends State<DiscordAdminScreen> {
       await call();
       await _refresh();
     } catch (e) {
-      if (mounted) setState(() => _error = '$e'.replaceFirst('Exception: ', ''));
+      if (mounted) {
+        setState(() => _error = '$e'.replaceFirst('Exception: ', ''));
+        await _refresh(); // show the server's current state (a 409 means it differs from what was assumed)
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }

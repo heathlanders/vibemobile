@@ -64,7 +64,9 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
           final (d, roles) = snap.data!;
           if (d == null) return const EmptyState(icon: Icons.search_off_outlined, title: 'Ticket not found', hint: 'It may have been removed.');
           return RefreshIndicator(
-            onRefresh: () async => setState(() => _future = _load()),
+            onRefresh: () async => setState(() {
+              _future = _load();
+            }),
             child: _Body(detail: d, roles: roles, api: _api, onOpenTicket: _openTicket),
           );
         },
