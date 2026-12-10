@@ -14,6 +14,7 @@ import '../data/ticket_api.dart';
 import '../domain/limited_markdown.dart';
 import '../domain/ticket.dart';
 import 'limited_markdown_view.dart';
+import 'ticket_actions.dart';
 
 /// One ticket (proposal 75): header, summary, original post, timeline, attachments. All text
 /// is Discord text: cleaned of invisible characters and shown with limited markdown only.
@@ -68,7 +69,16 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
             onRefresh: () async => setState(() {
               _future = _load();
             }),
-            child: _Body(detail: d, roles: roles, api: _api, onOpenTicket: _openTicket),
+            child: _Body(
+              detail: d,
+              roles: roles,
+              api: _api,
+              creds: widget.creds,
+              onOpenTicket: _openTicket,
+              onChanged: () => setState(() {
+                _future = _load();
+              }),
+            ),
           );
         },
       ),
@@ -77,11 +87,13 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
 }
 
 class _Body extends StatelessWidget {
-  const _Body({required this.detail, required this.roles, required this.api, required this.onOpenTicket});
+  const _Body({required this.detail, required this.roles, required this.api, required this.creds, required this.onOpenTicket, required this.onChanged});
   final TicketDetail detail;
   final Map<String, String> roles;
   final TicketApi api;
+  final Creds creds;
   final void Function(int id) onOpenTicket;
+  final VoidCallback onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -99,6 +111,7 @@ class _Body extends StatelessWidget {
           children: [
             Chip(label: Text(ticketTypeLabel(r.type))),
             Chip(label: Text(ticketStateLabel(r.state, stillBroken: r.stillBroken))),
+            if (detail.built && r.state == 'in_progress') const Chip(avatar: Icon(Icons.build_circle_outlined, size: 16), label: Text('Built, awaiting your review')),
             Text(relativeAge(r.createdAt), style: theme.textTheme.bodySmall),
             if (r.mergedInto != null)
               ActionChip(
@@ -108,6 +121,7 @@ class _Body extends StatelessWidget {
               ),
           ],
         ),
+        TicketActions(creds: creds, detail: detail, api: api, onChanged: onChanged),
         if (detail.summary.trim().isNotEmpty) ...[
           const SizedBox(height: Spacing.lg),
           Text('Summary', style: theme.textTheme.labelLarge),

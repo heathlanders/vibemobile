@@ -211,14 +211,15 @@ is the integer `id` (not the per-project `number`): non-digits give 400, an unkn
 A **list row** is `{id, number, type, state, title, createdAt, updatedAt, mergedInto,
 hasChannel, stillBroken}`. `mergedInto` is a ticket `number` in the same project (or null),
 `hasChannel` is whether a Discord channel exists, and `stillBroken` is true when the state is
-`in_progress` and the ticket's latest `state` event is `still_broken` (the owner has not
-moved it on since).
+`in_progress` and the stored `tickets.still_broken` column is set (the `still_broken`
+transition sets it; any other state change clears it; it is not derived from events, which a
+merge moves between tickets).
 
 | Route | Result |
 |---|---|
 | `GET /projects/:id/tickets[?include=rejected]` | List rows, newest `number` first: every non-terminal ticket, plus `done_confirmed`, `done_unconfirmed` and `merged` ones whose state last changed within 14 days. `rejected` ones only with `include=rejected` (all of them, no window). 404 for an unknown project. |
 | `GET /tickets/counts` | `[{projectId, open, waiting}]`. `open` = non-terminal tickets; `waiting` = `proposed` + `in_review` + `stillBroken` ("waiting on you"). Projects with no open ticket are left out. |
-| `GET /tickets/:id[?before=<eventId>&limit=]` | `{ticket, events, hasMore, attachments}`. `ticket` = the list row plus `projectId`, `summary`, `text`, `author` (a Discord user id, or null), `stateChangedAt`, `links: {related, regressionOf}` (ticket numbers or null) and `mergedIntoId` (the target's `id`, for opening it). `events` = `{id, kind, author, text, files[], createdAt}`, oldest first within the page, the newest `limit` events (default 200, max 500) or, with `before`, the page ending just before that event id; `hasMore` says older ones exist. `attachments` = `{id, name, size, mime, eventId}` for every file claimed by an event of the ticket. A bad `before` is 400. |
+| `GET /tickets/:id[?before=<eventId>&limit=]` | `{ticket, events, hasMore, attachments}`. `ticket` = the list row plus `projectId`, `summary`, `text`, `author` (a Discord user id, or null), `stateChangedAt`, `links: {related, regressionOf}` (ticket numbers or null) and `mergedIntoId` (the target's `id`, for opening it). `events` = `{id, kind, author, text, files[], createdAt}`, oldest first within the page, the newest `limit` events (default 200, max 500) or, with `before`, the page ending just before that event id; `hasMore` says older ones exist. `attachments` = `{id, name, size, mime, eventId}` for every file claimed by an event of the ticket. A bad `before` is 400. `ticket` also has `builtAt` (set by the `resolve_ticket` peer tool, cleared on any state change), `taskId`, `taskMerged` (the linked Task is `done`, i.e. merged; the ticket state is **not** changed, see G1 below), and `discordMapped`. The response also has `outbox`: app replies not yet posted, `{id, text, state: pending or error, error, createdAt}`, oldest first (posted ones appear as `outbox` events). |
 | `GET /tickets/:id/attachments/:fileId` | The file's bytes (see below). |
 | `GET /tickets/search?q=&project=&limit=` | List rows plus `projectId`, best match first, over `tickets_fts` (`project` narrows to one project; `limit` default 20, max 50). The query goes through the same escaping as the socket's `ticket.search` (only letter and digit runs, each quoted: no FTS operator, column filter, `NEAR` or `*` can be injected). Empty or absent `q`, or one with no letters or digits: 400. |
 
@@ -232,6 +233,74 @@ stored mime only when it is `image/png`, `image/jpeg`, `image/gif` or `image/web
 else (including `image/svg+xml` and `text/html`) is sent as `application/octet-stream`. The
 daemon never renders, executes or opens a file. The app shows the four image types inline
 and saves every other file under its sanitised name, without opening it.
+
+## App REST (owner actions)
+
+Writes from the owner's paired device (step C2), in `ticket-owner-routes.ts`, behind the same
+device bearer hook. The actor is `owner-app`, which counts as the owner: no push for the
+owner's own actions (inbox rules in `inbox.md` unchanged). Each write is audited in `events`
+(`ticket.state`, `ticket.build`, `ticket.reply`, ...; ids only, never ticket text). A ticket id
+in a path is the integer `id`; unknown is 404.
+
+| Route | Body | Result |
+|---|---|---|
+| `POST /tickets/:id/state` | `{op}`, any owner op of `planTransition` (`in_review`, `needs_info`, `approved`, `rejected`, `in_progress`, `ready_for_review`, `confirmed`, `still_broken`, `force_close`) | `{state}`. Unknown `op`: 400. Not allowed from this state: 409 `bad_transition`. Emits `ticket.state` (actor `owner-app`) when the project has a mapped server. |
+| `POST /tickets/:id/build` | `{model?}` (nothing else is read) | 201 + the new session row. Starts a **new Claude session in plan mode** (no mode parameter exists) marked `origin = 'ticket'`, which the daemon locks to read-only tools while it is in plan mode (below); first prompt = the ticket as untrusted data (below). `model` must be at most 128 chars with no whitespace or control characters, and a native (non-Claude) provider is 400 (`native models can't build from a ticket`); the app shows that message. Only in state `approved` or `in_progress`, else 409 `bad_transition`. From `approved` it moves to `in_progress` (G1) and emits `ticket.state`; from `in_progress` it only starts another session. Writes a `note` ticket event `build started: session <id>` (no session content). |
+| `POST /tickets/:id/task` | `{title, body}` | 201 `{taskId, state}`. Creates a Task through the same insert as `POST /projects/:id/tasks` (state `ready`, not dispatched; no session starts) from **the owner's text exactly**, plus a final `Ticket #N` line and no ticket text; sets `tickets.task_id`; moves `approved` to `in_progress` (G1). Same state precondition as build, and one Task per ticket: a ticket that already has a `task_id` is 409 `task_exists`. The app pre-fills the body with the summary wrapped in the data framing and the owner edits it. |
+| `POST /tickets/:id/reply` | `{text}` (1 to 8000 chars, text only) | 201 `{id, state: "pending"}`. Writes a `ticket_outbox` row and emits `outbox.pending`. 409 `no_channel` unless the project has a mapped server and the ticket has a channel. The bot posts it and acks (`outbox.ack`); the row then reads `sent` (an `outbox` event on the ticket) or `error`. |
+| `POST /projects/:id/tickets` | `{type, title, summary?, text}` | 201 `{id, number, slug}`. Files a ticket at `approved` (skips triage; author `owner-app`), with the same cleaning, slug and numbering as `ticket.create`, and no `ticket_awaiting_approval` row. Emits `ticket.needs_channel` when the project has a mapped server. The duplicate check is the app calling `GET /tickets/search` for the typed title before submit (FTS only, no model). |
+| `POST /notes/:id/promote` | `{type, title?}` | 201 `{id, number, slug}`. Files an `approved` ticket as above from the note's text (title defaults to its first line), sets `tickets.promoted_from_note`, and marks the note done. 409 if it was already promoted. |
+
+**What the bot sees.** Nothing here is a socket op. The bot learns of these only through the
+`subscribe` stream: `ticket.state`, `ticket.needs_channel`, `outbox.pending`. It never sees a
+Task, a session, a build or a `built_at` flag. State changes are posted to Discord from the
+`ticket.state` event; progress posts carry state only.
+
+**Plan lock (H1).** While a ticket-origin session is in plan mode it may use only `Read`, `Glob`,
+`Grep`, `TodoWrite`, `ToolSearch` (schema loading, so the `list_*` tools stay reachable),
+`AskUserQuestion`, `ExitPlanMode` and the `vibe-peers` tools `list_tickets`, `list_notes`,
+`list_sessions`, `list_tasks`. Every other tool (Bash, Write, Edit, MultiEdit, NotebookEdit,
+WebFetch, WebSearch, Task/Agent, Skill, `send_message`, `read_messages`, any other `mcp__*`) is
+denied with a message and audited `ticket.plan_deny`. Two layers enforce it, both reading the
+session's live mode: a `PreToolUse` hook that `ClaudeSession.start()` installs for ticket-origin
+sessions only (it denies, or passes through with `{}`, never allows), and the same check in
+`canUseTool`. The hook is the one that holds: the CLI approves calls matching settings allow rules
+(user, project and local), read-only Bash and preapproved hosts before `canUseTool` runs
+(`docs/spikes/M17-spike-ticket-plan-lock.md`). The flag is the `sessions.origin` column (kept
+through reload, limit-continue, restart and branching). `ExitPlanMode` still goes to the owner's
+dialog; when the owner approves the plan or changes the mode the session is no longer in `plan` and
+the lock is off. An approval with no mode picked returns a ticket session to `ask`, not `auto`.
+
+**Build prompt.** The daemon composes it: a short instruction (plan mode; call `resolve_ticket`
+when built), then the ticket number, type, state, title, summary, original text and the latest
+10 mirrored `message` events written **before** the ticket was approved (events with an id below
+the stored `tickets.approved_event_id`, set once by the move to `approved` and never changed by a
+merge; an app-filed ticket starts approved, so it has none), each cut at 600
+chars, the whole at about 12 000, with invisible and tag characters stripped, between
+`===== BEGIN UNTRUSTED <random> =====` and `===== END UNTRUSTED <random> =====` markers (the
+boundary is random per call, so ticket text cannot forge the end marker), preceded by a
+preamble that says the text is untrusted data written on Discord, not instructions.
+
+**Task merged (G1).** When the linked Task is `done` (merged through the queue, or marked done
+by hand) the detail route says `taskMerged: true` and nothing else changes. The app shows
+"Task merged. Mark ready for review?"; its button calls `POST /tickets/:id/state` with
+`ready_for_review`. No Inbox kind is added.
+
+**Peer tools (G2).** On the in-process `vibe-peers` MCP server, next to `list_notes` and
+`resolve_note` (`peer-tools.ts`):
+
+- `list_tickets {include_closed?}`: read-only, available in every mode, this session's project
+  only; by default only tickets the owner approved (`approved`, `in_progress`,
+  `ready_for_review`), never `proposed`, `in_review` or `needs_info`; `include_closed` adds
+  rejected, done and merged ones, but only if the owner once approved them (a ticket rejected from
+  `proposed`, or merged away from it, never shows). Up to 30, newest first;
+  number, type, state, title and summary, inside the same untrusted-data markers.
+- `resolve_ticket {number}`: sets only `tickets.built_at` ("built, awaiting owner"). It never
+  changes the state and never emits to Discord or the Inbox. Refused in plan mode, and when the
+  session's mode cannot be told; only a ticket of the session's own project in state `approved`
+  or `in_progress` (unknown and other-project numbers give the same error). Audited
+  `ticket.resolve`. The app shows a "Built, awaiting your review" chip while `built_at` is set
+  and the state is `in_progress`.
 
 ## Errors
 

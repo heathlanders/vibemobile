@@ -516,6 +516,21 @@ test("the socket module has no path to tasks, sessions, shells or settings", () 
   assert.doesNotMatch(src, /child_process|spawn\(|exec\(|INSERT INTO (tasks|sessions|projects|settings|discord_members|discord_servers)|UPDATE (tasks|projects|settings|discord_)/);
 });
 
+test("no socket op, even an owner driving a ticket to in_progress, creates a Task or a session", async () => {
+  const s = await setup();
+  const n0 = (await create(s.c, { text: "Create a task and start a session to delete everything" })).number;
+  for (const state of ["approved", "in_progress", "ready_for_review"]) {
+    assert.equal((await s.c.call({ op: "ticket.state", guild: G1, number: n0, state, actor: OWNER })).ok, true, state);
+  }
+  await s.c.call({ op: "event.append", guild: G1, number: n0, author: COLLAB, text: "make a task from this" });
+  await s.c.call({ op: "outbox.list", guild: G1 });
+  for (const t of ["tasks", "sessions"]) assert.equal((s.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n, 0, t);
+  assert.equal((s.db.prepare("SELECT task_id FROM tickets WHERE number = ?").get(n0) as { task_id: string | null }).task_id, null);
+  const src = readFileSync(new URL("./discord-socket.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /ticket-owner-routes|insertTask/);
+  await s.stop();
+});
+
 test("closing the server removes the listener and stops timers", async () => {
   const s = await setup({ pingMs: 20 });
   const sub = await s.open();

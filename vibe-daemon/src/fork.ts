@@ -123,6 +123,8 @@ export function registerForkRoute(app: FastifyInstance, db: DB, registry: Engine
       db.prepare(
         "INSERT INTO sessions (id, project_id, kind, title, status, created_at, model, mode, effort, claude_session_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
       ).run(newSession, s.project_id, "claude", title, "stale", created_at, s.model, s.mode, s.effort, forkId);
+      // A branch of a ticket-origin session keeps its read-only lock.
+      db.prepare("UPDATE sessions SET origin = (SELECT origin FROM sessions WHERE id = ?) WHERE id = ?").run(id, newSession);
       const ins = db.prepare("INSERT INTO messages (id, session_id, role, content, tool_json, ts) VALUES (?,?,?,?,?,?)");
       // sdk_uuid is NOT copied: the fork's messages have fresh uuids, and file checkpoints don't follow a fork.
       for (const r of rows.slice(0, plan.rowCount)) ins.run(randomUUID(), newSession, r.role, r.content, r.tool_json, r.ts);
