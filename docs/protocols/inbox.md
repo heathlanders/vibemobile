@@ -129,3 +129,36 @@ check.
   answer actions that call the REST answer routes above.
 - **Inbox screen:** replaces Live. Sections: **Needs you** (grouped by project), then
   **Running sessions**. Desktop badge counts unread Inbox rows.
+
+### Inbox screen details (app, step A2)
+
+- **Connection.** Started once the app is paired (the app root), stopped on sign-out.
+  The client opens `/events`, buffers frames, fetches `GET /inbox?state=open`, applies
+  the buffered frames on top, then applies live ones. A socket that closes goes
+  **offline** (the last list stays, with an "Offline" hint) and the client reconnects
+  with the same backoff as the session sockets, refetching each time. A refused token
+  (close code 4401) stops the retries.
+- **Frames.** `inbox.upsert` replaces by `id` or inserts an unknown id; a row that is
+  done or snoozed in the future is dropped from the open list instead. `inbox.remove`
+  drops by `id`. A copy with an older `updatedAt` than the one held is ignored, and a
+  duplicate frame changes nothing.
+- **Focus frame.** Sent on every connect with the current state, then whenever the app
+  lifecycle changes: `resumed` is `focused: true`; `inactive`, `hidden` and `paused` are
+  `false`. Only changes are sent. Windows and Linux report window focus and blur through
+  the same lifecycle states, so no window plugin is used.
+- **Row text** is built on the client: a session row shows the session's title with the
+  kind's phrase under it; other rows show the kind's phrase alone. `count` above 1 shows
+  as `×N`, the age as `now`, `5m`, `3h`, `2d`. Unread rows are bold with a red icon.
+- **Actions.** Tap = `read`, then open the target: session opens the chat or terminal
+  (the daemon is asked if the app's session list lacks it); `merge` and `task` open the
+  project's Tasks panel; `system` opens Usage for `usage_reset`, else Server health;
+  anything else (tickets, until they have a screen) selects the project. The row menu
+  has Done, Snooze 1 hour and Snooze until tomorrow 9:00 (local time, sent as UTC ISO).
+  All three update the list at once and roll back, with a snackbar, if the call fails. A
+  `404` means the row was purged: it stays gone and no error shows. A row already read
+  is not marked again. No swipe gesture: on the phone it would fight the panel swipe.
+- **Badge.** Counts open rows with `readAt` null, on the phone's Inbox slot and the
+  desktop rail's Inbox item. The workspace tab outline for a finished or blocked chat
+  still comes from the in-memory attention flag and is not an inbox feature.
+- **Grouping.** Rows with no project form "General"; a project missing from the project
+  list forms "Unknown project". Groups are ordered by their newest row.
