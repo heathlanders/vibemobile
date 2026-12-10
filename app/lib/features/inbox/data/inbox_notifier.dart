@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/desktop_window.dart';
 import '../../../core/providers.dart';
 import '../../../core/reconnect.dart';
 import '../../../core/token_store.dart';
@@ -13,6 +14,9 @@ import 'inbox_api.dart';
 /// Test seams; the app uses the defaults.
 final inboxApiFactoryProvider = Provider<InboxApi Function(Creds)>((_) => (c) => InboxApi(dioFor(c)));
 final eventsConnectorProvider = Provider<EventsConnector>((_) => EventsSocket.connect);
+/// The desktop window whose focus is reported; null (the default) on the phone, which uses
+/// the app lifecycle. `main` overrides it on Windows and Linux.
+final inboxWindowProvider = Provider<DesktopWindow?>((_) => null);
 final inboxBackoffProvider = Provider<Duration Function(int)>((_) => (a) => backoffDelay(a));
 
 /// The open Needs-you rows, newest first, as the daemon last told us.
@@ -66,6 +70,8 @@ class InboxNotifier extends Notifier<InboxState> {
   bool _focused = true;
   late final _Focus _observer = _Focus(_setFocus);
   bool _observing = false;
+  StreamSubscription<bool>? _windowSub;
+  int _focusEvents = 0; // window focus events seen since start, to drop a stale initial result
   final _live = StreamController<InboxLive>.broadcast(sync: true);
 
   /// Live frames, after they were applied to [state].
@@ -90,15 +96,39 @@ class InboxNotifier extends Notifier<InboxState> {
     if (switched) state = const InboxState();
     _creds = creds;
     _api = ref.read(inboxApiFactoryProvider)(creds);
-    final life = WidgetsBinding.instance.lifecycleState;
-    _focused = life == null || life == AppLifecycleState.resumed;
-    WidgetsBinding.instance.addObserver(_observer);
-    _observing = true;
+    final window = ref.read(inboxWindowProvider);
+    if (window != null) {
+      // Desktop: the window's own focus (lifecycle states don't track it reliably). Unknown
+      // until asked, so fail open.
+      _focused = true;
+      _focusEvents = 0;
+      _windowSub = window.focusChanges.listen((f) {
+        _focusEvents++;
+        _setFocus(f);
+      });
+      unawaited(_initialFocus(window, _gen + 1));
+    } else {
+      final life = WidgetsBinding.instance.lifecycleState;
+      _focused = life == null || life == AppLifecycleState.resumed;
+      WidgetsBinding.instance.addObserver(_observer);
+      _observing = true;
+    }
     unawaited(_run(++_gen, creds));
+  }
+
+  Future<void> _initialFocus(DesktopWindow window, int gen) async {
+    try {
+      final events = _focusEvents;
+      final focused = await window.isFocused();
+      // An event that arrived while this was in flight is newer than the answer.
+      if (_alive(gen) && events == _focusEvents) _setFocus(focused);
+    } catch (_) {} // unknown: stay focused (fail open)
   }
 
   void _stop() {
     _gen++;
+    _windowSub?.cancel();
+    _windowSub = null;
     if (_observing) WidgetsBinding.instance.removeObserver(_observer);
     _observing = false;
     final conn = _conn;
@@ -257,8 +287,8 @@ class InboxNotifier extends Notifier<InboxState> {
 
 final inboxProvider = NotifierProvider<InboxNotifier, InboxState>(InboxNotifier.new);
 
-/// Reports app focus: resumed is focused; inactive, hidden and paused are not. On
-/// Windows and Linux the same states fire when the window gains or loses focus.
+/// Reports app focus on the phone: resumed is focused; inactive, hidden and paused are not.
+/// (Windows and Linux use [DesktopWindow] instead.)
 class _Focus with WidgetsBindingObserver {
   _Focus(this._set);
   final void Function(bool) _set;

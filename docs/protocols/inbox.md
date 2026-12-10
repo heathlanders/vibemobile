@@ -240,7 +240,9 @@ check.
   copy held before, or `count` went up, or `updatedAt` is newer), the previous copy was
   not snoozed (a snooze waking up sends no push, so it makes no toast; the client keeps
   the snoozed copy it saw to recognise the wake), and the window is not focused (the focus the Inbox client reports; see below). Text, buttons, id and cancel
-  are the phone's. Tap opens the workspace tab for the session (the Inbox screen's
+  are the phone's. A body tap first raises and focuses the window (restored if
+  minimised, shown, focused; Approve / Deny and the choices never raise it, they answer in
+  place), then opens the workspace tab for the session (the Inbox screen's
   session rows do the same), not a pushed `ChatScreen`; a project target shows the
   Projects page. Toasts have Approve / Deny or the choices (Windows and Linux plugin
   actions; the Windows button carries the whole payload with its action id, since that
@@ -264,8 +266,13 @@ check.
   duplicate frame changes nothing.
 - **Focus frame.** Sent on every connect with the current state, then whenever the app
   lifecycle changes: `resumed` is `focused: true`; `inactive`, `hidden` and `paused` are
-  `false`. Only changes are sent. Windows and Linux report window focus and blur through
-  the same lifecycle states, so no window plugin is used.
+  `false`. Only changes are sent. On Windows and Linux the app lifecycle does not track
+  window focus reliably, so the focus comes from the `window_manager` plugin instead: the
+  initial value is `isFocused()` (unknown means focused), then focus is `true` and blur and
+  minimise are `false` (a restore alone is not focus: the OS may refuse the foreground).
+  A focus event that arrives while the initial `isFocused()` is pending wins over its
+  result. If the plugin fails to start, the lifecycle path is used. The phone keeps the
+  lifecycle path.
 - **Row text** is built on the client: a session row shows the session's title with the
   kind's phrase under it; other rows show the kind's phrase alone. `count` above 1 shows
   as `×N`, the age as `now`, `5m`, `3h`, `2d`. Unread rows are bold with a red icon.
