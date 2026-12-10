@@ -129,7 +129,7 @@ class InboxRef {
 /// if it could be fetched; without it the text is generic per kind. The id, channel
 /// and payload always come from the row.
 PushNote rowNote(InboxItem item, {PushNote? detail}) {
-  final (gTitle, gBody) = genericText(item.kind);
+  final (gTitle, gBody) = (genericTitle, inboxRowText(item));
   final stacked = item.count > 1 ? ' (×${item.count})' : '';
   final base = detail == null ? null : NotePayload.decode(detail.payload);
   final channel = channelForKind(item.kind);

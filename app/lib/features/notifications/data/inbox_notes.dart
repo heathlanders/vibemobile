@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../inbox/data/inbox_api.dart';
 import '../../inbox/data/inbox_notifier.dart';
 import '../../inbox/domain/inbox_item.dart';
+import '../../tickets/domain/limited_markdown.dart';
 import '../domain/inbox_push.dart';
 import '../domain/push_note.dart';
 import 'push_api.dart';
@@ -105,6 +106,22 @@ Future<PushNote?> noteForRow(
         } else if (request) {
           return null; // answered or timed out between the push and the fetch
         }
+      }
+    } catch (_) {} // unreachable or slow: generic text
+  }
+  if (fetchDetail && item.targetKind == 'ticket' && isSafeId(item.targetId)) {
+    // Like a session row's title: the ticket's own title, or generic text if the daemon is slow.
+    try {
+      final title = cleanLine(await push.ticketTitle(item.targetId).timeout(wait) ?? '');
+      if (title.isNotEmpty) {
+        detail = PushNote(
+          id: 0,
+          title: title.length > 80 ? '${title.substring(0, 80)}…' : title,
+          body: inboxRowText(item),
+          actions: const [],
+          payload: NotePayload(sessionId: '', kind: item.kind).encode(),
+          prompt: false,
+        );
       }
     } catch (_) {} // unreachable or slow: generic text
   }

@@ -24,6 +24,7 @@ import { registerInboxRoutes } from "./inbox-routes.js";
 import { registerPromptRoutes } from "./prompts.js";
 import { registerNoteRoutes } from "./notes.js";
 import { registerTicketAdminRoutes } from "./ticket-admin-routes.js";
+import { registerTicketRoutes } from "./ticket-routes.js";
 import { registerTaskRoutes } from "./task-routes.js";
 import { registerMergeQueueRoutes } from "./merge-queue-routes.js";
 import { registerProjectSettingsRoutes } from "./project-settings.js";
@@ -267,6 +268,7 @@ export async function buildApp(
   registerPromptRoutes(app, db); // prompt library CRUD — /prompts
   registerNoteRoutes(app, db); // project notes/TODOs — /projects/:id/notes, /notes/:id (proposal 31)
   registerTicketAdminRoutes(app, db); // Discord server + member admin — /projects/:id/discord[/members/:user] (75 G10, ADR 0034)
+  registerTicketRoutes(app, db); // ticket list/counts/detail/attachments/search for the app — /projects/:id/tickets, /tickets/* (75 Q9, G5, G9)
   registerTaskRoutes(app, db, tmux, { start: (row) => void getOrStart(registry, db, row, queryFn, streamTextFn), registry }); // swarm tasks — /projects/:id/tasks, /tasks/:id[/dispatch] (proposal 65)
   registerMergeQueueRoutes(app, db, { registry }); // swarm merge queue — /tasks/:id/enqueue, /projects/:id/merge-queue, /merge-queue/:id/* (ADR 0032)
   registerProjectSettingsRoutes(app, db); // GET/PUT /projects/:id/settings — merge-queue test command (ADR 0032 §5)
