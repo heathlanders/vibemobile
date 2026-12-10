@@ -291,6 +291,14 @@ class NotePayload {
     try {
       final j = jsonDecode(raw) as Map<String, dynamic>;
       final i = j['i'];
+      // The payload comes back from the OS and goes into REST paths: plain ids only.
+      final sid = j['s'] as String;
+      final rid = j['r'] as String?;
+      if ((sid.isNotEmpty && !isSafeId(sid)) || (rid != null && !isSafeId(rid))) return null;
+      if (i is Map<String, dynamic>) {
+        final p = i['p'] as String?;
+        if (!isSafeId(i['id'] as String?) || !isSafeId(i['ti'] as String?) || (p != null && !isSafeId(p))) return null;
+      }
       return NotePayload(
         sessionId: j['s'] as String,
         kind: j['k'] as String,

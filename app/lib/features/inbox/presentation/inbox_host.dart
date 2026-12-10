@@ -38,6 +38,12 @@ class _InboxHostState extends ConsumerState<InboxHost> {
         handleLive(e, desktop: widget.desktop ?? !isMobile, sink: widget.sink ?? PushService.sink).catchError((_) {}),
       ),
     );
+    // Foreground prompt notes join the session's open inbox row when there is one.
+    PushService.inboxRow = (sessionId, kind) => ref
+        .read(inboxProvider)
+        .items
+        .where((i) => i.targetKind == 'session' && i.targetId == sessionId && i.kind == kind)
+        .firstOrNull;
     // Not in this build pass: starting writes provider state.
     Future.microtask(() {
       if (mounted) _inbox.start(widget.creds);
@@ -47,6 +53,7 @@ class _InboxHostState extends ConsumerState<InboxHost> {
   @override
   void dispose() {
     _live?.cancel();
+    PushService.inboxRow = null;
     super.dispose();
   }
 

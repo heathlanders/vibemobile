@@ -55,10 +55,20 @@ class PushService {
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
       (_visible[sessionId]?.any((f) => f()) ?? false);
 
+  /// Which requests the notifications on screen stand for (this isolate).
+  static final registry = NoteRegistry();
+
+  /// The open inbox row of a session and kind (`permission` or `question`), if the app
+  /// holds one. Set by `InboxHost`, which owns the inbox state.
+  static InboxItem? Function(String sessionId, String kind)? inboxRow;
+
   /// A prompt frame reached an attached-but-off-screen session (another chat or
-  /// dir is open): the daemon won't push since a client is attached, so notify
-  /// locally. Same builder + stable id as the push path, so the two replace
-  /// rather than duplicate.
+  /// dir is open) while the app is in the foreground: the daemon sees a focused client
+  /// and sends no push, so notify locally. When the session's inbox row is already
+  /// known the note is that row's (`inboxNoteId`, so a later push or toast replaces it
+  /// in place). Otherwise it is a row-less note under `stableNoteId(requestId)`; the
+  /// row's own note cancels it when it appears (see [_show]), and a row removal or a
+  /// button answer cancels it too.
   static Future<void> notifyPrompt(String sessionId, String? title, Map<String, dynamic> frame) async {
     // Desktop toasts come from `/events` (ADR 0033); a backgrounded phone gets the push.
     if (!isMobile || isVisible(sessionId)) return;
@@ -70,9 +80,18 @@ class PushService {
       'permissions': isPermission ? [frame] : const [],
       'dialogs': isPermission ? const [] : [frame],
     };
+    final kind = isPermission ? 'permission' : 'question';
     try {
-      for (final n in buildNotes(isPermission ? 'permission' : 'question', sessionId, pending)) {
-        await _show(n);
+      final row = inboxRow?.call(sessionId, kind);
+      for (final n in buildNotes(kind, sessionId, pending)) {
+        final requestId = NotePayload.decode(n.payload)?.requestId;
+        if (row != null) {
+          registry.shown(row.id, requestId);
+          await _show(rowNote(row, detail: n));
+        } else {
+          if (requestId != null) registry.localNote(sessionId, requestId);
+          await _show(n);
+        }
       }
     } catch (e) {
       debugPrint('local prompt notify failed: $e');
@@ -82,6 +101,7 @@ class PushService {
   /// Another device answered (or it timed out): drop that prompt's notification.
   static Future<void> cancelPrompt(String requestId) async {
     try {
+      registry.localGone(requestId);
       await _local.cancel(id: stableNoteId(requestId));
     } catch (e) {
       debugPrint('cancel prompt notify failed: $e');
@@ -275,9 +295,9 @@ class PushService {
     final creds = await _creds();
     if (creds == null) return;
     final dio = dioFor(creds);
-    final note = await noteForPush(d, inbox: InboxApi(dio), push: PushApi(dio));
+    final note = await noteForPush(d, inbox: InboxApi(dio), push: PushApi(dio), shown: registry);
     if (note == null) {
-      await _cancel(inboxNoteId(d.inboxId!));
+      await _cancelRow(d.inboxId!, d.sessionId);
     } else {
       await _show(note);
     }
@@ -291,10 +311,22 @@ class PushService {
     }
   }
 
-  static Future<void> _show(PushNote n) {
+  /// Cancel a row's note and the row-less local notes of its requests.
+  static Future<void> _cancelRow(String inboxId, String? sessionId) async {
+    await _cancel(inboxNoteId(inboxId));
+    for (final r in registry.clear(inboxId, sessionId: sessionId)) {
+      await _cancel(stableNoteId(r));
+    }
+  }
+
+  static Future<void> _show(PushNote n) async {
+    // A row note replaces the row-less note a foreground prompt raised for its request.
+    for (final id in supersededIds(n)) {
+      await _cancel(id);
+    }
     final c = n.channel;
     final payload = NotePayload.decode(n.payload);
-    return _local.show(
+    await _local.show(
       id: n.id,
       title: n.title,
       body: n.body,
@@ -365,22 +397,38 @@ class PushService {
           ),
         ),
       );
-    } else if (noteId != null) {
-      await _cancel(noteId);
+    } else {
+      // Answered: a row-less local note of this request goes either way.
+      if (p.requestId != null) {
+        PushService.registry.localGone(p.requestId!);
+        await _cancel(stableNoteId(p.requestId!));
+      }
+      if (p.inbox != null && status != null && status < 300) {
+        // Other requests may still wait on this row: show the next one, cancel when none.
+        final dio = dioFor(creds);
+        final next = await noteAfterAnswer(p, inbox: InboxApi(dio), push: PushApi(dio), shown: PushService.registry);
+        if (next == null) {
+          await _cancelRow(p.inbox!.id, p.sessionId.isEmpty ? null : p.sessionId);
+        } else {
+          await _show(next);
+        }
+      } else if (noteId != null) {
+        await _cancel(noteId);
+      }
     }
   }
 }
 
 class _Sink implements InboxNoteSink {
   @override
-  Future<void> cancel(String inboxId) => PushService._cancel(inboxNoteId(inboxId));
+  Future<void> cancel(String inboxId, {String? sessionId}) => PushService._cancelRow(inboxId, sessionId);
 
   @override
   Future<void> toast(InboxItem item) async {
     try {
       final creds = await PushService._creds();
       if (creds == null) return;
-      final note = await noteForRow(item, push: PushApi(dioFor(creds)));
+      final note = await noteForRow(item, push: PushApi(dioFor(creds)), shown: PushService.registry);
       if (note == null) {
         await PushService._cancel(inboxNoteId(item.id));
       } else {

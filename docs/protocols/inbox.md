@@ -177,18 +177,34 @@ check.
   shown. A session row's `GET /sessions/:id/pending` then supplies the detail: the
   command or the choices, with Approve / Deny or the choices as buttons (a single,
   single-select question only, at most three choices), or the session's title for
-  other kinds. A `permission` or `question` whose request is already gone shows nothing.
+  other kinds. A `permission` row only takes a permission request and a `question` row
+  only a question, so a request of the other kind never stands in for it; none of the
+  right kind (answered or timed out) shows nothing.
   If the daemon is unreachable or slow, the text is generic: title "VibeMobile needs
   you", body the kind's phrase (the Inbox row text). A push without `inboxId` (an old
   daemon) behaves as before A3.
 - **Notification id.** One notification per inbox row: id = FNV-1a of `inbox:<inboxId>`
   (31 bit, the same in every isolate). A stacked or repeated push updates it in place; a
-  row stacked more than once shows `(×N)` in the body. When several permissions wait
-  on one row, the buttons act on the first.
+  row stacked more than once shows `(×N)` in the body. When several requests wait on one
+  row, the note shows one and its buttons act on it: the first request not yet shown
+  for that row, else the first. So a re-toast after a stack shows the newest unseen
+  request. After a button answers a request, the app refetches `/pending` and re-renders
+  the row's note with the next request; it cancels only when none is left (or the row
+  is done).
+- **Foreground prompt notes.** A phone in the foreground with a prompt in an off-screen
+  session raises a local note itself. If the session's open inbox row is already held,
+  the note is the row's (`inboxNoteId`, so a later push replaces it in place).
+  Otherwise it is row-less, under FNV-1a of the request id. A row note that carries
+  that request cancels the row-less one, and removing or reading the row, or answering
+  the request, cancels it too.
+- **Ids.** Ids from a push or a notification payload (`inboxId`, `targetId`,
+  `sessionId`, request ids, project id) must match `^[A-Za-z0-9_-]{1,128}$`. A push
+  with an id that does not is handled as if the id were absent (the old or generic
+  path); a notification payload with one is ignored. `target` must be one of the five
+  target kinds. Every id in a REST path is percent-encoded.
 - **Cancel.** A live `inbox.remove`, or a live `inbox.upsert` that shows the row read,
   done or snoozed, cancels its notification on the phone and the desktop, so reading a
   row anywhere clears it everywhere (while the app has its `/events` socket open).
-  Answering from a button cancels it too.
 - **Tap.** A tap fetches the row (3 s timeout; the payload's own copy is used if that
   fails), opens the target with the Inbox's own helper (`openInboxTarget`: session opens
   chat or terminal; `merge` and `task` the project's Tasks; `system` Usage or Server
@@ -199,17 +215,16 @@ check.
 - **Desktop:** no FCM. A toast is raised only from a **live** `inbox.upsert` frame (never
   from the initial fetch or a reconnect refetch) when all hold: the kind is a push kind
   (the push set in the kinds table), the row is unread and open, it is new or stacked (no
-  copy held before, or `count` went up, or `updatedAt` is newer), and the window is not
-  focused (the focus the Inbox client reports; see below). Text, buttons, id and cancel
+  copy held before, or `count` went up, or `updatedAt` is newer), the previous copy was
+  not snoozed (a snooze waking up sends no push, so it makes no toast; the client keeps
+  the snoozed copy it saw to recognise the wake), and the window is not focused (the focus the Inbox client reports; see below). Text, buttons, id and cancel
   are the phone's. Tap opens the workspace tab for the session (the Inbox screen's
   session rows do the same), not a pushed `ChatScreen`; a project target shows the
   Projects page. Toasts have Approve / Deny or the choices (Windows and Linux plugin
   actions; the Windows button carries the whole payload with its action id, since that
   platform returns only the button's arguments). The old chat-driven desktop toasts are
   gone; the chat's in-memory attention flag still outlines a workspace tab. On the
-  phone, a prompt in an attached but off-screen session still raises a local
-  notification while the app is in the foreground (the daemon sees a focused client and
-  sends no push); a backgrounded phone gets the push alone.
+  phone, see foreground prompt notes above; a backgrounded phone gets the push alone.
 - **Inbox screen:** replaces Live. Sections: **Needs you** (grouped by project), then
   **Running sessions**. Desktop badge counts unread Inbox rows.
 

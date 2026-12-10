@@ -17,16 +17,17 @@ class InboxApi {
 
   /// One row; null when it is gone (404: purged).
   Future<InboxItem?> get(String id) async {
-    final res = await _dio.get<Map<String, dynamic>>('/inbox/$id');
+    final res = await _dio.get<Map<String, dynamic>>('/inbox/${Uri.encodeComponent(id)}');
     if (res.statusCode == 404) return null;
     if (res.statusCode != 200) throw Exception('inbox get failed (${res.statusCode})');
     return InboxItem.tryParse(res.data);
   }
 
   /// Each action returns false when the row is gone (404: purged), true on success.
-  Future<bool> read(String id) => _post('/inbox/$id/read');
-  Future<bool> done(String id) => _post('/inbox/$id/done');
-  Future<bool> snooze(String id, DateTime until) => _post('/inbox/$id/snooze', {'until': until.toUtc().toIso8601String()});
+  Future<bool> read(String id) => _post('/inbox/${Uri.encodeComponent(id)}/read');
+  Future<bool> done(String id) => _post('/inbox/${Uri.encodeComponent(id)}/done');
+  Future<bool> snooze(String id, DateTime until) =>
+      _post('/inbox/${Uri.encodeComponent(id)}/snooze', {'until': until.toUtc().toIso8601String()});
 
   Future<bool> _post(String path, [Map<String, dynamic>? body]) async {
     final res = await _dio.post<void>(path, data: body);

@@ -39,14 +39,13 @@ class InboxState {
 /// initial fetch or a reconnect refetch, so those never raise toasts.
 class InboxLive {
   const InboxLive.upsert(InboxItem this.item, {this.prev, required this.focused}) : id = null;
-  const InboxLive.remove(String this.id, {required this.focused})
-      : item = null,
-        prev = null;
+  const InboxLive.remove(String this.id, {this.prev, required this.focused}) : item = null;
 
   /// The row as the frame carried it (null for a remove).
   final InboxItem? item;
 
-  /// The row as held before the frame (null: unknown until now).
+  /// The row as held before the frame (null: unknown until now). A row that was
+  /// snoozed is held here with its `snoozedUntil`, so a wake-up is recognisable.
   final InboxItem? prev;
 
   /// Set for a remove.
@@ -71,6 +70,9 @@ class InboxNotifier extends Notifier<InboxState> {
 
   /// Live frames, after they were applied to [state].
   Stream<InboxLive> get live => _live.stream;
+
+  /// Rows last seen snoozed (they are not in [state]), by id.
+  final _asleep = <String, InboxItem>{};
 
   @override
   InboxState build() {
@@ -103,6 +105,7 @@ class InboxNotifier extends Notifier<InboxState> {
     _conn = null;
     _creds = null;
     _api = null;
+    _asleep.clear();
     if (conn != null) unawaited(conn.close().catchError((_) {}));
   }
 
@@ -169,14 +172,17 @@ class InboxNotifier extends Notifier<InboxState> {
       case 'inbox.upsert':
         final item = InboxItem.tryParse(frame['item']);
         if (item == null) return;
-        final prev = _find(item.id);
+        // A snoozed row leaves the open list; remember it so its wake-up is not "new".
+        final prev = _find(item.id) ?? _asleep.remove(item.id);
+        if (item.isSnoozed(DateTime.now())) _asleep[item.id] = item;
         _put(item);
         if (!_live.isClosed) _live.add(InboxLive.upsert(item, prev: prev, focused: _focused));
       case 'inbox.remove':
         final id = frame['id'];
         if (id is! String) return;
+        final prev = _find(id) ?? _asleep.remove(id);
         _drop(id);
-        if (!_live.isClosed) _live.add(InboxLive.remove(id, focused: _focused));
+        if (!_live.isClosed) _live.add(InboxLive.remove(id, prev: prev, focused: _focused));
     }
   }
 

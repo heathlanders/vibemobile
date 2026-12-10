@@ -1,11 +1,13 @@
 // Inbox notifications (A3): push payloads, channels, ids, desktop toast rule, cancel on
 // remove, tap routing and answer actions. No plugin, no network.
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vibemobile/features/inbox/data/inbox_api.dart';
 import 'package:vibemobile/features/inbox/data/inbox_notifier.dart';
 import 'package:vibemobile/features/inbox/domain/inbox_item.dart';
 import 'package:vibemobile/features/notifications/data/inbox_notes.dart';
@@ -47,11 +49,44 @@ class FakePush implements PushApi {
 
 class FakeSink implements InboxNoteSink {
   final events = <String>[];
+  final sessions = <String?>[];
   @override
   Future<void> toast(InboxItem item) async => events.add('toast ${item.id}');
   @override
-  Future<void> cancel(String inboxId) async => events.add('cancel $inboxId');
+  Future<void> cancel(String inboxId, {String? sessionId}) async {
+    events.add('cancel $inboxId');
+    sessions.add(sessionId);
+  }
 }
+
+class _PathAdapter implements HttpClientAdapter {
+  final paths = <String>[];
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? _, Future<void>? _) async {
+    paths.add(options.uri.path);
+    return ResponseBody.fromString('{}', 404, headers: {
+      Headers.contentTypeHeader: ['application/json'],
+    });
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+/// Pending body with two permissions (A, B) and one question dialog.
+Map<String, dynamic> _stacked({List<String> permissions = const ['A', 'B'], bool dialog = false}) => {
+      'title': 'fix build',
+      'permissions': [
+        for (final id in permissions)
+          {
+            't': 'permission_request',
+            'toolUseID': id,
+            'toolName': 'Bash',
+            'input': {'command': 'cmd $id'},
+          },
+      ],
+      'dialogs': dialog ? _questionPending()['dialogs'] : [],
+    };
 
 Map<String, dynamic> _permissionPending() => {
       'title': 'fix build',
@@ -473,6 +508,194 @@ void main() {
     test('a generic note (no request id) has nothing to answer', () {
       final p = NotePayload.decode(rowNote(ib('ib1')).payload)!;
       expect(answerFor(p, 'allow'), isNull);
+    });
+  });
+
+  group('request kind matches the row', () {
+    final push = FakePush();
+
+    test('a permission row never takes the question', () async {
+      push.pendingBody = _stacked(permissions: ['A'], dialog: true);
+      final n = (await noteForRow(ib('ib1', targetId: 's1'), push: push))!;
+      expect(NotePayload.decode(n.payload)!.requestId, 'A');
+      expect(n.actions.map((a) => a.$1), ['allow', 'deny']);
+    });
+
+    test('a question row never takes the permission', () async {
+      push.pendingBody = _stacked(permissions: ['A'], dialog: true);
+      final n = (await noteForRow(ib('ib1', kind: 'question', targetId: 's1'), push: push))!;
+      expect(NotePayload.decode(n.payload)!.requestId, 'd1');
+      expect(n.actions.map((a) => a.$2), ['SQLite', 'Postgres']);
+    });
+
+    test('only the other kind pending means the request is gone', () async {
+      push.pendingBody = _stacked(permissions: [], dialog: true);
+      expect(await noteForRow(ib('ib1', targetId: 's1'), push: push), isNull);
+      push.pendingBody = _stacked(permissions: ['A']);
+      expect(await noteForRow(ib('ib1', kind: 'question', targetId: 's1'), push: push), isNull);
+    });
+  });
+
+  group('stacked requests', () {
+    late FakePush push;
+    late FakeInboxApi api;
+    late NoteRegistry reg;
+    setUp(() {
+      push = FakePush();
+      api = FakeInboxApi();
+      reg = NoteRegistry();
+    });
+
+    String? shownRequest(PushNote? n) => n == null ? null : NotePayload.decode(n.payload)!.requestId;
+
+    test('partial answer: A answered, B still pending, the note now shows B', () async {
+      api.rows = [ibJson('ib1', targetId: 's1', count: 2)];
+      push.pendingBody = _stacked();
+      final first = await noteForRow(ib('ib1', targetId: 's1', count: 2), push: push, shown: reg);
+      expect(shownRequest(first), 'A');
+      push.pendingBody = _stacked(permissions: ['B']); // A was answered
+      final next = await noteAfterAnswer(NotePayload.decode(first!.payload)!, inbox: api, push: push, shown: reg);
+      expect(shownRequest(next), 'B');
+      expect(next!.id, first.id, reason: 'same row, same notification');
+      expect(next.actions.map((a) => a.$1), ['allow', 'deny']);
+    });
+
+    test('last answer: nothing left, cancel', () async {
+      api.rows = [ibJson('ib1', targetId: 's1')];
+      push.pendingBody = _stacked(permissions: ['A']);
+      final first = await noteForRow(ib('ib1', targetId: 's1'), push: push, shown: reg);
+      push.pendingBody = _stacked(permissions: []);
+      expect(await noteAfterAnswer(NotePayload.decode(first!.payload)!, inbox: api, push: push, shown: reg), isNull);
+    });
+
+    test('row done meanwhile: cancel without asking /pending', () async {
+      api.rows = [ibJson('ib1', targetId: 's1', done: t0)];
+      push.pendingBody = _stacked();
+      final p = NotePayload.decode(rowNote(ib('ib1', targetId: 's1'), detail: buildNotes('permission', 's1', _stacked()).first).payload)!;
+      expect(await noteAfterAnswer(p, inbox: api, push: push, shown: reg), isNull);
+      expect(push.calls, isEmpty);
+    });
+
+    test('desktop stacking: the re-toast shows the newest unseen request, then falls back to the first', () async {
+      push.pendingBody = _stacked(permissions: ['A']);
+      expect(shownRequest(await noteForRow(ib('ib1', targetId: 's1'), push: push, shown: reg)), 'A');
+      push.pendingBody = _stacked(permissions: ['A', 'B']);
+      expect(shownRequest(await noteForRow(ib('ib1', targetId: 's1', count: 2), push: push, shown: reg)), 'B');
+      expect(shownRequest(await noteForRow(ib('ib1', targetId: 's1', count: 3), push: push, shown: reg)), 'A');
+    });
+
+    test('registry: clear returns the shown and the row-less local requests once', () {
+      reg.shown('ib1', 'A');
+      reg.localNote('s1', 'B');
+      reg.localNote('s1', 'C');
+      reg.localGone('C');
+      expect(reg.clear('ib1', sessionId: 's1'), {'A', 'B'});
+      expect(reg.clear('ib1', sessionId: 's1'), isEmpty);
+    });
+  });
+
+  group('foreground note and row note', () {
+    test('a row note supersedes the row-less note of the same request, so no duplicate', () {
+      final local = buildNotes('permission', 's1', _permissionPending()).single; // what notifyPrompt shows without a row
+      expect(local.id, stableNoteId('tu1'));
+      final row = rowNote(ib('ib1', targetId: 's1'), detail: local);
+      expect(row.id, inboxNoteId('ib1'));
+      expect(row.id, isNot(local.id));
+      expect(supersededIds(row), [local.id], reason: 'showing the row note cancels the local one');
+      expect(supersededIds(local), isEmpty);
+      expect(supersededIds(rowNote(ib('ib2'))), isEmpty, reason: 'generic row note has no request');
+    });
+
+    test('a foreground note rendered through the row already has the push id', () {
+      final local = buildNotes('permission', 's1', _permissionPending()).single;
+      expect(rowNote(ib('ib1', targetId: 's1'), detail: local).id, inboxNoteId('ib1'));
+    });
+
+    test('removing or reading a session row asks to drop its local notes', () async {
+      final sink = FakeSink();
+      await handleLive(InboxLive.remove('ib1', prev: ib('ib1', targetId: 's1'), focused: true), desktop: false, sink: sink);
+      await handleLive(InboxLive.upsert(ib('ib2', targetId: 's2', read: t0), focused: true), desktop: false, sink: sink, now: now);
+      await handleLive(InboxLive.remove('ib3', focused: true), desktop: false, sink: sink);
+      expect(sink.sessions, ['s1', 's2', null]);
+    });
+  });
+
+  group('ids are validated', () {
+    final bad = ['../x', 'a b', 'a/b', 'a?b=1', '%2e%2e', 'x' * 129, 'é'];
+
+    test('push data drops unsafe ids to the old or generic path', () {
+      for (final b in bad) {
+        final d = PushData.parse({'type': 'permission', 'inboxId': b, 'targetId': b, 'sessionId': b, 'target': 'session'})!;
+        expect((d.inboxId, d.targetId, d.sessionId), (null, null, null), reason: b);
+      }
+      final ok = PushData.parse({'type': 'permission', 'inboxId': 'ib_1-A', 'targetId': 'x' * 128, 'target': 'session'})!;
+      expect((ok.inboxId, ok.targetId?.length), ('ib_1-A', 128));
+      expect(PushData.parse({'type': 'x', 'target': 'bogus'})!.target, isNull);
+    });
+
+    test('notification payloads reject unsafe ids', () {
+      for (final b in bad) {
+        expect(NotePayload.decode(NotePayload(sessionId: b, kind: 'done').encode()), isNull, reason: 'session $b');
+        expect(NotePayload.decode(NotePayload(sessionId: 's1', kind: 'permission', requestId: b).encode()), isNull, reason: 'request $b');
+        final ref = InboxRef(id: b, kind: 'permission', targetKind: 'session', targetId: 's1');
+        expect(NotePayload.decode(NotePayload(sessionId: 's1', kind: 'done', inbox: ref).encode()), isNull, reason: 'inbox $b');
+        final tgt = InboxRef(id: 'ib1', kind: 'permission', targetKind: 'session', targetId: b);
+        expect(NotePayload.decode(NotePayload(sessionId: 's1', kind: 'done', inbox: tgt).encode()), isNull, reason: 'target $b');
+      }
+      expect(NotePayload.decode(const NotePayload(sessionId: '', kind: 'system').encode()), isNotNull, reason: 'system rows have no session');
+    });
+
+    test('REST paths percent-encode every id segment', () async {
+      final adapter = _PathAdapter();
+      final dio = Dio(BaseOptions(baseUrl: 'https://box.example', validateStatus: (_) => true))..httpClientAdapter = adapter;
+      final inbox = InboxApi(dio);
+      await inbox.get('a/b?c');
+      await inbox.read('a/b?c');
+      await inbox.done('a/b');
+      await inbox.snooze('a/b', DateTime.utc(2030));
+      final push = PushApi(dio);
+      await push.pending('s/../x');
+      await push.answerPermission('s/../x', 't', true);
+      await push.answerDialog('s/../x', 'd', const {});
+      expect(adapter.paths, [
+        '/inbox/a%2Fb%3Fc',
+        '/inbox/a%2Fb%3Fc/read',
+        '/inbox/a%2Fb/done',
+        '/inbox/a%2Fb/snooze',
+        '/sessions/s%2F..%2Fx/pending',
+        '/sessions/s%2F..%2Fx/permission',
+        '/sessions/s%2F..%2Fx/dialog',
+      ]);
+    });
+  });
+
+  group('waking a snoozed row', () {
+    test('the rule: a previous copy that was snoozed means no toast', () {
+      final asleep = InboxItem.tryParse(ibJson('ib1', snoozed: t0))!;
+      final woke = ib('ib1', updated: t0.add(const Duration(hours: 1)));
+      expect(shouldToast(prev: asleep, next: woke, focused: false, now: now), isFalse);
+      expect(shouldToast(prev: null, next: woke, focused: false, now: now), isTrue, reason: 'unknown history is just new');
+    });
+
+    test('live: snooze frame then wake frame does not toast, but a later stack does', () async {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      final api = FakeInboxApi();
+      final connector = FakeConnector();
+      final sink = FakeSink();
+      final container = ProviderContainer(overrides: inboxOverrides(api, connector));
+      addTearDown(container.dispose);
+      final n = container.read(inboxProvider.notifier);
+      n.live.listen((e) => unawaited(handleLive(e, desktop: true, sink: sink)));
+      n.start(testCreds);
+      await settle();
+      connector.last.upsert(ibJson('ib1', snoozed: DateTime.now().add(const Duration(hours: 1))));
+      await settle();
+      connector.last.upsert(ibJson('ib1', updated: DateTime.now().toUtc()));
+      await settle();
+      expect(sink.events, ['cancel ib1'], reason: 'asleep: cancelled; wake: no toast');
+      connector.last.upsert(ibJson('ib1', count: 2, updated: DateTime.now().toUtc().add(const Duration(minutes: 1))));
+      await settle();
+      expect(sink.events, ['cancel ib1', 'toast ib1']);
     });
   });
 }

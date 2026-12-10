@@ -60,18 +60,39 @@ class PushData {
   final String? targetId;
   final String? sessionId;
 
-  /// Null when there is no `type` (nothing to show).
+  /// Null when there is no `type` (nothing to show). An id that is not a plain id (see
+  /// [isSafeId]) is dropped as if absent, so the push falls to the generic or old path and
+  /// never reaches a REST path.
   static PushData? parse(Map<String, dynamic> data) {
     String? s(String k) {
       final v = data[k];
       return v is String && v.isNotEmpty ? v : null;
     }
 
+    String? id(String k) {
+      final v = s(k);
+      return isSafeId(v) ? v : null;
+    }
+
     final type = s('type');
     if (type == null) return null;
-    return PushData(type: type, inboxId: s('inboxId'), target: s('target'), targetId: s('targetId'), sessionId: s('sessionId'));
+    final target = s('target');
+    return PushData(
+      type: type,
+      inboxId: id('inboxId'),
+      target: _targets.contains(target) ? target : null,
+      targetId: id('targetId'),
+      sessionId: id('sessionId'),
+    );
   }
 }
+
+const _targets = {'session', 'ticket', 'task', 'merge', 'system'};
+final _safeId = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
+
+/// Ids from a push or a notification payload go into REST paths and notification ids, so
+/// only plain ids pass.
+bool isSafeId(String? s) => s != null && _safeId.hasMatch(s);
 
 /// One notification per inbox row: a stable id from the row id, so a stacked or newer
 /// push replaces it in place and `inbox.remove` can cancel it.
@@ -129,11 +150,20 @@ PushNote rowNote(InboxItem item, {PushNote? detail}) {
   );
 }
 
+/// Ids of older, row-less local notes this row note replaces: the one a foreground
+/// prompt raised under `stableNoteId(requestId)` before the row was known.
+List<int> supersededIds(PushNote n) {
+  final p = NotePayload.decode(n.payload);
+  final r = p?.requestId;
+  return p?.inbox != null && r != null ? [stableNoteId(r)] : const [];
+}
+
 /// Desktop toast rule: a push-kind row that is new or stacked (count up, or a newer
 /// `updatedAt`), unread and open, while the window is not focused. The caller only asks
 /// for live frames, never for the initial fetch or a reconnect refetch.
 bool shouldToast({InboxItem? prev, required InboxItem next, required bool focused, required DateTime now}) {
   if (focused || !pushKinds.contains(next.kind)) return false;
+  if (prev?.snoozedUntil != null) return false; // a snooze waking up: the daemon sends no push for it
   if (!next.isUnread || !next.isOpen(now)) return false;
   return prev == null || next.count > prev.count || next.updatedAt.isAfter(prev.updatedAt);
 }
