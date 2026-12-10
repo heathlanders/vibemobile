@@ -211,8 +211,9 @@ is the integer `id` (not the per-project `number`): non-digits give 400, an unkn
 A **list row** is `{id, number, type, state, title, createdAt, updatedAt, mergedInto,
 hasChannel, stillBroken}`. `mergedInto` is a ticket `number` in the same project (or null),
 `hasChannel` is whether a Discord channel exists, and `stillBroken` is true when the state is
-`in_progress` and the ticket's latest `state` event is `still_broken` (the owner has not
-moved it on since).
+`in_progress` and the stored `tickets.still_broken` column is set (the `still_broken`
+transition sets it; any other state change clears it; it is not derived from events, which a
+merge moves between tickets).
 
 | Route | Result |
 |---|---|

@@ -177,75 +177,102 @@ class _TicketActionsState extends State<TicketActions> {
 
 /// Make Task: the owner edits the title and the body (prefilled, framed as data) and confirms.
 /// Returns null on cancel.
-Future<({String title, String body})?> showMakeTaskDialog(BuildContext context, {required String title, required String body}) async {
-  final t = TextEditingController(text: title);
-  final b = TextEditingController(text: body);
-  try {
-    return await showDialog<({String title, String body})>(
-      context: context,
-      builder: (ctx) => AlertDialog(
+Future<({String title, String body})?> showMakeTaskDialog(BuildContext context, {required String title, required String body}) =>
+    showDialog<({String title, String body})>(context: context, builder: (_) => _MakeTaskDialog(title: title, body: body));
+
+// The dialogs own their controllers: the route's exit animation still builds the fields after
+// showDialog returns, so disposing them in the caller would use them after dispose.
+class _MakeTaskDialog extends StatefulWidget {
+  const _MakeTaskDialog({required this.title, required this.body});
+  final String title;
+  final String body;
+
+  @override
+  State<_MakeTaskDialog> createState() => _MakeTaskDialogState();
+}
+
+class _MakeTaskDialogState extends State<_MakeTaskDialog> {
+  late final _t = TextEditingController(text: widget.title);
+  late final _b = TextEditingController(text: widget.body);
+
+  @override
+  void dispose() {
+    _t.dispose();
+    _b.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
         title: const Text('Make Task'),
         content: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextField(controller: t, decoration: const InputDecoration(labelText: 'Title'), maxLength: 200),
-            TextField(controller: b, decoration: const InputDecoration(labelText: 'What the Task should do'), minLines: 4, maxLines: 10),
+            TextField(controller: _t, decoration: const InputDecoration(labelText: 'Title'), maxLength: 200),
+            TextField(controller: _b, decoration: const InputDecoration(labelText: 'What the Task should do'), minLines: 4, maxLines: 10),
           ]),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
           FilledButton(
             onPressed: () {
-              if (t.text.trim().isEmpty) return;
-              Navigator.pop(ctx, (title: t.text.trim(), body: b.text));
+              if (_t.text.trim().isEmpty) return;
+              Navigator.pop(context, (title: _t.text.trim(), body: _b.text));
             },
             child: const Text('Create Task'),
           ),
         ],
-      ),
-    );
-  } finally {
-    t.dispose();
-    b.dispose();
-  }
+      );
 }
 
 const ticketTypes = ['bug', 'feature', 'update'];
 
 /// Promote a Note to a ticket: pick the type, edit the title. Null on cancel.
-Future<({String type, String title})?> showPromoteDialog(BuildContext context, {required String title}) async {
-  final t = TextEditingController(text: title);
-  var type = 'feature';
-  try {
-    return await showDialog<({String type, String title})>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => AlertDialog(
-          title: const Text('Promote to ticket'),
-          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+Future<({String type, String title})?> showPromoteDialog(BuildContext context, {required String title}) =>
+    showDialog<({String type, String title})>(context: context, builder: (_) => _PromoteDialog(title: title));
+
+class _PromoteDialog extends StatefulWidget {
+  const _PromoteDialog({required this.title});
+  final String title;
+
+  @override
+  State<_PromoteDialog> createState() => _PromoteDialogState();
+}
+
+class _PromoteDialogState extends State<_PromoteDialog> {
+  late final _t = TextEditingController(text: widget.title);
+  String _type = 'feature';
+
+  @override
+  void dispose() {
+    _t.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Promote to ticket'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             SegmentedButton<String>(
               segments: [for (final k in ticketTypes) ButtonSegment(value: k, label: Text(ticketTypeLabel(k)))],
-              selected: {type},
-              onSelectionChanged: (v) => setS(() => type = v.first),
+              selected: {_type},
+              onSelectionChanged: (v) => setState(() => _type = v.first),
             ),
             const SizedBox(height: Spacing.md),
-            TextField(controller: t, decoration: const InputDecoration(labelText: 'Title'), maxLength: 120),
+            TextField(controller: _t, decoration: const InputDecoration(labelText: 'Title'), maxLength: 120),
           ]),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            FilledButton(
-              onPressed: () {
-                if (t.text.trim().isEmpty) return;
-                Navigator.pop(ctx, (type: type, title: t.text.trim()));
-              },
-              child: const Text('Promote'),
-            ),
-          ],
         ),
-      ),
-    );
-  } finally {
-    t.dispose();
-  }
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              if (_t.text.trim().isEmpty) return;
+              Navigator.pop(context, (type: _type, title: _t.text.trim()));
+            },
+            child: const Text('Promote'),
+          ),
+        ],
+      );
 }
 
 /// New ticket from the app (Q10). It starts approved. While the title is typed, similar
