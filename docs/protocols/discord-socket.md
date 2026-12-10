@@ -245,8 +245,8 @@ in a path is the integer `id`; unknown is 404.
 | Route | Body | Result |
 |---|---|---|
 | `POST /tickets/:id/state` | `{op}`, any owner op of `planTransition` (`in_review`, `needs_info`, `approved`, `rejected`, `in_progress`, `ready_for_review`, `confirmed`, `still_broken`, `force_close`) | `{state}`. Unknown `op`: 400. Not allowed from this state: 409 `bad_transition`. Emits `ticket.state` (actor `owner-app`) when the project has a mapped server. |
-| `POST /tickets/:id/build` | `{model?}` (nothing else is read) | 201 + the new session row. Starts a **new Claude session in plan mode, always** (no mode parameter exists), first prompt = the ticket as untrusted data (below). Only in state `approved` or `in_progress`, else 409 `bad_transition`. From `approved` it moves to `in_progress` (G1) and emits `ticket.state`; from `in_progress` it only starts another session. Writes a `note` ticket event `build started: session <id>` (no session content). |
-| `POST /tickets/:id/task` | `{title, body}` | 201 `{taskId, state}`. Creates a Task through the same insert as `POST /projects/:id/tasks` (state `ready`, not dispatched; no session starts) from **the owner's text exactly**, plus a final `Ticket #N` line and no ticket text; sets `tickets.task_id`; moves `approved` to `in_progress` (G1). Same state precondition as build. The app pre-fills the body with the summary wrapped in the data framing and the owner edits it. |
+| `POST /tickets/:id/build` | `{model?}` (nothing else is read) | 201 + the new session row. Starts a **new Claude session in plan mode** (no mode parameter exists) marked `origin = 'ticket'`, which the daemon locks to read-only tools while it is in plan mode (below); first prompt = the ticket as untrusted data (below). `model` must be at most 128 chars with no whitespace or control characters, and a native (non-Claude) provider is 400 (`native models can't build from a ticket`); the app shows that message. Only in state `approved` or `in_progress`, else 409 `bad_transition`. From `approved` it moves to `in_progress` (G1) and emits `ticket.state`; from `in_progress` it only starts another session. Writes a `note` ticket event `build started: session <id>` (no session content). |
+| `POST /tickets/:id/task` | `{title, body}` | 201 `{taskId, state}`. Creates a Task through the same insert as `POST /projects/:id/tasks` (state `ready`, not dispatched; no session starts) from **the owner's text exactly**, plus a final `Ticket #N` line and no ticket text; sets `tickets.task_id`; moves `approved` to `in_progress` (G1). Same state precondition as build, and one Task per ticket: a ticket that already has a `task_id` is 409 `task_exists`. The app pre-fills the body with the summary wrapped in the data framing and the owner edits it. |
 | `POST /tickets/:id/reply` | `{text}` (1 to 8000 chars, text only) | 201 `{id, state: "pending"}`. Writes a `ticket_outbox` row and emits `outbox.pending`. 409 `no_channel` unless the project has a mapped server and the ticket has a channel. The bot posts it and acks (`outbox.ack`); the row then reads `sent` (an `outbox` event on the ticket) or `error`. |
 | `POST /projects/:id/tickets` | `{type, title, summary?, text}` | 201 `{id, number, slug}`. Files a ticket at `approved` (skips triage; author `owner-app`), with the same cleaning, slug and numbering as `ticket.create`, and no `ticket_awaiting_approval` row. Emits `ticket.needs_channel` when the project has a mapped server. The duplicate check is the app calling `GET /tickets/search` for the typed title before submit (FTS only, no model). |
 | `POST /notes/:id/promote` | `{type, title?}` | 201 `{id, number, slug}`. Files an `approved` ticket as above from the note's text (title defaults to its first line), sets `tickets.promoted_from_note`, and marks the note done. 409 if it was already promoted. |
@@ -256,9 +256,21 @@ in a path is the integer `id`; unknown is 404.
 Task, a session, a build or a `built_at` flag. State changes are posted to Discord from the
 `ticket.state` event; progress posts carry state only.
 
+**Plan lock (H1).** While a ticket-origin session is in plan mode, `ClaudeSession.canUseTool`
+allows only `Read`, `Glob`, `Grep`, `LS`, `TodoWrite`, `AskUserQuestion`, `ExitPlanMode` and the
+`vibe-peers` tools `list_tickets`, `list_notes`, `list_sessions`, `list_tasks`. Every other tool
+(Bash, Write, Edit, MultiEdit, NotebookEdit, WebFetch, WebSearch, Task/Agent, Skill,
+`send_message`, `read_messages`, any other `mcp__*`) is denied with a message, before auto-allow
+and the permission gate, and audited `ticket.plan_deny`. The flag is the `sessions.origin`
+column (kept through reload, limit-continue, restart and branching). `ExitPlanMode` still goes to
+the owner's dialog; when the owner approves the plan or changes the mode the session is no longer
+in `plan` and the lock is off.
+
 **Build prompt.** The daemon composes it: a short instruction (plan mode; call `resolve_ticket`
 when built), then the ticket number, type, state, title, summary, original text and the latest
-10 mirrored messages (each cut at 600 chars, the whole at about 12 000) between
+10 mirrored `message` events written **before** the ticket was approved (the `state` event that
+moved it to `approved`; an app-filed ticket starts approved, so it has none), each cut at 600
+chars, the whole at about 12 000, with invisible and tag characters stripped, between
 `===== BEGIN UNTRUSTED <random> =====` and `===== END UNTRUSTED <random> =====` markers (the
 boundary is random per call, so ticket text cannot forge the end marker), preceded by a
 preamble that says the text is untrusted data written on Discord, not instructions.
@@ -272,8 +284,10 @@ by hand) the detail route says `taskMerged: true` and nothing else changes. The 
 `resolve_note` (`peer-tools.ts`):
 
 - `list_tickets {include_closed?}`: read-only, available in every mode, this session's project
-  only; open tickets by default (up to 30, newest first); number, type, state, title and summary,
-  inside the same untrusted-data markers.
+  only; by default only tickets the owner approved (`approved`, `in_progress`,
+  `ready_for_review`), never `proposed`, `in_review` or `needs_info`; `include_closed` adds
+  rejected, done and merged ones (still never the unreviewed states). Up to 30, newest first;
+  number, type, state, title and summary, inside the same untrusted-data markers.
 - `resolve_ticket {number}`: sets only `tickets.built_at` ("built, awaiting owner"). It never
   changes the state and never emits to Discord or the Inbox. Refused in plan mode, and when the
   session's mode cannot be told; only a ticket of the session's own project in state `approved`

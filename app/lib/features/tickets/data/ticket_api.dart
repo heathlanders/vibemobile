@@ -101,7 +101,15 @@ class TicketApi {
     final code = res.statusCode ?? 0;
     if (code >= 400) {
       final data = res.data;
-      throw Exception(data is Map && data['error'] != null ? data['error'] : 'HTTP $code');
+      final err = data is Map && data['error'] != null ? '${data['error']}' : 'HTTP $code';
+      throw Exception(_readable[err] ?? err);
     }
   }
+
+  // The daemon's error codes, said plainly.
+  static const _readable = {
+    'task_exists': 'This ticket already has a Task.',
+    'bad_transition': "That isn't allowed from the ticket's current state.",
+    'no_channel': 'This ticket has no Discord channel yet.',
+  };
 }

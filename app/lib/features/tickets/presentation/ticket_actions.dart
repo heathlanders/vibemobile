@@ -133,7 +133,8 @@ class _TicketActionsState extends State<TicketActions> {
           Wrap(spacing: Spacing.sm, runSpacing: Spacing.xs, children: [
             if (ticketCanBuild(state)) ...[
               FilledButton.tonalIcon(icon: const Icon(Icons.play_arrow_outlined, size: 18), label: const Text('Build in chat'), onPressed: _busy ? null : _buildInChat),
-              OutlinedButton.icon(icon: const Icon(Icons.account_tree_outlined, size: 18), label: const Text('Make Task'), onPressed: _busy ? null : _makeTask),
+              if (_d.taskId == null) // one Task per ticket (the daemon answers 409 task_exists otherwise)
+                OutlinedButton.icon(icon: const Icon(Icons.account_tree_outlined, size: 18), label: const Text('Make Task'), onPressed: _busy ? null : _makeTask),
             ],
             for (final o in ops)
               o.destructive

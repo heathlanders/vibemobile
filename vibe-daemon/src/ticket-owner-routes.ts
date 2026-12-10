@@ -13,6 +13,7 @@ import type { DB } from "./db.js";
 import type { Tmux } from "./tmux.js";
 import { logEvent, type Device } from "./auth.js";
 import { emitDiscordEvent } from "./discord-events.js";
+import { isNativeProvider, providerFor } from "./gateway.js";
 import { createSession } from "./sessions.js";
 import { MAX_BODY_CHARS, MAX_TITLE_CHARS, insertTask } from "./tasks.js";
 import { addEvent, changeState, cleanText, createTicket, frameTicketData, STATE_OPS, TYPES, type StateOp, type Ticket } from "./tickets.js";
@@ -35,11 +36,18 @@ const guildOf = (db: DB, projectId: string): string | null =>
 
 /** First prompt of a Build-in-chat session: the ticket as framed, untrusted data. */
 export function buildPrompt(db: DB, t: Ticket): string {
-  const msgs = (
-    db
-      .prepare("SELECT text FROM ticket_events WHERE ticket_id = ? AND kind IN ('message','outbox') AND text IS NOT NULL AND text != '' ORDER BY id DESC LIMIT ?")
-      .all(t.id, BUILD_MESSAGES) as { text: string }[]
-  ).reverse();
+  // Only messages written BEFORE the owner approved the ticket: what the owner reviewed, not what was
+  // added since (an app-filed ticket starts approved, so none).
+  const approved = db.prepare("SELECT id FROM ticket_events WHERE ticket_id = ? AND kind = 'state' AND text = 'approved' ORDER BY id DESC LIMIT 1").get(t.id) as
+    | { id: number }
+    | undefined;
+  const msgs = approved
+    ? (
+        db
+          .prepare("SELECT text FROM ticket_events WHERE ticket_id = ? AND kind = 'message' AND id < ? AND text IS NOT NULL AND text != '' ORDER BY id DESC LIMIT ?")
+          .all(t.id, approved.id, BUILD_MESSAGES) as { text: string }[]
+      ).reverse()
+    : [];
   const data = [
     `Ticket #${t.number} (${t.type}, state ${t.state})`,
     `Title: ${t.title}`,
@@ -102,11 +110,20 @@ export function registerTicketOwnerRoutes(app: FastifyInstance, db: DB, tmux: Tm
     const t = load((req.params as { id: string }).id);
     if (!t) return reply.code(404).send({ error: "ticket not found" });
     if (t.state !== "approved" && t.state !== "in_progress") return reply.code(409).send({ error: "bad_transition" });
-    const model = ((req.body ?? {}) as { model?: unknown }).model; // the only field read: the model picker, as for Notes
+    // The only field read: the model picker, as for Notes. Claude-engine models only (a native engine has no
+    // plan-mode lock), validated like the live model switch.
+    const raw = ((req.body ?? {}) as { model?: unknown }).model;
+    let model: string | undefined;
+    if (raw !== undefined && raw !== null) {
+      const m = typeof raw === "string" ? raw.trim() : "";
+      if (!m || m.length > 128 || /[\s\u0000-\u001f]/.test(m)) return reply.code(400).send({ error: "bad model" });
+      if (isNativeProvider(providerFor(m))) return reply.code(400).send({ error: "native models can't build from a ticket: pick a Claude model" });
+      model = m;
+    }
     const res = await createSession(
       db,
       tmux,
-      { project_id: t.project_id, kind: "claude", title: `Ticket #${t.number}`, initialPrompt: buildPrompt(db, t), mode: "plan", model: typeof model === "string" ? model : undefined },
+      { project_id: t.project_id, kind: "claude", title: `Ticket #${t.number}`, initialPrompt: buildPrompt(db, t), mode: "plan", model, origin: "ticket" },
       device(req),
     ).catch((e: unknown) => ({ ok: false as const, status: 500, error: e instanceof Error ? e.message : "could not create the session" }));
     if (!res.ok) return reply.code(res.status).send({ error: res.error });
@@ -129,6 +146,7 @@ export function registerTicketOwnerRoutes(app: FastifyInstance, db: DB, tmux: Tm
     if (typeof b.body !== "string") return reply.code(400).send({ error: "body must be a string" });
     if (b.body.length > MAX_BODY_CHARS - REF_ROOM) return reply.code(400).send({ error: "body too long" });
     if (t.state !== "approved" && t.state !== "in_progress") return reply.code(409).send({ error: "bad_transition" });
+    if (t.task_id) return reply.code(409).send({ error: "task_exists" });
     const ref = `Ticket #${t.number}`;
     const taskId = insertTask(db, t.project_id, b.title.trim(), b.body.trim() ? `${b.body.trim()}\n\n${ref}` : ref, [], []);
     db.prepare("UPDATE tickets SET task_id = ?, updated_at = ? WHERE id = ?").run(taskId, new Date().toISOString(), t.id);

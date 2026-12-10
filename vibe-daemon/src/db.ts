@@ -434,6 +434,9 @@ function migrate(db: DB): void {
   // Session mode (proposal 25): 'ask' | 'auto' | 'plan'. null = daemon default
   // (auto). Persisted so a reaped/restarted session resumes in the same mode.
   if (!has("sessions", "mode")) db.exec("ALTER TABLE sessions ADD COLUMN mode TEXT");
+  // Where the session came from: 'ticket' = started by Build in chat (ticket text is its prompt), which
+  // locks it to read-only tools while it is in plan mode (claude.ts, security.md #37). null = ordinary.
+  if (!has("sessions", "origin")) db.exec("ALTER TABLE sessions ADD COLUMN origin TEXT");
   // SDK uuid of a user message (ADR 0023): the daemon mints it, sends it as
   // SDKUserMessage.uuid, and Query.rewindFiles() takes it. Null for older rows /
   // other engines — those turns can't be rewound.

@@ -92,6 +92,12 @@ type Pending = { resolve: (r: unknown, deviceId?: string | null) => void; req: R
 // gate's auto-allow flag; both run the SDK in 'default'.
 const sdkMode = (m: SessionMode): "default" | "plan" => (m === "plan" ? "plan" : "default");
 
+/** Tools a ticket-origin session may use in plan mode: read-only code access, planning, questions, and peer reads. */
+export const TICKET_PLAN_TOOLS: ReadonlySet<string> = new Set([
+  "Read", "Glob", "Grep", "LS", "TodoWrite", "AskUserQuestion", "ExitPlanMode",
+  `mcp__${PEER_SERVER}__list_tickets`, `mcp__${PEER_SERVER}__list_notes`, `mcp__${PEER_SERVER}__list_sessions`, `mcp__${PEER_SERVER}__list_tasks`,
+]);
+
 export class ClaudeSession implements EngineSession {
   // Every attached client (phone + desktop) gets every frame; first answer wins.
   private readonly sockets = new Set<WebSocket>();
@@ -122,6 +128,8 @@ export class ClaudeSession implements EngineSession {
   // tools (peer-tools.ts, proposal 30). Null (tests, spikes) → no peer tools.
   peerRegistry: Map<string, EngineSession> | null = null;
   private prePlanMode: SessionMode = DEFAULT_MODE; // where an approved plan returns to
+  // Started by Build in chat (sessions.origin = 'ticket'): while in plan mode only TICKET_PLAN_TOOLS run.
+  private readonly ticketOrigin: boolean;
   // Tool-permission round-trips run through the shared gate (permission-gate.ts,
   // ADR 0008). AskUserQuestion / other dialogs stay here (Claude-specific).
   private readonly gate: PermissionGate;
@@ -162,6 +170,7 @@ export class ClaudeSession implements EngineSession {
       () => this.settlePermissions(),
     );
     this.mode = initialMode;
+    this.ticketOrigin = (this.db.prepare("SELECT origin FROM sessions WHERE id = ?").get(this.id) as { origin: string | null } | undefined)?.origin === "ticket";
     this.gate.setAutoAllow(initialMode !== "ask");
     // Persisted effort (proposal 39): a resumed or restarted session keeps its level.
     // Read here, not in start(), so attach() reports it whichever runs first.
@@ -578,6 +587,17 @@ export class ClaudeSession implements EngineSession {
   // (Q&A, not a permission) and handled here; every other tool goes through the
   // shared permission gate (permission-gate.ts), same as the native engine.
   private canUseTool = (toolName: string, input: Record<string, unknown>, opts: any): Promise<unknown> => {
+    // Ticket-origin lock (security.md #37): ticket text is hostile, so while the session is in plan
+    // mode it may only read. Checked first, so no auto-allow, lease or gate path can override a deny,
+    // and every caller (subagent tool calls too) goes through this one function. The lock lifts when
+    // the owner approves the plan or switches the mode: `this.mode` is then no longer "plan".
+    if (this.ticketOrigin && this.mode === "plan" && !TICKET_PLAN_TOOLS.has(toolName)) {
+      logEvent(this.db, "ticket.plan_deny", null, `${this.id}:${toolName.slice(0, 80)}`);
+      return Promise.resolve({
+        behavior: "deny",
+        message: `${toolName} is not available: this session was started from a ticket and is read-only while it is in plan mode. Read the code and propose a plan; the owner approves it to continue.`,
+      });
+    }
     // AskUserQuestion is NOT a user_dialog in SDK 0.3.169 — it arrives through
     // canUseTool. Render its questions on the phone and return the picks via
     // updatedInput.answers (the tool's "answers collected by the permission

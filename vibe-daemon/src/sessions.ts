@@ -81,6 +81,7 @@ export type CreateSessionInput = {
   worktree?: boolean;
   agent?: { label: string; command: string };
   preset?: string;
+  origin?: "ticket"; // Build in chat: read-only lock while in plan mode
 };
 export type CreateSessionResult =
   | { ok: true; body: { id: string; project_id: string; kind: string; title: string | null; status: string; created_at: string; model: string | null; worktree_branch: string | null } }
@@ -90,7 +91,7 @@ const fail = (status: number, error: string): CreateSessionResult => ({ ok: fals
 // Everything after request validation: project lookup, caps, disk guard, worktree,
 // row insert. Shared by POST /sessions and task dispatch (tasks.ts).
 export async function createSession(db: DB, tmux: Tmux, input: CreateSessionInput, deviceId: string | null): Promise<CreateSessionResult> {
-  const { project_id, kind, title, initialPrompt, model, preset, mode, worktree, agent } = input;
+  const { project_id, kind, title, initialPrompt, model, preset, mode, worktree, agent, origin } = input;
   const project = db.prepare("SELECT id, path FROM projects WHERE id = ?").get(project_id) as
     | { id: string; path: string }
     | undefined;
@@ -140,8 +141,8 @@ export async function createSession(db: DB, tmux: Tmux, input: CreateSessionInpu
   const sessionModel = kind === "claude" && typeof model === "string" && model.trim() ? model.trim() : null;
   const sessionTitle = title ?? agent?.label ?? null;
   db.prepare(
-    "INSERT INTO sessions (id, project_id, kind, title, status, created_at, initial_prompt, model, mode, worktree_path, worktree_branch, base_ref, target_branch) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-  ).run(id, project_id, kind, sessionTitle, "live", created_at, initial, sessionModel, mode ? parseMode(mode) : null, wt?.path ?? null, wt?.branch ?? null, wt?.baseRef ?? null, wt?.targetBranch ?? null);
+    "INSERT INTO sessions (id, project_id, kind, title, status, created_at, initial_prompt, model, mode, worktree_path, worktree_branch, base_ref, target_branch, origin) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+  ).run(id, project_id, kind, sessionTitle, "live", created_at, initial, sessionModel, mode ? parseMode(mode) : null, wt?.path ?? null, wt?.branch ?? null, wt?.baseRef ?? null, wt?.targetBranch ?? null, origin ?? null);
   logEvent(db, "session.create", deviceId, agent ? `${id} preset:${preset}` : id);
 
   return {
