@@ -8,6 +8,9 @@ import 'package:flutter/foundation.dart';
 /// camera, on-device speech — are gated on this; desktop builds skip them.
 final bool isMobile = Platform.isAndroid || Platform.isIOS;
 
+/// Windows or Linux: the platforms with a window plugin and desktop toasts.
+final bool isDesktop = Platform.isWindows || Platform.isLinux;
+
 /// Shortest logical side below which a mobile device is a phone (proposal 54).
 const phoneShortestSide = 600.0;
 

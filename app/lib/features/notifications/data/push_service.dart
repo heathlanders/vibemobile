@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:ui';
 
 import 'package:firebase_core/firebase_core.dart';
@@ -6,6 +7,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import '../../../core/desktop_window.dart';
 import '../../../core/platform.dart';
 import '../../../core/providers.dart';
 import '../../../core/token_store.dart';
@@ -363,14 +365,15 @@ class PushService {
   static Future<void> _onResponse(NotificationResponse r) async {
     final p = NotePayload.decode(r.payload);
     if (p == null) return;
-    final isAction = p.action != null || r.notificationResponseType == NotificationResponseType.selectedNotificationAction;
-    if (isAction) {
-      await answerFromAction(r);
-    } else if (p.inbox != null) {
-      await _tapInbox(p.inbox!);
-    } else {
-      _open(p.sessionId);
-    }
+    await routeNoteResponse(
+      p,
+      typedAsAction: r.notificationResponseType == NotificationResponseType.selectedNotificationAction,
+      windows: Platform.isWindows,
+      raiseWindow: raiseAppWindow,
+      answer: () => answerFromAction(r),
+      tapInbox: _tapInbox,
+      openSession: _open,
+    );
   }
 
   /// Send the answer an action maps to. Runs in either isolate.

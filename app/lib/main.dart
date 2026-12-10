@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 import 'core/app_log.dart';
+import 'core/desktop_window.dart';
 import 'core/platform.dart';
 import 'core/providers.dart';
 import 'core/theme.dart';
@@ -21,6 +22,7 @@ import 'features/dashboard/presentation/dashboard_screen.dart';
 import 'features/dashboard/presentation/desktop_shell.dart';
 import 'features/editor/window/editor_window_app.dart';
 import 'features/inbox/domain/inbox_item.dart';
+import 'features/inbox/data/inbox_notifier.dart' show inboxWindowProvider;
 import 'features/inbox/presentation/inbox_host.dart';
 import 'features/inbox/presentation/inbox_nav.dart';
 import 'features/notifications/data/push_service.dart';
@@ -50,6 +52,9 @@ Future<void> main(List<String> args) async {
     await runEditorWindow();
     return;
   }
+  // Desktop window plugin: real focus for the inbox and the toast-tap raise. After the
+  // editor branch: that window is its own process and never touches it.
+  await initDesktopWindow();
   // Push (ADR 0013): FCM + local notifications. Fail-soft — never blocks startup.
   await PushService.init();
   // Phones are portrait-only (proposal 54); tablets and desktop rotate freely.
@@ -59,7 +64,10 @@ Future<void> main(List<String> args) async {
       await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     }
   }
-  runApp(const ProviderScope(child: VibeMobileApp()));
+  runApp(ProviderScope(
+    overrides: [if (appWindow != null) inboxWindowProvider.overrideWithValue(appWindow)],
+    child: const VibeMobileApp(),
+  ));
 }
 
 class VibeMobileApp extends ConsumerStatefulWidget {

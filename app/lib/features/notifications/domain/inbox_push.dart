@@ -167,3 +167,28 @@ bool shouldToast({InboxItem? prev, required InboxItem next, required bool focuse
   if (!next.isUnread || !next.isOpen(now)) return false;
   return prev == null || next.count > prev.count || next.updatedAt.isAfter(prev.updatedAt);
 }
+
+/// Whether a notification response is a button press (answer in place) rather than a body
+/// tap. A button's payload names its action. Android and Linux also type it, but the
+/// Windows plugin types EVERY activation as an action (it can't tell a body tap from a
+/// button), so there only the payload decides.
+bool isActionResponse(NotePayload p, {required bool typedAsAction, required bool windows}) =>
+    p.action != null || (typedAsAction && !windows);
+
+/// Route a notification response. A button answers in place and never raises the window;
+/// a body tap raises it first (a no-op off the desktop), then opens the target.
+Future<void> routeNoteResponse(
+  NotePayload p, {
+  required bool typedAsAction,
+  required bool windows,
+  required Future<void> Function() raiseWindow,
+  required Future<void> Function() answer,
+  required Future<void> Function(InboxRef) tapInbox,
+  required void Function(String sessionId) openSession,
+}) async {
+  if (isActionResponse(p, typedAsAction: typedAsAction, windows: windows)) return answer();
+  await raiseWindow();
+  final ref = p.inbox;
+  if (ref != null) return tapInbox(ref);
+  openSession(p.sessionId);
+}
