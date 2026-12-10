@@ -1,6 +1,6 @@
 # 74 — Discord as a ticketing front door (`vibe-discord`)
 
-**Status:** idea 2026-12-09, design worked through with the owner the same day (Q1–Q7 below).
+**Status:** accepted 2026-12-10 (owner: build now, 75 G12). Design Q1–Q7 decided 2026-12-09; Q6 amended, triage model, transport and admin decided 2026-12-10 (below and in [75](75-project-management-and-notifications.md)). Decisions: [ADR 0034](../decisions/0034-vibe-discord-daemon-socket.md) (proposed). Build steps: PLAN.md Milestone "Tickets and Inbox".
 Prior-art check done 2026-12-09. Not accepted; no code. The VibeMobile side (notification
 centre, ticket views) is split out to [75](75-project-management-and-notifications.md).
 
@@ -19,7 +19,7 @@ of truth; Discord is only the collaboration UI.**
 3. The bot creates a private ticket channel in the right category, named from the backend's
    per-project number: `BUGS / #591-fix-mobile-app-button`.
 4. The owner reviews: approve, reject, or ask questions in the channel (`needs info`).
-5. Approved → a Note lands in that project's VibeMobile Inbox. The owner builds it from there.
+5. Approved → the ticket shows in VibeMobile's Inbox as approved; the owner builds it from there (75).
 6. The bot posts state-only progress into the channel (build started, merged).
 7. The owner marks **Ready for review**; the collaborator (or the owner) confirms it works.
 8. On close the bot posts one line to `#ticket-log` and deletes the channel. The full record is
@@ -34,7 +34,7 @@ of truth; Discord is only the collaboration UI.**
 | Q3 | Intake granularity | **One post → one proposal**, with a **duplicate / already-done check** against the backend (below). No gathering of several messages. |
 | Q4 | Who closes | Owner marks **Ready for review**; collaborator **or owner** confirms. "Still broken" → back to in progress. Unconfirmed after 3 days → auto-close as `done (unconfirmed)`. Owner can force-close. |
 | Q5 | Who may do what | Roles held in the backend per server, keyed by Discord user ID (not Discord roles). See table. Ticket channels are private to owner + collaborators. |
-| Q6 | What approval does in VibeMobile | Creates a **Note**, never a Task. Building VibeMobile's side out is proposal 75. |
+| Q6 | What approval does in VibeMobile | ~~Creates a **Note**~~ **Amended 2026-12-10 ([75](75-project-management-and-notifications.md) Q2):** creates no Note; the approved ticket itself is the work item, with "Build in chat" / "Make Task" in the app (owner tap only). The bot never creates a Task. |
 | Q7 | Where the bot runs | Its own process and systemd unit, `vibe-discord/` next to `vibe-daemon/`. Restarting it never touches sessions; own memory limit. |
 
 | Action | Owner | Collaborator | Anyone else |
@@ -75,16 +75,21 @@ lives in the backend and in a pinned status message the bot edits.
 
 The AI only suggests; a person always taps. Owner-only `/merge A into B` fixes misses.
 
-**Model:** the daemon's existing locked-down Agent SDK call, as in `vibe-daemon/src/titler.ts`
-(`tools: []`, `settingSources: []`, `mcpServers: {}`, `maxTurns: 1`, `persistSession: false`,
-Haiku). Runs on the owner's Claude login; no API key. If triage is unavailable, the bot still
-offers "create untriaged". Subscription terms for a bot others talk to: **unchecked**. Fine for
-the owner's own team; a product would need an API key.
+**Model (amended 2026-12-10, owner decision T1): local Ollama, not the owner's Claude login.**
+The collaborator triggers triage and reads its output; the Claude terms forbid routing
+subscription credentials "on behalf of" others ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance),
+[consumer terms](https://www.anthropic.com/legal/consumer-terms)), and enforcement would hit
+the login that runs all of VibeMobile. Ollama is already wired (`VIBE_OLLAMA_URL`,
+`providers.ts`); a model like `qwen3.5:9b` is installed. Call: no tools, JSON format, schema-checked
+output, 20 s timeout, short `keep_alive` (RAM; the box has hit OOM). Weaker duplicate checks
+are the accepted cost; the FTS pre-filter carries most of it and a person always taps. If
+triage fails or Ollama is down, the bot offers "create untriaged". (Rejected: API key on Haiku,
+~$1/month; subscription login, grey.) See [ADR 0034](../decisions/0034-vibe-discord-daemon-socket.md).
 
 ## Backend (source of truth)
 
 - Tables, sketch: servers (→ project), members (role), tickets (project, number, type, state,
-  title, summary, channel, links: related / regression-of / Note / Task), ticket events
+  title, summary, channel, links: related / regression-of / promoted-from Note / Task), ticket events
   (mirrored messages, state changes, who).
 - **Mirror live, not on close.** Every message and attachment is saved as it is posted.
   Attachment files are downloaded at once (Discord CDN links are signed and expire). Delete on
@@ -95,18 +100,33 @@ the owner's own team; a product would need an API key.
 
 - **Outbound only.** `vibe-discord` is a gateway client; button clicks arrive as gateway
   `INTERACTION_CREATE`. No HTTP interactions endpoint, no inbound webhooks. ADR 0005 holds.
-- **Narrow bot token to the daemon** (localhost): create/read tickets and Notes, run triage,
-  read task state. No sessions, no dispatch, no pairing. Today device tokens have no scopes
-  (`auth.ts`), so this is an auth change → **ADR + `reviewer` pass** (per proposal 73).
+- **Dedicated Unix socket, not a token** (decided 2026-12-10, 75 G11): the bot reaches the
+  daemon only over `~/.config/vibe-daemon/discord.sock`, mode 600, with an allowlisted op set
+  (tickets, triage, attachments, outbox). No sessions, no dispatch, no Tasks, no pairing, no
+  change to device auth. [ADR 0034](../decisions/0034-vibe-discord-daemon-socket.md),
+  [protocol](../protocols/discord-socket.md). **`reviewer` pass** before a real server.
+- **Admin only from VibeMobile** (75 G10): server → project map and collaborator IDs are
+  edited on the owner's paired device. The bot has no admin commands.
+- **Ignore bots and webhooks:** drop any message with `author.bot` or `webhook_id`; match
+  people by user ID only (the claude-code-action `[bot]` actor bypass is the cautionary case).
+- **Strip zero-width and hidden-markdown characters** from triage titles and summaries before
+  the owner sees them at approval.
+- **Attachments are untrusted files:** size cap, stored on the data disk, never executed;
+  the voice-note transcription path treats them as hostile input too.
 - **Triage has no tools.** Worst case from a hostile post is a bad suggestion a person rejects.
   Slugs are cleaned to `[a-z0-9-]` and length-capped.
-- **Notes, never Tasks.** A Task body enters a session's first prompt as an instruction and
-  dispatch starts auto mode (`tasks.ts`, `task-routes.ts`). Notes are framed as data.
-- **Discord Manage Channels only on the ticket categories.** Untested: whether a category-level
-  grant is enough to create/delete there. Test on a scratch server first.
+- **Never Tasks from the bot.** A Task body enters a session's first prompt as an instruction and
+  dispatch starts auto mode (`tasks.ts`, `task-routes.ts`). Ticket text reaches a session only
+  framed as data, and a Task only by the owner's tap in the app (75 Q2).
+- **Discord Manage Channels only on the ticket categories; never `MANAGE_ROLES`.** Docs
+  conflict on whether a category-level grant is enough; staff statements and the positions
+  endpoint say the category is the permission context (checked 2026-12-10). Create with
+  `parent_id` and **no** `permission_overwrites` so the channel inherits the private category.
+  Still test on a scratch server first.
 - **Progress posts carry state only**, never session content or code.
 - One bot token covers every server; keep it only on the box. Needs the Message Content intent
-  (free under 10k users).
+  (free and unverified under 100 servers / 10k users); it also gates the `attachments` field,
+  so live mirroring depends on it.
 
 ## Prior art (checked 2026-12-09)
 
@@ -137,11 +157,11 @@ structured export with files into a self-hosted backend, no inbound traffic.
 
 ## Phases
 
-0. **Prep:** ADR for the bot token scope; scratch-server test of category-level permissions.
+0. **Prep:** ADR 0034 (socket, written, proposed); scratch-server test of category-level permissions.
 1. **MVP:** `vibe-discord` unit; server → project map and members; `#intake` triage with the
    duplicate check; ticket channels, states, pinned status; live mirroring; close flow,
-   `#ticket-log`; approval → Note. `reviewer` pass before it touches a real server.
-2. **Loop back:** link Note/Task ↔ ticket; state-only progress posts; "Draft ticket from this";
+   `#ticket-log`; approval marks the ticket approved (no Note, 75 Q2). `reviewer` pass before it touches a real server.
+2. **Loop back:** link Task ↔ ticket; state-only progress posts; "Draft ticket from this";
    stale nudges and digest (ideas below).
 3. **VibeMobile side:** proposal 75.
 
@@ -167,6 +187,6 @@ structured export with files into a self-hosted backend, no inbound traffic.
 
 ## Open questions
 
-- Retention: how long are mirrored messages and attachments kept?
-- Does a ticket with no Discord origin (filed from VibeMobile) get a channel? Leaning yes, so
-  the collaborator sees all work. Decide in 75.
+- ~~Retention~~ **Decided (75 G7):** messages forever; attachments kept with a size warning (default 5 GB).
+- ~~Does a ticket with no Discord origin (filed from VibeMobile) get a channel?~~ **Decided in
+  75 Q10 (2026-12-10): yes, always, when the project has a mapped server; starts `approved`.**

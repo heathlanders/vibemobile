@@ -37,5 +37,7 @@ Status: `Accepted` until superseded.
 | 0030 | [Project file writes and transfer](0030-project-file-writes.md) | Accepted |
 | 0031 | [Always-apply prompts extend session rules](0031-always-apply-prompts.md) | Accepted |
 | 0032 | [Swarm merge queue: rebase, test, fast-forward](0032-swarm-merge-queue.md) | Proposed |
+| 0033 | [Inbox and push targets](0033-inbox-and-push-targets.md) | Proposed |
+| 0034 | [vibe-discord talks to the daemon over a dedicated Unix socket](0034-vibe-discord-daemon-socket.md) | Proposed |
 
 New decision? Copy the shape of an existing ADR, bump the number, add a row.

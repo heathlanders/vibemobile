@@ -234,6 +234,23 @@ phone (and Windows where it applies), fix what breaks, set the proposal and its 
 - [ ] Swarm and limits: 65 tasks + leases, 67 continue after limit (real limit hit)
 - [ ] Fix status drift in `docs/proposals/README.md` (59, 67; only vocabulary statuses)
 
+**Tickets and Inbox ([74](docs/proposals/74-discord-ticket-front-door.md), [75](docs/proposals/75-project-management-and-notifications.md); [ADR 0033](docs/decisions/0033-inbox-and-push-targets.md), [ADR 0034](docs/decisions/0034-vibe-discord-daemon-socket.md)).**
+Owner chose to build this now, alongside the open base items (75 G12). Tracks A and B are
+independent and can run in parallel; C needs A1 and B1. Done when a collaborator's `#intake`
+post becomes a ticket, the owner approves and builds it from the phone Inbox, and the ticket
+closes in Discord with its full record in the daemon.
+- [ ] A1 daemon: `inbox` table, `notify()`, inbox routes, `/events` WS with focus suppression; move every `notifyDevices` caller (protocol `inbox.md`)
+- [ ] A2 app: Live → Inbox on phone and desktop (Needs you by project, then Running); `/events` client; read / done / snooze; desktop badge moves to Inbox
+- [ ] A3 app: push payload `{type, inboxId, target, targetId}`; four Android channels; desktop toasts open the workspace tab, with Approve / Deny actions (resolves the desktop-notification Note)
+- [ ] A4 verify on phone + Windows (75 G8); ADR 0033 → Accepted
+- [ ] B0 owner: scratch Discord server + bot app with Message Content intent; test category-only Manage Channels create/delete (no code)
+- [ ] B1 daemon: ticket tables (servers, members, tickets, events, attachments, outbox, FTS), `discord.sock` op set, Ollama triage, member admin REST (75 G10); `reviewer` pass
+- [ ] B2 `vibe-discord/`: discord.js gateway client, `#intake` triage + buttons, channel per ticket, pinned status, live mirror + attachments, close flow + `#ticket-log`, ignore bots / webhooks; own systemd unit with memory cap; CI job
+- [ ] B3 scratch-server end-to-end; `reviewer` pass on bot + socket; ADR 0034 → Accepted
+- [ ] C1 app: tickets per project (grouped list), dashboard counts, ticket detail (limited markdown, link confirm, attachments), ticket Search route, Discord admin screen
+- [ ] C2 ticket → work: approve / reject, Build in chat (plan mode), Make Task, state automation (G1), `list_tickets` / `resolve_ticket` (G2), reply via outbox, file from app, promote Note; `reviewer` pass
+- [ ] C3 real server with the collaborator; 74 and 75 → `shipped`
+
 **After the base is fixed:** pick from [73](docs/proposals/73-post-review-direction.md). Code
 editor phases (proposal 60) wait until then.
 
