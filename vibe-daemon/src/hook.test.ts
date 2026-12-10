@@ -82,7 +82,8 @@ test("no push for a session that isn't a running external CLI, or that the daemo
   );
   // Not in the CLI registry (e.g. the daemon's own Agent SDK child, or a dead pid).
   assert.equal(handleHook(db, new Map(), note("permission_prompt", "other"), push), "not external");
-  // The daemon runs it: claude.ts pushes (or the phone is attached).
+  // The daemon runs it: claude.ts notifies itself. (A phone mirroring the CLI no longer
+  // short-circuits: the row is written and notify()'s focus check decides the push.)
   const registry = new Map([["s1", {} as EngineSession]]);
   assert.equal(handleHook(db, registry, note("permission_prompt"), push), "attached");
   assert.deepEqual(sent, []);

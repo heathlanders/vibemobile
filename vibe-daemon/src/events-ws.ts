@@ -17,7 +17,9 @@ export function eventsWsHandler(db: DB): (socket: WebSocket) => void {
   return (socket) => {
     const detach = addEventsClient(db, socket);
     socket.on("message", (raw: Buffer) => {
-      if (raw.length > MAX_FRAME_BYTES) return; // oversize: ignored
+      // Not a memory bound (ws has already buffered the frame; maxPayload is global only):
+      // it just drops a client that sends anything but a tiny focus frame.
+      if (raw.length > MAX_FRAME_BYTES) return socket.close(1009, "frame too large");
       let f: any;
       try {
         f = JSON.parse(raw.toString("utf8"));

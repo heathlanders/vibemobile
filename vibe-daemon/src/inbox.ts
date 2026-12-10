@@ -231,6 +231,17 @@ export function resolve(db: DB, q: { targetKind: TargetKind; targetId: string; k
   }
 }
 
+// Startup: no permission gate or dialog survives a daemon restart, so those rows are stale.
+// cli_* rows are left alone: a CLI session outside the daemon can outlive it.
+export function resolveStaleOnStartup(db: DB): number {
+  const rows = db
+    .prepare("SELECT id FROM inbox WHERE done_at IS NULL AND target_kind = 'session' AND kind IN ('permission','question')")
+    .all() as { id: string }[];
+  const now = nowIso();
+  for (const { id } of rows) db.prepare("UPDATE inbox SET done_at = ? WHERE id = ?").run(now, id);
+  return rows.length;
+}
+
 // ---- maintenance -----------------------------------------------------------------------
 
 const PURGE_AFTER_MS = 30 * 86_400_000;

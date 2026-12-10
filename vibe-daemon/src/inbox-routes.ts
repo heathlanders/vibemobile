@@ -13,6 +13,8 @@ const iso = (s: unknown): string | null => {
   const t = Date.parse(s);
   return Number.isNaN(t) ? null : new Date(t).toISOString();
 };
+// A snooze target must be a plain four-digit-year ISO time (no +275760-year or negative-year forms).
+const FOUR_DIGIT_YEAR = /^\d{4}-\d{2}-\d{2}T/;
 
 export function registerInboxRoutes(app: FastifyInstance, db: DB): void {
   // open = not done and not currently snoozed; snoozed = snoozed_until in the future;
@@ -48,7 +50,9 @@ export function registerInboxRoutes(app: FastifyInstance, db: DB): void {
 
   app.post("/inbox/:id/read", async (req, reply) => {
     const { id } = req.params as { id: string };
-    if (!getRow(db, id)) return reply.code(404).send({ error: "not found" });
+    const row = getRow(db, id);
+    if (!row) return reply.code(404).send({ error: "not found" });
+    if (row.done_at) return reply.code(409).send({ error: "already done" });
     db.prepare("UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE id = ?").run(new Date().toISOString(), id);
     upsert(id);
     return reply.code(204).send();
@@ -64,9 +68,13 @@ export function registerInboxRoutes(app: FastifyInstance, db: DB): void {
 
   app.post("/inbox/:id/snooze", async (req, reply) => {
     const { id } = req.params as { id: string };
-    if (!getRow(db, id)) return reply.code(404).send({ error: "not found" });
-    const until = iso(((req.body ?? {}) as { until?: unknown }).until);
-    if (!until || Date.parse(until) <= Date.now()) return reply.code(400).send({ error: "until must be a future ISO time" });
+    const row = getRow(db, id);
+    if (!row) return reply.code(404).send({ error: "not found" });
+    if (row.done_at) return reply.code(409).send({ error: "already done" });
+    const raw = ((req.body ?? {}) as { until?: unknown }).until;
+    const until = iso(raw);
+    if (!until || !FOUR_DIGIT_YEAR.test(String(raw)) || Date.parse(until) <= Date.now())
+      return reply.code(400).send({ error: "until must be a future ISO time" });
     db.prepare("UPDATE inbox SET snoozed_until = ? WHERE id = ?").run(until, id);
     upsert(id);
     return reply.code(204).send();

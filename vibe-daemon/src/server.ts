@@ -14,7 +14,7 @@ import { purgeInternalTranscriptRows } from "./discover.js";
 import { recoverMergeQueue } from "./merge-queue.js";
 import { stopDaemon } from "./shutdown.js";
 import { startMaintenance } from "./maintenance.js";
-import { startInboxMaintenance } from "./inbox.js";
+import { startInboxMaintenance, resolveStaleOnStartup } from "./inbox.js";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT ?? 8787);
@@ -28,6 +28,7 @@ const db = openDb();
 const tmux = realTmux();
 await tmux.ensureGlobals(); // tmux -L vibe globals before any session create
 await tmux.sweepStale(db); // mark sessions whose tmux died (e.g. reboot) as stale
+resolveStaleOnStartup(db); // permission/question rows whose gate died with the last process
 purgeInternalTranscriptRows(db); // hide titler/Improve-prompt transcripts listed as sessions
 
 const registry: ClaudeRegistry = new Map();

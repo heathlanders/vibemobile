@@ -322,11 +322,12 @@ test("/events websocket: missing or bad token is refused, a good one connects an
   push();
   assert.equal(sent.length, 1, "focused: suppressed");
 
-  ws.send("x".repeat(5000)); // oversize / garbage is ignored, not fatal
+  ws.send("not json"); // garbage and bad shapes are ignored, not fatal
   ws.send(JSON.stringify({ t: "focus", focused: "yes" }));
   await sleep(30);
   push();
   assert.equal(sent.length, 1, "bad frames did not change focus");
+  assert.equal(ws.readyState, WebSocket.OPEN);
 
   ws.close();
   await sleep(50);
@@ -352,6 +353,54 @@ test("permission gate: the inbox row goes done when the last waiting request is 
   assert.equal(row().done_at, null, "one still waiting");
   await sleep(120); // t2 times out
   assert.ok(row().done_at, "timeout of the last one settles the row");
+});
+
+test("read and snooze on a done row: 409 and no broadcast; snooze rejects odd years", async () => {
+  const { db, app, auth, send } = await setup();
+  const n = notify(db, { kind: "done", projectId: "p1", target: sess() }, send)!;
+  const post = (path: string, payload?: unknown) => app.inject({ method: "POST", url: `/inbox/${n.id}/${path}`, headers: auth, payload: payload as any });
+  for (const until of ["+010000-01-01T00:00:00Z", "10000-01-01T00:00:00Z", "99999-01-01T00:00:00Z", "-000001-01-01T00:00:00Z"]) {
+    assert.equal((await post("snooze", { until })).statusCode, 400, until);
+  }
+  assert.equal((await post("snooze", { until: "9999-12-31T00:00:00Z" })).statusCode, 204, "year 9999 is fine");
+  assert.equal((await post("done")).statusCode, 204);
+  const c = stub();
+  addEventsClient(db, c);
+  assert.equal((await post("read")).statusCode, 409);
+  assert.equal((await post("snooze", { until: new Date(Date.now() + 60_000).toISOString() })).statusCode, 409);
+  assert.equal(c.frames.length, 0, "nothing broadcast");
+});
+
+test("/events: an oversize client frame closes the socket 1009; revoking the device closes it 4401 and it stops suppressing push", async (t) => {
+  const { db, app, token, send } = await setup();
+  const second = (await app.inject({ method: "POST", url: "/pair", payload: { code: createPairingCode(db), device_name: "pc" } })).json();
+  await app.listen({ host: "127.0.0.1", port: 0 });
+  t.after(() => app.close());
+  const url = `ws://127.0.0.1:${(app.server.address() as AddressInfo).port}/events`;
+  const open = async (tok: string) => {
+    const ws = new WebSocket(url, { headers: { authorization: `Bearer ${tok}` } });
+    const closed = new Promise<number>((r) => ws.on("close", (c) => r(c)));
+    await new Promise((r) => ws.on("open", r));
+    return { ws, closed };
+  };
+
+  const big = await open(token);
+  big.ws.send("x".repeat(1000));
+  assert.equal(await big.closed, 1009);
+
+  const dev = await open(second.token);
+  dev.ws.send(JSON.stringify({ t: "focus", focused: true }));
+  await sleep(30);
+  const sent: unknown[] = [];
+  const push = () => notify(db, { kind: "permission", projectId: "p1", target: sess() }, () => void sent.push(1));
+  push();
+  assert.equal(sent.length, 0, "focused device suppresses");
+  const del = await app.inject({ method: "DELETE", url: `/devices/${second.device_id}`, headers: { authorization: `Bearer ${token}` } });
+  assert.equal(del.statusCode, 204);
+  assert.equal(await dev.closed, 4401);
+  await sleep(20);
+  push();
+  assert.equal(sent.length, 1, "revoked socket no longer suppresses");
 });
 
 test("GET /events over plain HTTP is still the audit log", async () => {

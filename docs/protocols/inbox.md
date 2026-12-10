@@ -97,12 +97,13 @@ you").
 | `GET` | `/inbox/:id` | One row. `404` if purged |
 | `POST` | `/inbox/:id/read` | Set `readAt`. `204` |
 | `POST` | `/inbox/:id/done` | Set `doneAt`. `204` |
-| `POST` | `/inbox/:id/snooze` | `{until}` (ISO, must be in the future, else `400`). Hides the row until then. `204` |
+| `POST` | `/inbox/:id/snooze` | `{until}` (ISO with a four-digit year, in the future, else `400`). Hides the row until then. `204` |
 
 `state` values: **open** = `doneAt` null and not currently snoozed (`snoozedUntil` null or
 past). **snoozed** = `doneAt` null and `snoozedUntil` in the future. **unread** = open and
 `readAt` null. **done** = `doneAt` set. The `404` also covers `read`, `done` and `snooze`
-for an unknown id. `read`, `done` and `snooze` broadcast on `/events`: `read` and
+for an unknown id; `read` and `snooze` on a row that is already done return `409` and
+broadcast nothing (`done` on a done row is a no-op `204`). `read`, `done` and `snooze` broadcast on `/events`: `read` and
 `snooze` as `inbox.upsert` (the row carries `readAt` / `snoozedUntil`; a client hides a
 snoozed row itself), `done` as `inbox.remove`.
 
@@ -122,6 +123,17 @@ Answers still use the existing routes (`POST /sessions/:id/permission`,
   `question`: the last waiting AskUserQuestion / plan dialog is answered or cancelled.
   `merge_ready`: rejected (and every row of that merge when approved). Other kinds have
   no auto-done yet; the owner clears them with `done`.
+- **Owner's own reject.** Rejecting a merge from the app resolves its `merge_ready` row
+  and writes no `merge_bounced` row, so no push. A bounce the owner did not cause (rebase
+  conflict, failed tests, internal error) resolves `merge_ready` and writes `merge_bounced`.
+  A target-moved requeue at approve time also resolves `merge_ready`; the retest raises a
+  fresh one.
+- **Startup.** On daemon start, open `session` rows of kind `permission` and `question`
+  are marked done: no gate or dialog survives a restart. `cli_*` rows stay, since a CLI
+  session outside the daemon can outlive the daemon.
+- **CLI mirror.** A `cli_*` row is written even while the phone mirrors that CLI session;
+  the focus check decides the push. Only a session the daemon itself runs is skipped
+  (it notifies for itself).
 - **Purge.** Rows done for more than 30 days are deleted.
 - **Read** on one device clears it everywhere (via `inbox.upsert` with `readAt` set).
 
@@ -131,8 +143,9 @@ Answers still use the existing routes (`POST /sessions/:id/permission`,
 upgrade request, so a missing or bad token is refused with `401` before any socket
 exists (the same rejection every WebSocket route gives). It carries **ids, kinds and
 counts only**. A plain `GET /events` (no upgrade) is still the audit-log read; both
-are one route. Client frames over 256 bytes, malformed JSON and unknown frames are
-ignored. The server pings every 15 s and drops a socket that stops answering.
+are one route. A client frame over 256 bytes closes the socket (`1009`); malformed JSON
+and unknown frames are ignored. Revoking a device closes its socket `4401`, like the
+other sockets. The server pings every 15 s and drops a socket that stops answering.
 
 | Direction | Frame | Meaning |
 |-----------|-------|---------|

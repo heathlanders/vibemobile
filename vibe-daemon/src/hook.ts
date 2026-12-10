@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import type { DB } from "./db.js";
 import type { ClaudeRegistry } from "./claude.js";
 import { discoverExternalSessions } from "./discover.js";
-import { Mirror, runningCliSessions } from "./external.js";
+import { runningCliSessions } from "./external.js";
 import { notifySession, type InboxKind } from "./inbox.js";
 
 export const hookSocketPath = () =>
@@ -55,7 +55,7 @@ export function handleHook(db: DB, registry: ClaudeRegistry, body: unknown, push
     row = find();
   }
   if (!row) return "no row";
-  if (registry.has(row.id) || Mirror.watching(row.id)) return "attached";
+  if (registry.has(row.id)) return "attached"; // the daemon runs it: claude.ts notifies itself
   push(db, type, row.id);
   return "sent";
 }
