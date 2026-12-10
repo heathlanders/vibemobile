@@ -7,7 +7,7 @@ import { buildApp } from "./app.js";
 import { createPairingCode } from "./auth.js";
 import { _setStatfsForTest } from "./settings.js";
 import { CONTINUE_PROMPT, planContinuation, tickContinuations, type Deps } from "./limit.js";
-import type { PushType } from "./push.js";
+import type { InboxKind as PushType } from "./inbox.js";
 
 const NOW = Date.parse("2026-11-04T02:00:00Z");
 const resets = (afterS: number) => Math.floor(NOW / 1000) + afterS;

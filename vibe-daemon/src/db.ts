@@ -202,6 +202,22 @@ CREATE TABLE IF NOT EXISTS scaffolds ( -- foundation templates (proposal 17)
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS inbox ( -- things that need the owner (inbox.ts, ADR 0033); no message text, ever
+  id            TEXT PRIMARY KEY,   -- ib_<random>
+  kind          TEXT NOT NULL,      -- see InboxKind in inbox.ts
+  project_id    TEXT REFERENCES projects(id) ON DELETE CASCADE, -- null for system rows
+  target_kind   TEXT NOT NULL,      -- session | ticket | task | merge | system
+  target_id     TEXT NOT NULL,
+  count         INTEGER NOT NULL DEFAULT 1,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  read_at       TEXT,
+  done_at       TEXT,
+  snoozed_until TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_inbox_target ON inbox(target_kind, target_id, kind, done_at);
+CREATE INDEX IF NOT EXISTS idx_inbox_list ON inbox(updated_at);
 `;
 
 // Ship-seeded global prompt (PLAN §3): the 4 Karpathy guidelines from CLAUDE.md —

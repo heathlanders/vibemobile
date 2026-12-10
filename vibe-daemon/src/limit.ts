@@ -7,7 +7,7 @@
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import type { EngineRegistry } from "./engine.js";
-import { notifyDevices, type PushType } from "./push.js";
+import { notifySession, type InboxKind } from "./inbox.js";
 import { diskGuard } from "./settings.js";
 import { maxLive } from "./sessions.js";
 import { getOrStart } from "./session-ws.js";
@@ -44,7 +44,7 @@ export type Deps = {
   busy: (sessionId: string) => boolean;
   /** A `claude` CLI is running this transcript (ADR 0012): it owns the session, never start a second writer. */
   external: (claudeSessionId: string | null) => boolean;
-  push: (type: PushType, sessionId: string) => void;
+  push: (type: InboxKind, sessionId: string) => void;
 };
 
 type Row = { id: string; project_id: string; status: string; continue_count: number; claude_session_id: string | null };
@@ -85,7 +85,7 @@ export function startContinuer(db: DB, registry: EngineRegistry, queryFn?: unkno
     send: (row, text) => getOrStart(registry, db, row, queryFn, streamTextFn).pushUser(text),
     busy: (id) => registry.get(id)?.busy?.() === true,
     external: (cid) => cid !== null && runningCliSessions().has(cid),
-    push: (type, id) => notifyDevices(db, type, id),
+    push: (type, id) => void notifySession(db, type, id),
   };
   const tick = () => {
     try {

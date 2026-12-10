@@ -17,7 +17,7 @@ import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { canonical, inside } from "./file-scope.js";
 import { assertGitLayout, gitRun, UnsafeGitConfigError, UnsafeGitLayoutError } from "./git-run.js";
-import { notifyDevices } from "./push.js";
+import { notify, resolve as resolveInbox } from "./inbox.js";
 import { pathInRoots } from "./paths.js";
 import { withProjectLock } from "./project-lock.js";
 import { getTestCommand, resolveRunner, runnerPath } from "./project-settings.js";
@@ -264,7 +264,7 @@ async function attempt(deps: Deps, item: ItemRow, c: Ctx, scratch: string, made:
   }
   return () => {
     db.prepare("UPDATE merge_queue SET state='awaiting_approval', result=?, updated_at=? WHERE id=? AND state='testing'").run(JSON.stringify(result), nowIso(), item.id);
-    notifyDevices(db, "merge_ready", item.session_id);
+    notify(db, { kind: "merge_ready", projectId: item.project_id, target: { kind: "merge", id: item.id }, sessionId: item.session_id });
   };
 }
 
@@ -359,7 +359,7 @@ export async function runTestCommand(exe: string, args: string[], cwd: string, t
 
 const fence = (s: string) => s.replace(/`{3,}/g, "'''");
 
-export function bounce(deps: Deps, item: ItemRow, reason: string, output = "", extra: Record<string, unknown> = {}, from: readonly string[] = BOUNCEABLE): void {
+export function bounce(deps: Deps, item: ItemRow, reason: string, output = "", extra: Record<string, unknown> = {}, from: readonly string[] = BOUNCEABLE, notifyOwner = true): void {
   const { db } = deps;
   const out = output.length > BOUNCE_CAP ? output.slice(-BOUNCE_CAP) : output;
   const r = db
@@ -381,7 +381,9 @@ export function bounce(deps: Deps, item: ItemRow, reason: string, output = "", e
   } else {
     db.prepare("UPDATE tasks SET state='ready', session_id=NULL, updated_at=? WHERE id=? AND state='review'").run(nowIso(), item.task_id);
   }
-  notifyDevices(db, "merge_bounced", item.session_id);
+  // The merge no longer awaits the owner. The owner's own reject writes no bounce row (ADR 0033).
+  resolveInbox(db, { targetKind: "merge", targetId: item.id, kind: "merge_ready" });
+  if (notifyOwner) notify(db, { kind: "merge_bounced", projectId: item.project_id, target: { kind: "merge", id: item.id }, sessionId: item.session_id });
 }
 
 // Best effort: the pin is only a gc guard.
@@ -397,7 +399,7 @@ export function reject(deps: Deps, itemId: string, deviceId: string | null): Out
   if (!item) return fail(404, "not found");
   if (item.state !== "queued" && item.state !== "awaiting_approval") return fail(409, `item is ${item.state}`);
   logEvent(deps.db, "merge.reject", deviceId, item.id);
-  bounce(deps, item, "rejected from the phone", "", {}, ["queued", "awaiting_approval"]); // guarded UPDATE: a merging item is not touched
+  bounce(deps, item, "rejected from the phone", "", {}, ["queued", "awaiting_approval"], false); // guarded UPDATE: a merging item is not touched; the owner's own action, so no inbox row
   kick(deps, item.project_id);
   const now = getItem(deps.db, itemId)!;
   return now.state === "bounced" ? { ok: true, value: toView(now) } : fail(409, `item is ${now.state}`);
@@ -463,6 +465,7 @@ export async function approve(deps: Deps, itemId: string, sha: unknown, deviceId
       if (now !== item.target_sha) {
         db.prepare("UPDATE merge_queue SET state='queued', source_sha=NULL, target_sha=NULL, tested_sha=NULL, result=NULL, updated_at=? WHERE id=? AND state='awaiting_approval'").run(nowIso(), item.id);
         logEvent(db, "merge.requeue", deviceId, `${item.id}:target-moved`);
+        resolveInbox(db, { targetKind: "merge", targetId: item.id, kind: "merge_ready" });
         kicked = true;
         return fail(409, "the target branch moved: the item was requeued");
       }
@@ -533,6 +536,7 @@ export async function approve(deps: Deps, itemId: string, sha: unknown, deviceId
   });
   if (kicked) kick(deps, first.project_id);
   if (out.ok) {
+    resolveInbox(db, { targetKind: "merge", targetId: first.id }); // approved: merge_ready (and any earlier bounce row) is done
     const t = getTask(db, first.task_id);
     const v = out.value;
     if (t) await broadcastTaskDone(db, deps.registry, t, `${v.target_sha}..${v.tested_sha}`).catch(() => {});

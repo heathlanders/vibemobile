@@ -38,10 +38,13 @@ Callers of `notifyDevices` are spread over `claude.ts`, `native.ts`, `limit.ts`,
    `updated_at`, mark unread) and then sends the push if the kind is in the push set.
    It replaces every direct `notifyDevices` call.
 3. **Push set** (these also appear in the feed): `permission`, `question`,
-   `ticket_awaiting_approval`, `ticket_still_broken`, `ticket_urgent`, `merge_ready`,
-   `merge_bounced`, `limit_paused`, `system_alert`. **Feed-only** (row, no push):
-   `done`, `task_review`, `ticket_reply`, `ticket_confirmed`, `ticket_auto_closed`,
-   `usage_reset`. Actions the owner took themselves (from the app, or from the owner's
+   `cli_permission`, `cli_question`, `ticket_awaiting_approval`, `ticket_still_broken`,
+   `ticket_urgent`, `merge_ready`, `merge_bounced`, `limit_paused`, `limit_gave_up`,
+   `system_alert`. **Feed-only** (row, no push): `done`, `task_review`, `cli_waiting`,
+   `limit_continued`, `usage_reset`, `ticket_reply`, `ticket_confirmed`,
+   `ticket_auto_closed`. (The `cli_*`, `limit_continued` and `limit_gave_up` split is the
+   owner's decision of 2026-12-10: the CLI prompts and a given-up continuation need
+   the owner; a successful continuation and an idle CLI do not.) Actions the owner took themselves (from the app, or from the owner's
    Discord ID) never push.
 4. **Suppression by focus, not by socket.** A push is skipped only while some client
    reports `focused: true` on the events socket. Unknown or no report means send (fail

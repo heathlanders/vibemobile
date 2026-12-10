@@ -208,7 +208,7 @@ test("startUsageNudger pushes once per window reset, content-free", async () => 
   });
   await new Promise((r) => setTimeout(r, 40));
   stop();
-  assert.deepEqual(sent, [["usage_reset", ""]]);
+  assert.deepEqual(sent, [["usage_reset", "usage"]]);
   const row = db.prepare("SELECT kind FROM events WHERE kind = 'usage.nudge'").get();
   assert.ok(row);
 });
