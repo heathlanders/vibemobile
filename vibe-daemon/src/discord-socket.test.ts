@@ -226,7 +226,12 @@ test("event.append: members only, attaches uploaded files once, cross-ticket ref
   assert.equal((await ev({ number: 2, files: [put.file] })).error, "bad_request"); // belongs to #1
   const ok = await ev({ files: [put.file] });
   assert.equal(ok.ok, true);
-  assert.equal((await ev({ files: [put.file] })).error, "bad_request"); // already attached
+  assert.equal((await ev({ msg: "123456789012345678", files: [put.file] })).error, "bad_request"); // already attached
+  // Same Discord message again (bot retry): the existing event comes back, nothing new is written.
+  const n = (s.db.prepare("SELECT COUNT(*) n FROM ticket_events").get() as any).n;
+  assert.deepEqual([(await ev({})).event, (await ev({})).dup], [ok.event, true]);
+  assert.equal((s.db.prepare("SELECT COUNT(*) n FROM ticket_events").get() as any).n, n);
+  assert.equal((await ev({ kind: "note" })).dup, undefined); // notes (e.g. edits) are never deduped
   const row = s.db.prepare("SELECT event_id FROM ticket_attachments WHERE id = ?").get(put.file) as any;
   assert.equal(row.event_id, ok.event);
   assert.equal((await ev({ text: "x".repeat(8001) })).error, "bad_request");

@@ -112,6 +112,9 @@ Notes:
   returns `bad_transition`. State changes are written as ticket events with the actor.
 - `event.append` stores a `message` (or `note`) event; `files[]` must be refs from
   `attachment.put` for the same ticket that no event has claimed yet, else `bad_request`.
+  A `message` with a `msg` already stored on that ticket is not written again: the reply is the
+  existing `event` plus `dup: true` (retries are safe; files sent with the repeat stay unclaimed
+  and are purged). `note` events are never deduped.
 - `outbox.ack` is idempotent: a second ack of a row that is no longer pending does nothing.
   A successful ack also writes an `outbox` ticket event carrying the Discord message id.
 - `ticket.search` escapes user input for FTS: only letter and number runs are kept, so no

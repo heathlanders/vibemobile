@@ -171,6 +171,11 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
         need(c.guild, a.author);
         const t = ticket(c, a.number);
         return db.transaction(() => {
+          // A mirrored message is stored once: a bot retry gets the existing event back (its files stay unclaimed and are purged).
+          if (a.kind === "message" && a.msg) {
+            const dup = db.prepare("SELECT id FROM ticket_events WHERE ticket_id = ? AND msg_id = ? AND kind = 'message'").get(t.id, a.msg) as { id: number } | undefined;
+            if (dup) return { event: dup.id, dup: true };
+          }
           for (const f of a.files as string[]) {
             if (!db.prepare("SELECT 1 FROM ticket_attachments WHERE id = ? AND ticket_id = ? AND event_id IS NULL").get(f, t.id)) throw new OpError("bad_request");
           }
