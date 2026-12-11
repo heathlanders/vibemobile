@@ -249,11 +249,13 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
       run: (c, a) => {
         const rows = db
           .prepare(
-            `SELECT o.id, t.number, o.text, o.files FROM ticket_outbox o JOIN tickets t ON t.id = o.ticket_id
+            `SELECT o.id, t.number, o.text, o.files, t.author FROM ticket_outbox o JOIN tickets t ON t.id = o.ticket_id
               WHERE t.project_id = ? AND o.state = 'pending' ORDER BY o.id LIMIT ?`,
           )
-          .all(c.projectId, Math.min(a.limit ?? 50, 100)) as { id: number; number: number; text: string; files: string | null }[];
-        return { rows: rows.map((r) => ({ id: r.id, number: r.number, text: r.text, files: r.files ? JSON.parse(r.files) : [] })) };
+          .all(c.projectId, Math.min(a.limit ?? 50, 100)) as { id: number; number: number; text: string; files: string | null; author: string | null }[];
+        // `owner`: an owner member's Discord id (lowest id; null if none), so the bot can look up a display name.
+        const owner = (db.prepare("SELECT user_id FROM discord_members WHERE guild_id = ? AND role = 'owner' ORDER BY user_id LIMIT 1").get(c.guild) as { user_id: string } | undefined)?.user_id ?? null;
+        return { rows: rows.map((r) => ({ id: r.id, number: r.number, text: r.text, files: r.files ? JSON.parse(r.files) : [], author: r.author, owner })) };
       },
     },
     "outbox.ack": {

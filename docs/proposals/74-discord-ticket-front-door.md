@@ -199,6 +199,16 @@ Owner decided to skip the scratch server and set up directly on the real server 
 `vibe-discord/scripts/setup-server.ts`. The bot gets a temporary setup grant (Manage Channels,
 Manage Roles server-wide); the owner removes it afterwards and `--verify` checks it is gone.
 
+## Update 2026-12-11
+
+Owner buttons moved to the app: the pinned status shows only Confirm and Still broken at
+`ready_for_review` (the only actions a collaborator may take), since Discord cannot show buttons
+per user. The bot re-renders open tickets' status messages on connect. The ticket's poster is
+pinged (one user id, never `@everyone` or roles) on approved, rejected, needs info, ready for
+review, a force close and app replies, but not on in progress, the auto-close or their own
+actions. The owner's name for app replies is looked up by id (daemon `outbox.list` now carries
+`owner` and `author`; `ticket.search` hits carry `author`) instead of learned from a button press.
+
 ## Open questions
 
 - ~~Retention~~ **Decided (75 G7):** messages forever; attachments kept with a size warning (default 5 GB).

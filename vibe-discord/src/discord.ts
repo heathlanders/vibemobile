@@ -8,7 +8,7 @@ import {
 import { downloadCdn } from "./download.js";
 import { AmbiguousCategory, ChannelGone, type CommandCall, type Component, type Embed, type Gateway, type IncomingMessage, type Out, type Press, type StoredMessage } from "./types.js";
 
-const NO_MENTIONS = { parse: [] as never[], repliedUser: false };
+const NO_MENTIONS = { parse: [] as never[], repliedUser: false as const };
 
 /** Intents: Guilds, GuildMessages, MessageContent. Outbound gateway only. */
 export const makeClient = (): Client =>
@@ -20,7 +20,9 @@ export const makeClient = (): Client =>
 
 const STYLE = { primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary, success: ButtonStyle.Success, danger: ButtonStyle.Danger };
 
-export function toPayload(out: Out): BaseMessageOptions & { allowedMentions: typeof NO_MENTIONS } {
+type Mentions = { parse: never[]; repliedUser: false; users?: string[] };
+
+export function toPayload(out: Out): BaseMessageOptions & { allowedMentions: Mentions } {
   const rows = (out.rows ?? []).map((row) => {
     const r = new ActionRowBuilder<MessageActionRowComponentBuilder>();
     for (const c of row as Component[]) {
@@ -45,7 +47,7 @@ export function toPayload(out: Out): BaseMessageOptions & { allowedMentions: typ
         })(),
       ]
     : [];
-  return { content: out.content ?? "", embeds, components: rows, allowedMentions: NO_MENTIONS };
+  return { content: out.content ?? "", embeds, components: rows, allowedMentions: out.mentions?.length ? { parse: [], users: [...out.mentions], repliedUser: false } : NO_MENTIONS };
 }
 
 const embedOf = (m: Message): Embed | null => {
@@ -61,6 +63,7 @@ const embedOf = (m: Message): Embed | null => {
 
 export const storedOf = (m: Message, selfId: string | undefined): StoredMessage => ({
   id: m.id, channelId: m.channelId, embed: embedOf(m), mine: m.author.id === selfId,
+  componentIds: m.components.flatMap((row) => ("components" in row ? row.components : []).map((c) => ("customId" in c ? c.customId : null)).filter((x): x is string => !!x)),
 });
 
 export const incomingOf = (m: Message): IncomingMessage => ({
@@ -149,6 +152,20 @@ export class DiscordGateway implements Gateway {
     const c = await this.textChannel(channelId);
     const r = await c.messages.fetchPins();
     return r.items.map((p) => storedOf(p.message, this.client.user?.id));
+  }
+  /** One REST fetch (GET guild member): needs no privileged intent. Falls back to the user's own name. */
+  async memberName(guild: string, userId: string): Promise<string | null> {
+    try {
+      const m = await (await this.guild(guild)).members.fetch(userId);
+      return m.displayName || m.user.globalName || m.user.username || null;
+    } catch {
+      try {
+        const u = await this.client.users.fetch(userId);
+        return u.globalName ?? u.username ?? null;
+      } catch {
+        return null;
+      }
+    }
   }
   async fetchMessage(channelId: string, messageId: string): Promise<IncomingMessage | null> {
     try {

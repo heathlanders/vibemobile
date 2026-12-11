@@ -346,7 +346,7 @@ export function ftsQuery(text: string, join: "AND" | "OR" = "AND", maxTokens = 1
 
 const TERMINAL_LIST = [...TERMINAL].map((s) => `'${s}'`).join(",");
 
-export type SearchHit = { number: number; title: string; state: State; type: TicketType; slug: string; channel: string | null; merged_into: number | null };
+export type SearchHit = { number: number; title: string; state: State; type: TicketType; slug: string; channel: string | null; merged_into: number | null; author: string | null };
 
 /** `state` is a state name or `open` (= not terminal). No `q` lists newest first; `before` pages that list by number. */
 export function searchTickets(db: DB, projectId: string, q: string | undefined, state: string | undefined, limit = 20, before?: number): SearchHit[] {
@@ -362,7 +362,7 @@ export function searchTickets(db: DB, projectId: string, q: string | undefined, 
     where.push("t.number < ?");
     args.push(before);
   }
-  const cols = "t.number, t.title, t.state, t.type, t.slug, t.channel_id AS channel, t.merged_into";
+  const cols = "t.number, t.title, t.state, t.type, t.slug, t.channel_id AS channel, t.merged_into, t.author";
   if (q && q.trim()) {
     const m = ftsQuery(q);
     if (!m) return [];
