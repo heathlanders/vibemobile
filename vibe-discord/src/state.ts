@@ -1,8 +1,10 @@
 // Small in-memory state the bot rebuilds from the daemon on every start: which guilds are
-// allowed, which channel is which ticket, and the owner's display name.
+// allowed, which channel is which ticket, and the owner's display name (looked up, cached).
 
 import { ConnError, OpFailed, type Rpc } from "./socket-client.js";
 import { silentLogger, type Gateway, type Logger } from "./types.js";
+
+export const SNOWFLAKE = /^\d{17,20}$/;
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -108,7 +110,7 @@ export class ChannelMap {
   }
 }
 
-export type SearchHit = { number: number; title: string; state: string; type: string; slug: string; channel: string | null; merged_into?: number | null };
+export type SearchHit = { number: number; title: string; state: string; type: string; slug: string; channel: string | null; merged_into?: number | null; author?: string | null };
 
 export async function searchTickets(rpc: Rpc, guild: string, state: string, limit = 50, before?: number): Promise<SearchHit[]> {
   const r = await rpc.request("ticket.search", { guild, state, limit, ...(before ? { before } : {}) });
@@ -151,16 +153,22 @@ export class RoleCache {
   }
 }
 
-/** The owner's name for outbox posts. The protocol gives no owner id, so the name is learned from
- * the first owner-only button an owner presses successfully; until then (or after a restart) "Owner". */
+/** The owner's display name for outbox posts, looked up by user id (REST, no privileged intent) and
+ * cached for an hour. Any failure, or no id, gives "Owner". Names are never logged. */
 export class OwnerNames {
-  private names = new Map<string, string>();
-  set(guild: string, name: string): void {
-    const clean = name.replace(/[*_~`|>\\<@#]/g, "").trim().slice(0, 40);
-    if (clean) this.names.set(guild, clean);
-  }
-  get(guild: string): string {
-    return this.names.get(guild) ?? "Owner";
+  private names = new Map<string, { name: string; at: number }>();
+  constructor(private gw: Pick<Gateway, "memberName">, private ttlMs = 3_600_000, private now: () => number = Date.now) {}
+  async get(guild: string, id: string | null | undefined): Promise<string> {
+    if (!id || !SNOWFLAKE.test(id)) return "Owner";
+    const k = `${guild}:${id}`;
+    const hit = this.names.get(k);
+    if (hit && this.now() - hit.at < this.ttlMs) return hit.name;
+    const raw = await this.gw.memberName(guild, id).catch(() => null);
+    const name = (raw ?? "").replace(/[*_~`|>\\<@#]/g, "").trim().slice(0, 40);
+    if (!name) return "Owner"; // not cached: the next reply tries again
+    this.names.set(k, { name, at: this.now() });
+    if (this.names.size > 200) this.names.clear();
+    return name;
   }
 }
 

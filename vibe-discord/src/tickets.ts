@@ -5,7 +5,7 @@
 import { escapeMarkdown } from "discord.js";
 import type { Mirror } from "./mirror.js";
 import { ConnError, OpFailed, type Rpc } from "./socket-client.js";
-import { ChannelMap, OwnerNames, searchAll, searchTickets, sleep, whenRateLimited, type GuildGate, type RoleCache, type SearchHit } from "./state.js";
+import { ChannelMap, OwnerNames, SNOWFLAKE, searchAll, searchTickets, sleep, whenRateLimited, type GuildGate, type RoleCache, type SearchHit } from "./state.js";
 import {
   isHuman, silentLogger, ChannelGone,
   type AttachmentInfo, type CommandCall, type Component, type Gateway, type Logger, type Out, type Press, type StoredMessage, type TicketType,
@@ -16,17 +16,15 @@ export const TERMINAL = ["done_confirmed", "done_unconfirmed", "rejected", "merg
 export const isTerminal = (s: string): boolean => TERMINAL.includes(s);
 export const stateLabel = (s: string): string => s.replace(/_/g, " ");
 
-const OWNER_ONLY = new Set(["in_review", "needs_info", "approved", "rejected", "in_progress", "ready_for_review", "force_close"]);
-
-// Buttons per current state: the transitions the daemon accepts from there (protocol "Ticket states").
+// Buttons per current state. The status message is seen by the whole channel and Discord cannot
+// show per-user buttons, so it carries only what a collaborator may do (daemon role EITHER); the
+// owner acts from the VibeMobile app. Handlers for old owner buttons stay: the daemon authorizes.
 const BUTTONS: Record<string, [op: string, label: string, style: "primary" | "secondary" | "success" | "danger"][]> = {
-  proposed: [["approved", "Approve", "success"], ["rejected", "Reject", "danger"], ["needs_info", "Needs info", "secondary"], ["in_review", "In review", "secondary"], ["force_close", "Force close", "danger"]],
-  in_review: [["approved", "Approve", "success"], ["rejected", "Reject", "danger"], ["needs_info", "Needs info", "secondary"], ["force_close", "Force close", "danger"]],
-  needs_info: [["approved", "Approve", "success"], ["rejected", "Reject", "danger"], ["in_review", "In review", "secondary"], ["force_close", "Force close", "danger"]],
-  approved: [["in_progress", "Start work", "primary"], ["force_close", "Force close", "danger"]],
-  in_progress: [["ready_for_review", "Ready for review", "primary"], ["force_close", "Force close", "danger"]],
-  ready_for_review: [["confirmed", "Confirm", "success"], ["still_broken", "Still broken", "danger"], ["force_close", "Force close", "danger"]],
+  ready_for_review: [["confirmed", "Confirm", "success"], ["still_broken", "Still broken", "danger"]],
 };
+
+/** States whose change pings the poster (a force close ends in done_unconfirmed, as does the quiet auto-close). */
+const PING_STATES = new Set(["approved", "rejected", "needs_info", "ready_for_review", "done_unconfirmed"]);
 
 export type StatusData = { number: number; type: string; title: string; summary: string; state: string };
 
@@ -203,10 +201,13 @@ export class Tickets {
       this.log.error("ticket.state failed", { number, op, error: e instanceof OpFailed ? e.code : String((e as Error)?.message) });
       return void (await p.followUp("Could not reach the ticket backend. Try again."));
     }
-    if (OWNER_ONLY.has(op)) this.d.owners.set(p.guildId, p.displayName);
     const state = String(r.state);
     await this.d.gw.edit(p.message.channelId, p.message.id, statusOut({ ...cur, state }));
-    await this.d.gw.send(p.message.channelId, { content: `**#${number}** is now **${stateLabel(state)}** (by <@${p.userId}>)` });
+    const poster = await this.pingTarget(p.guildId, number, state, p.userId);
+    await this.d.gw.send(p.message.channelId, {
+      content: `${poster ? `<@${poster}> ` : ""}**#${number}** is now **${stateLabel(state)}** (by <@${p.userId}>)`,
+      ...(poster ? { mentions: [poster] } : {}),
+    });
     if (isTerminal(state)) void this.close({ guild: p.guildId, number, channel: p.message.channelId, title: cur.title, state });
   }
 
@@ -231,7 +232,7 @@ export class Tickets {
   }
 
   /** A state change that happened in the app (or the 3-day auto-close). */
-  async applyRemoteState(guild: string, number: number, state: string): Promise<void> {
+  async applyRemoteState(guild: string, number: number, state: string, actor?: string): Promise<void> {
     const channel = this.d.channels.channelFor(guild, number);
     if (!channel) return;
     const status = (await this.d.gw.pinned(channel)).find((m) => m.mine && parseStatus(m));
@@ -239,13 +240,51 @@ export class Tickets {
     if (!status || !cur) return void this.log.warn("no status message to update", { number });
     if (cur.state !== state) {
       await this.d.gw.edit(channel, status.id, statusOut({ ...cur, state }));
-      await this.d.gw.send(channel, { content: `**#${number}** is now **${stateLabel(state)}**` });
+      const poster = await this.pingTarget(guild, number, state, actor);
+      await this.d.gw.send(channel, {
+        content: `${poster ? `<@${poster}> ` : ""}**#${number}** is now **${stateLabel(state)}**`,
+        ...(poster ? { mentions: [poster] } : {}),
+      });
     }
     if (isTerminal(state)) {
       let mergedInto: number | undefined;
       if (state === "merged") mergedInto = await this.mergedInto(guild, number);
       void this.close({ guild, number, channel, title: cur.title, state, mergedInto });
     }
+  }
+
+  /**
+   * The poster's id when this state change should ping them, else null. No ping for states that are
+   * not news to the poster, for the timer (actor "system"), for the poster's own actions, or when
+   * the poster is unknown. The poster comes from the daemon (`ticket.search` author), never from Discord.
+   */
+  async pingTarget(guild: string, number: number, state: string, actor?: string): Promise<string | null> {
+    if (!PING_STATES.has(state) || actor === "system") return null;
+    const poster = await this.poster(guild, number, state);
+    return poster && poster !== actor ? poster : null;
+  }
+
+  /** The ticket's author id (a Discord snowflake), or null. `before` is exclusive, so limit 1 under number+1 is this ticket. */
+  async poster(guild: string, number: number, state: string): Promise<string | null> {
+    const hits = await searchTickets(this.d.rpc, guild, state, 1, number + 1).catch(() => [] as SearchHit[]);
+    const h = hits[0];
+    return h && h.number === number && typeof h.author === "string" && SNOWFLAKE.test(h.author) ? h.author : null;
+  }
+
+  /**
+   * Resync: re-render an open ticket's status message in place when its buttons or state are not
+   * what the current rules produce (this is what removes old owner buttons after a bot update).
+   */
+  async refreshStatus(guild: string, h: { number: number; state: string; channel: string | null }): Promise<void> {
+    if (!h.channel) return;
+    const status = (await this.d.gw.pinned(h.channel)).find((m) => m.mine && parseStatus(m));
+    const cur = parseStatus(status);
+    if (!status || !cur) return;
+    const next = statusOut({ ...cur, state: h.state });
+    const want = (next.rows ?? []).flat().map((c) => c.id);
+    const same = status.componentIds && status.componentIds.length === want.length && status.componentIds.every((id, i) => id === want[i]);
+    if (same && cur.state === h.state) return;
+    await this.d.gw.edit(h.channel, status.id, next);
   }
 
   private async mergedInto(guild: string, number: number): Promise<number | undefined> {

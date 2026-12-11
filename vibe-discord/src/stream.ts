@@ -2,7 +2,7 @@
 // hints; on every (re)connect the bot catches up from the database (outbox.list + open tickets).
 
 import { OpFailed, type Resp, type Rpc } from "./socket-client.js";
-import { ChannelMap, OwnerNames, refreshChannels, type GuildGate } from "./state.js";
+import { ChannelMap, OwnerNames, SNOWFLAKE, refreshChannels, type GuildGate } from "./state.js";
 import type { Tickets } from "./tickets.js";
 import { silentLogger, type Gateway, type Logger, type TicketType } from "./types.js";
 
@@ -65,6 +65,11 @@ export class StreamHandler {
           );
         }
       }
+      for (const h of hits) {
+        await this.d.tickets.refreshStatus(guild, h).catch((e) =>
+          this.log.warn("status refresh failed", { number: h.number, error: String((e as Error)?.message ?? e) }),
+        );
+      }
       await this.drainOutbox(guild);
       if (!this.swept.has(guild)) {
         this.swept.add(guild);
@@ -84,7 +89,7 @@ export class StreamHandler {
           await this.needsChannel(guild, { number: o.number, slug: o.slug, type: o.type, title: o.title, state: o.state });
         }
       } else if (o.event === "ticket.state") {
-        if (this.d.gate.isAllowed(guild)) await this.d.tickets.applyRemoteState(guild, o.number, String(o.state));
+        if (this.d.gate.isAllowed(guild)) await this.d.tickets.applyRemoteState(guild, o.number, String(o.state), typeof o.actor === "string" ? o.actor : undefined);
       } else if (o.event === "outbox.pending") {
         if (this.d.gate.isAllowed(guild)) await this.drainOutbox(guild);
       }
@@ -128,7 +133,7 @@ export class StreamHandler {
     // Rows whose ticket has no channel yet are skipped, not blocking: newer rows still go out.
     const r = await this.d.control.request("outbox.list", { guild, limit: 100 });
     let retry = false;
-    for (const row of (r.rows ?? []) as { id: number; number: number; text: string; files?: string[] }[]) {
+    for (const row of (r.rows ?? []) as { id: number; number: number; text: string; files?: string[]; author?: string | null; owner?: string | null }[]) {
       const channel = await this.d.tickets.channelFor(guild, row.number);
       if (!channel) {
         this.log.warn("outbox row has no channel yet; left pending", { guild, row: row.id, number: row.number });
@@ -136,11 +141,17 @@ export class StreamHandler {
         continue;
       }
       const note = row.files?.length ? `\n(${row.files.length} attachment(s) can be seen in VibeMobile)` : "";
-      const full = `**${this.d.owners.get(guild)}:** ${row.text}${note}`;
+      const full = `**${await this.d.owners.get(guild, row.owner)}:** ${row.text}${note}`;
+      // The poster is told about the reply (unless they are the owner replying to themselves).
+      const poster = typeof row.author === "string" && SNOWFLAKE.test(row.author) && row.author !== row.owner ? row.author : null;
       let first: string | undefined;
       try {
         for (let i = 0; i < full.length; i += CHUNK) {
-          const sent = await this.d.gw.send(channel, { content: full.slice(i, i + CHUNK) });
+          const ping = poster && i === 0;
+          const sent = await this.d.gw.send(channel, {
+            content: `${ping ? `<@${poster}> ` : ""}${full.slice(i, i + CHUNK)}`,
+            ...(ping ? { mentions: [poster] } : {}),
+          });
           first ??= sent.id;
         }
       } catch (e) {
