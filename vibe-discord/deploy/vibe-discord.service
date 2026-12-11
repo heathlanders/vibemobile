@@ -1,6 +1,6 @@
 # vibe-discord systemd USER unit (proposal 74, ADR 0034). The Discord ticket bot: a gateway
 # client that is outbound only (no listener, no HTTP interactions endpoint) and reaches the
-# daemon solely over ~/.config/vibe-daemon/discord.sock. Install to ~/.config/systemd/user/
+# daemon solely over ~/.config/vibe-daemon/discord/discord.sock. Install to ~/.config/systemd/user/
 # (see deploy/README.md). Do not auto-enable from app code.
 
 [Unit]
@@ -28,13 +28,22 @@ TasksMax=128
 OOMScoreAdjust=500
 NoNewPrivileges=true
 RestrictSUIDSGID=true
-# Sandboxing (a user manager may refuse some of these; if the unit fails with status 218/226,
-# drop the offending line and see deploy/README.md). The bot only needs to read the checkout and
-# connect to the daemon's socket, so the home dir is read-only apart from the socket dir.
+# Sandboxing, an allowlist on the same Unix user (see deploy/README.md). Everything under /home
+# and /run/user is hidden (so no ~/.ssh, ~/.claude, daemon DB or keys, and no user bus to ask
+# the systemd user manager for an unsandboxed command); only these are bound back, read-only:
+# the checkout (code + node_modules), the Node install VIBE_NODE points into, and the daemon's
+# socket DIRECTORY. A directory, not the socket file: the daemon recreates the socket on every
+# restart, and a bound single file would keep pointing at the deleted old one. The daemon keeps
+# only discord.sock in that directory. If you move any of these, change the matching path here.
+# PrivateUsers is what lets a user manager (systemd 249) set up the mount namespace at all;
+# without it the lines below are silently ignored (check as in the README).
+PrivateUsers=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ProtectHome=read-only
-ReadWritePaths=-%h/.config/vibe-daemon
+ProtectHome=tmpfs
+BindReadOnlyPaths=%h/vibemobile/vibe-discord
+BindReadOnlyPaths=%h/.nvm/versions/node/v20.20.2
+BindReadOnlyPaths=%h/.config/vibe-daemon/discord
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

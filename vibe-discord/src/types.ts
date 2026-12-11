@@ -70,6 +70,13 @@ export type CommandCall = {
   reply(text: string): Promise<void>;
 };
 
+/** More than one category has the name: which one is private is not knowable, so nothing is created. */
+export class AmbiguousCategory extends Error {
+  constructor(public category: string) {
+    super(`category_ambiguous:${category}`);
+  }
+}
+
 export class ChannelGone extends Error {
   constructor() {
     super("channel_gone");

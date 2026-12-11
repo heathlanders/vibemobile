@@ -1,12 +1,12 @@
 // The only file that touches discord.js. Everything else uses the `Gateway` interface.
 
 import {
-  ApplicationCommandOptionType, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, GatewayIntentBits, GuildMember, MessageFlags, Partials,
+  ApplicationCommandOptionType, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, GatewayIntentBits, GuildMember, MessageFlags, Partials, PermissionFlagsBits,
   StringSelectMenuBuilder, type BaseMessageOptions, type Guild, type Message, type MessageActionRowComponentBuilder,
   type ButtonInteraction, type ChatInputCommandInteraction, type StringSelectMenuInteraction,
 } from "discord.js";
 import { downloadCdn } from "./download.js";
-import { ChannelGone, type CommandCall, type Component, type Embed, type Gateway, type IncomingMessage, type Out, type Press, type StoredMessage } from "./types.js";
+import { AmbiguousCategory, ChannelGone, type CommandCall, type Component, type Embed, type Gateway, type IncomingMessage, type Out, type Press, type StoredMessage } from "./types.js";
 
 const NO_MENTIONS = { parse: [] as never[], repliedUser: false };
 
@@ -168,12 +168,18 @@ export class DiscordGateway implements Gateway {
   }
   async findCategory(guild: string, name: string): Promise<string | null> {
     const chans = await (await this.guild(guild)).channels.fetch();
-    return chans.find((c) => c?.type === ChannelType.GuildCategory && c.name.toLowerCase() === name.toLowerCase())?.id ?? null;
+    const hits = chans.filter((c) => c?.type === ChannelType.GuildCategory && c.name.toLowerCase() === name.toLowerCase());
+    if (hits.size > 1) throw new AmbiguousCategory(name); // never guess which one is private
+    return hits.first()?.id ?? null;
   }
   async createTicketChannel(guild: string, name: string, parentId: string): Promise<{ id: string; locked: boolean }> {
     // No permissionOverwrites on purpose: the channel inherits the private category (74 Security rules).
-    const c = await (await this.guild(guild)).channels.create({ name, type: ChannelType.GuildText, parent: parentId });
-    return { id: c.id, locked: c.permissionsLocked === true };
+    const g = await this.guild(guild);
+    const c = await g.channels.create({ name, type: ChannelType.GuildText, parent: parentId });
+    // `permissionsLocked` only proves it copied the category. Also require that @everyone cannot see it
+    // (unknown permissions count as visible), so a public category never yields a public ticket channel.
+    const everyone = c.permissionsFor(g.roles.everyone);
+    return { id: c.id, locked: c.permissionsLocked === true && everyone !== null && !everyone.has(PermissionFlagsBits.ViewChannel) };
   }
   async channelInfo(channelId: string): Promise<{ guildId: string; parentId: string | null } | null> {
     const c = await this.client.channels.fetch(channelId).catch(() => null);

@@ -8,8 +8,12 @@ step B1), not yet run against Discord. Code: `vibe-daemon/src/discord-socket.ts`
 
 ## Transport
 
-- Unix stream socket `~/.config/vibe-daemon/discord.sock`, mode 600, same Unix user as the
-  daemon. Auth is filesystem access (as `hook.sock`). No token.
+- Unix stream socket `~/.config/vibe-daemon/discord/discord.sock`, mode 600, same Unix user as
+  the daemon. Auth is filesystem access (as `hook.sock`). No token. The socket lives in its own
+  directory (ADR 0034 names `~/.config/vibe-daemon/discord.sock`; the directory was added by
+  the B3 review fixes) so the bot's sandbox can bind just that directory read-only: the daemon
+  recreates the socket on every start, and a bind of the single file would keep pointing at the
+  deleted one. Nothing else may be put in that directory. `VIBE_DISCORD_SOCKET` overrides it.
 - **Framing: newline-delimited JSON (NDJSON)**, one object per line, UTF-8. Chosen over
   length-prefix because it matches the existing `hook.ts` style, is debuggable with `socat`,
   and all payloads are small. Attachment bytes do **not** go inline (see `attachment.put`).
@@ -70,7 +74,7 @@ the app's routes reuse (actor `owner-app`).
 | `server.lookup` | `guild` | `project` (`{id,name}`) or `unknown:true` |
 | `member.role` | `guild`, `user` | `role` |
 | `triage` | `guild`, `text`, `author` | `verdict` (`new` / `matches` / `done`), `ref` (#N or null), `type` (`bug`/`feature`/`update`), `title`, `summary`, `missing[]`; or `ok:false,error:"triage_unavailable"` |
-| `ticket.create` | `guild`, `author`, `type`, `title`, `summary`, `text`, `origin_msg`, `links?` (`related`/`regression_of`) | `number`, `slug` |
+| `ticket.create` | `guild`, `author`, `type`, `title`, `summary`, `text`, `origin_msg`, `links?` (`related`/`regression_of`) | `number`, `slug`, `title`, `summary` (the cleaned text as stored; the bot shows these, not its own copy) |
 | `ticket.channel` | `guild`, `number`, `channel` | `channel` (the stored one; set only if unset, so a lost race shows the winner) |
 | `ticket.state` | `guild`, `number`, `state`, `actor` | `state` |
 | `event.append` | `guild`, `number`, `author`, `text`, `msg`, `files[]` (refs from `attachment.put`), `kind?` | `event` (id) |
@@ -114,7 +118,9 @@ Notes:
   `attachment.put` for the same ticket that no event has claimed yet, else `bad_request`.
   A `message` with a `msg` already stored on that ticket is not written again: the reply is the
   existing `event` plus `dup: true` (retries are safe; files sent with the repeat stay unclaimed
-  and are purged). `note` events are never deduped.
+  and are purged). `note` events are never deduped. A `message` on a ticket in a terminal state
+  returns `ticket_closed` (a `note` is still accepted, which is how the close flow saves a
+  message that arrived after the state change).
 - `outbox.ack` is idempotent: a second ack of a row that is no longer pending does nothing.
   A successful ack also writes an `outbox` ticket event carrying the Discord message id.
 - `ticket.search` escapes user input for FTS: only letter and number runs are kept, so no
@@ -150,7 +156,10 @@ reduced to `[A-Za-z0-9._-]`, length-capped, and never used as a path. Directorie
 `author` must be a member of the server (else `forbidden`). **Quotas**, summed from stored
 attachments and checked before any bytes are read, return `quota`: total per ticket ≤
 `VIBE_TICKET_QUOTA_TICKET` (default 250 MB), and per server over a rolling 24 h ≤
-`VIBE_TICKET_QUOTA_DAY` (default 1 GB). A write error (for example disk full) closes the
+`VIBE_TICKET_QUOTA_DAY` (default 1 GB). Uploads still in progress count too: their declared
+`size` is held in memory per ticket and per project from `ready` until the file is stored, the
+upload fails, or its connection closes, so parallel uploads cannot each pass the check alone.
+A write error (for example disk full) closes the
 connection and deletes the partial file. Files that no `event.append` has claimed 1 h after
 upload are deleted (row and file) by the daemon's hourly timer.
 
@@ -305,13 +314,16 @@ by hand) the detail route says `taskMerged: true` and nothing else changes. The 
 ## Errors
 
 `bad_request`, `unknown_op`, `unknown_guild`, `forbidden`, `not_found`, `bad_transition`,
-`too_large`, `quota`, `no_store`, `busy`, `triage_unavailable`, `rate_limited`, `internal`. Unknown
+`ticket_closed`, `too_large`, `quota`, `no_store`, `busy`, `triage_unavailable`, `rate_limited`, `internal`. Unknown
 guild on any op means the bot should leave that server.
 
 ## Limits and logging
 
-- Rate caps: 60 requests/min per connection; triage 10/min across all connections;
-  `rate_limited` beyond that.
+- Rate caps: 60 requests/min per connection, and 240/min (4 x that) across the whole socket, so
+  reconnecting does not reset a budget; triage 10/min across all connections; `rate_limited`
+  beyond that. The bot's three long-lived connections each stay under 60/min on their own, so
+  the global cap only bites on abuse. Idle connections are not closed: the control and mirror
+  connections are legitimately quiet for long stretches and only the stream pings.
 - Max 4 concurrent connections.
 - **Notes for the bot (B2).** Post to Discord with `allowed_mentions: {parse: []}`: titles and
   summaries are attacker-controlled text and may contain `@everyone` / `@here`. Mirroring
@@ -368,21 +380,28 @@ Pinned by step B2 (`vibe-discord/`), where the protocol above is silent.
   over 10 per message, or refused (`too_large`, `quota`, `no_store`) is noted as
   `[attachment not stored: name (reason)]` in the event text. `rate_limited`, `busy` and
   connection errors are retried with backoff. The in-memory queue holds 500; overflow is logged
-  and left to the close flow's `event.missing`. Messages from non-members get `forbidden` and so
-  keep their channel from being deleted.
+  and left to the close flow's `event.missing`. Messages from non-members get `forbidden`; the
+  close flow skips them (it checks the author's role first) and logs their message id and
+  author id, never the content, so they neither enter the record nor keep a channel alive.
 - **Downloads** go to `cdn.discordapp.com` or `media.discordapp.net` over https only, with no
   redirects, a 60 s limit and a size cap enforced while streaming.
 - **Channel creation.** An existing stored channel (from `ticket.channel`) is reused; if it has no
   pinned status, the status is posted instead of making a channel. A new channel is created under
-  the type's category with no overwrites, and must report `permissionsLocked`; otherwise it is
-  deleted and the create fails with a visible message. `ticket.channel` is retried on connection
+  the type's category with no overwrites, and must report `permissionsLocked` **and** deny
+  `@everyone` View Channel (`permissionsFor(@everyone)`; unknown counts as visible); otherwise it
+  is deleted and the create fails with a visible message. Two categories with the same name
+  (case-insensitive) make the bot refuse to create anything, since it cannot tell which one is
+  private. Collaborators' roles must not have Administrator (it bypasses overwrites), Manage
+  Channels, Manage Roles or Manage Threads. `ticket.channel` is retried on connection
   errors (idempotent); the new channel is deleted only if the daemon stored a different id.
 - **Close flow** only looks at human messages (not bots, webhooks, system messages), so the bot's
   own posts never count as missing. It scans the channel and every active and archived thread
   under it through `event.missing` (re-mirroring what is missing, then re-checking); if the
   threads cannot be listed the channel stays. Just before deleting it re-reads the newest message
   id and re-scans if it changed (up to 3 times). It deletes only a channel of the right server
-  whose parent is one of the BUGS, FEATURES or UPDATES categories. Merged tickets are checked and
+  whose parent is one of the BUGS, FEATURES or UPDATES categories. A message the daemon lacks is
+  re-mirrored as a `note` (the ticket is closed, so a `message` would get `ticket_closed`), and
+  the `#ticket-log` line has the title's markdown escaped. Merged tickets are checked and
   re-mirrored against `merged_into` (from `ticket.search`). Retried at the next start.
 - **Buttons.** Custom ids: `in:<action>:<intake msg id>:<poster id>[:<ref>]` on proposals,
   `st:<number>:<state op>` on the pinned status. Presses on messages the bot did not author are
@@ -398,8 +417,13 @@ Pinned by step B2 (`vibe-discord/`), where the protocol above is silent.
   limit) leaves the row pending and is retried after 30 s and on the next hint or connect. `error`
   is acked only for permanent failures: Missing Access or Missing Permissions at once, Unknown
   Channel on the second failure.
-- **Add to #N** records `event.append` on N with text `added by <@poster>: ...` and posts a copy
-  in N's channel.
+- **Add to #N** records `event.append` on N (`kind: "message"`, `msg` = the intake message id, so
+  a second tap is a no-op) with text `added by <@poster>: ...` and posts a copy in N's channel. A
+  ticket closed in the meantime gives `ticket_closed`; the presser gets a short private reply.
+- **Who may tap intake buttons** ("only the poster or an owner") is enforced by the bot alone.
+  The owner check uses the role cache, up to 60 s stale, and the daemon sees only the poster as
+  `author`. Worst case: an owner demoted within the last minute can still file someone's post on
+  their behalf. The daemon still checks the poster's membership on every call.
 - **`/merge from:<n> into:<n>`** slash command, registered per allowed server at start over REST
   (outbound only), replies visible only to the caller. Calls `merge` with the invoker as actor
   (the daemon enforces owner), then closes the merged-away ticket's channel through the close

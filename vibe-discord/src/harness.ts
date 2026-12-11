@@ -36,8 +36,8 @@ export function build(mirrorOpts: Partial<MirrorOpts> = {}) {
     ...mirrorOpts,
   });
   mirrorRpc.handlers["event.append"] = () => ({ event: 1 });
-  const tickets = new Tickets({ rpc, gw, mirror, channels, owners, gate, sleep: async () => {} });
   const roles = new RoleCache(rpc);
+  const tickets = new Tickets({ rpc, gw, mirror, channels, owners, roles, gate, sleep: async () => {} });
   const intake = new Intake({ rpc, roles, gw, throttleMs: 0, gate, tickets, mirror, channels });
   const router = makeRouter({ gate, intake, tickets, mirror, channels });
   const streamRpc = new FakeRpc();

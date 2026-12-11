@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { fail, msg, press } from "./fakes.js";
 import { G, OWNER, POSTER, allowGuild, build } from "./harness.js";
 import { parseProposal } from "./intake.js";
-import type { Component, StoredMessage } from "./types.js";
+import { AmbiguousCategory, type Component, type StoredMessage } from "./types.js";
 
 const labels = (out: { rows?: Component[][] }) => (out.rows ?? []).flat().map((c) => (c.kind === "button" ? c.label : `[${c.placeholder}]`));
 const ids = (out: { rows?: Component[][] }) => (out.rows ?? []).flat().map((c) => c.id);
@@ -90,7 +90,7 @@ test("only the poster or an owner may press; others get an ephemeral refusal and
   assert.equal(stranger.followUps.length, 1);
   assert.equal(b.rpc.of("ticket.create").length, 0);
 
-  b.rpc.handlers["ticket.create"] = () => ({ number: 5, slug: "fix-button" });
+  b.rpc.handlers["ticket.create"] = () => ({ number: 5, slug: "fix-button", title: "Fix button", summary: "" });
   const owner = press({ customId: create, message: stored(reply!), userId: OWNER });
   await b.router.onPress(owner);
   assert.equal(b.rpc.of("ticket.create").length, 1);
@@ -99,7 +99,7 @@ test("only the poster or an owner may press; others get an ephemeral refusal and
 test("Create: ticket.create with origin_msg, category by type, no overwrites, status posted and pinned, files mirrored", async () => {
   const { b, reply, stored, m } = await posted({ type: "feature" }, { attachments: [{ id: "1", name: "a.png", size: 10, mime: "image/png", url: "https://cdn.discordapp.com/a.png" }] });
   b.gw.messages.set(m.id, { ...m, attachments: [{ id: "1", name: "a.png", size: 10, mime: "image/png", url: "https://cdn.discordapp.com/a.png" }] });
-  b.rpc.handlers["ticket.create"] = () => ({ number: 5, slug: "fix-button" });
+  b.rpc.handlers["ticket.create"] = () => ({ number: 5, slug: "fix-button", title: "Fix button", summary: "" });
   await b.router.onPress(press({ customId: ids(reply!.out)[0], message: stored(reply!) }));
   const c = b.rpc.of("ticket.create")[0].args;
   assert.equal(c.origin_msg, m.id);
@@ -119,7 +119,7 @@ test("Create: ticket.create with origin_msg, category by type, no overwrites, st
 test("It's different links related; Still broken links regression_of", async () => {
   for (const [verdict, action, key] of [["matches", "diff", "related"], ["done", "still", "regression_of"]] as const) {
     const { b, reply, stored } = await posted({ verdict, ref: 9 });
-    b.rpc.handlers["ticket.create"] = () => ({ number: 6, slug: "x" });
+    b.rpc.handlers["ticket.create"] = () => ({ number: 6, slug: "x", title: "Fix button", summary: "" });
     const id = ids(reply!.out).find((i) => i.startsWith(`in:${action}:`))!;
     await b.router.onPress(press({ customId: id, message: stored(reply!) }));
     assert.deepEqual(b.rpc.of("ticket.create")[0].args.links, { [key]: 9 });
@@ -156,7 +156,7 @@ test("Add to #N: event.append on N with 'added by', and a copy posted in N's cha
 test("a missing category is reported before any ticket is created", async () => {
   const { b, reply, stored } = await posted({});
   b.gw.categories.delete("BUGS");
-  b.rpc.handlers["ticket.create"] = () => ({ number: 5, slug: "x" });
+  b.rpc.handlers["ticket.create"] = () => ({ number: 5, slug: "x", title: "Fix button", summary: "" });
   const p = press({ customId: ids(reply!.out)[0], message: stored(reply!) });
   await b.router.onPress(p);
   assert.equal(b.rpc.of("ticket.create").length, 0);
@@ -173,4 +173,41 @@ test("triage unknown_guild makes the bot leave", async () => {
   await assert.rejects(wrapped.request("triage", { guild: G }));
   assert.deepEqual(b.gw.left, [G]);
   assert.equal(b.gate.isAllowed(G), false);
+});
+
+test("Create uses the daemon's cleaned title and summary for the status embed, not the bot's copy", async () => {
+  const { b, reply, stored } = await posted({});
+  b.rpc.handlers["ticket.create"] = () => ({ number: 5, slug: "clean", title: "Cleaned title", summary: "Cleaned summary" });
+  await b.router.onPress(press({ customId: ids(reply!.out)[0], message: stored(reply!) }));
+  const status = b.gw.sent.find((s) => s.out.embed?.footer?.startsWith("vibe-ticket"))!;
+  assert.equal(status.out.embed!.title, "#5 Cleaned title");
+  assert.equal(status.out.embed!.description, "Cleaned summary");
+});
+
+test("Add to #N is idempotent by the intake message id (msg + kind message) and says so when the ticket is closed", async () => {
+  const { b, reply, stored, m } = await posted({ verdict: "matches", ref: 12 });
+  b.channels.set(G, 12, "300000000000000012");
+  b.rpc.handlers["event.append"] = () => ({ event: 1 });
+  await b.router.onPress(press({ customId: ids(reply!.out)[0], message: stored(reply!) }));
+  const a = b.rpc.of("event.append")[0].args;
+  assert.equal(a.msg, m.id);
+  assert.equal(a.kind, "message");
+
+  b.rpc.handlers["event.append"] = () => fail("ticket_closed");
+  const p = press({ customId: ids(reply!.out)[0], message: stored(reply!) });
+  await b.router.onPress(p);
+  assert.match(p.followUps[0], /closed/);
+  assert.equal(b.gw.sent.filter((s) => s.channelId === "300000000000000012").length, 1, "no second copy in the channel");
+});
+
+test("two categories with the same name: nothing is created and the presser is told", async () => {
+  const { b, reply, stored } = await posted({});
+  b.gw.findCategory = async () => {
+    throw new AmbiguousCategory("BUGS");
+  };
+  b.rpc.handlers["ticket.create"] = () => ({ number: 5, slug: "x", title: "T", summary: "" });
+  const p = press({ customId: ids(reply!.out)[0], message: stored(reply!) });
+  await b.router.onPress(p);
+  assert.equal(b.rpc.of("ticket.create").length, 0);
+  assert.match(p.followUps[0], /More than one category/);
 });
