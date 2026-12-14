@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fail } from "./fakes.js";
-import { G, allowGuild, build } from "./harness.js";
+import { G, OWNER, POSTER, allowGuild, build } from "./harness.js";
 import { SocketClient } from "./socket-client.js";
 import { StreamHandler } from "./stream.js";
 
@@ -15,8 +15,8 @@ test("outbox.pending: lists, posts as '<owner>: text' with no mentions allowed, 
   const b = build();
   await allowGuild(b);
   b.channels.set(G, 5, CH);
-  b.owners.set(G, "Sam");
-  b.rpc.handlers["outbox.list"] = () => ({ rows: [{ id: 41, number: 5, text: "@everyone ready soon", files: [] }] });
+  b.gw.memberNames.set(OWNER, "Sam");
+  b.rpc.handlers["outbox.list"] = () => ({ rows: [{ id: 41, number: 5, text: "@everyone ready soon", files: [], owner: OWNER }] });
   b.rpc.handlers["outbox.ack"] = () => ({});
   await b.stream.onLine({ event: "outbox.pending", guild: G, id: 41, number: 5 });
   const sent = b.gw.sent[0];
@@ -31,7 +31,48 @@ test("the Discord adapter payload always sets allowedMentions parse: []", async 
   assert.deepEqual(toPayload({ embed: { title: "@here" } }).allowedMentions.parse, []);
 });
 
-test("outbox falls back to the name 'Owner' until an owner has pressed a button", async () => {
+test("outbox reply pings the poster (first chunk only), looks the owner up once per hour, and Owner on failure", async () => {
+  const b = build();
+  await allowGuild(b);
+  b.channels.set(G, 5, CH);
+  b.gw.memberNames.set(OWNER, "Sam");
+  const long = "x".repeat(2500);
+  b.rpc.handlers["outbox.list"] = () => ({ rows: [{ id: 1, number: 5, text: long, files: [], author: POSTER, owner: OWNER }, { id: 2, number: 5, text: "b", files: [], author: POSTER, owner: OWNER }] });
+  b.rpc.handlers["outbox.ack"] = () => ({});
+  await b.stream.drainOutbox(G);
+  assert.equal(b.gw.sent.length, 3);
+  assert.ok(b.gw.sent[0].out.content!.startsWith(`<@${POSTER}> **Sam:** `));
+  assert.deepEqual(b.gw.sent[0].out.mentions, [POSTER]);
+  assert.equal(b.gw.sent[1].out.mentions, undefined);
+  assert.equal(b.gw.sent[2].out.content, `<@${POSTER}> **Sam:** b`);
+  assert.deepEqual(b.gw.nameLookups, [OWNER], "cached after the first lookup");
+  // lookup failure: "Owner"
+  const c = build();
+  await allowGuild(c);
+  c.channels.set(G, 5, CH);
+  c.rpc.handlers["outbox.list"] = () => ({ rows: [{ id: 1, number: 5, text: "hi", files: [], author: OWNER, owner: OWNER }] });
+  c.rpc.handlers["outbox.ack"] = () => ({});
+  await c.stream.drainOutbox(G);
+  assert.equal(c.gw.sent[0].out.content, "**Owner:** hi"); // owner replying to their own ticket: no ping
+});
+
+test("owner name cache expires after the TTL", async () => {
+  const { OwnerNames } = await import("./state.js");
+  const { FakeGateway } = await import("./fakes.js");
+  const gw = new FakeGateway();
+  gw.memberNames.set(OWNER, "Sam");
+  let t = 0;
+  const names = new OwnerNames(gw, 1000, () => t);
+  assert.equal(await names.get(G, OWNER), "Sam");
+  gw.memberNames.set(OWNER, "Sam2");
+  t = 999;
+  assert.equal(await names.get(G, OWNER), "Sam");
+  t = 1001;
+  assert.equal(await names.get(G, OWNER), "Sam2");
+  assert.equal(await names.get(G, undefined), "Owner");
+});
+
+test("outbox falls back to the name 'Owner' when the daemon gives no owner id", async () => {
   const b = build();
   await allowGuild(b);
   b.channels.set(G, 5, CH);
@@ -120,7 +161,7 @@ test("ticket.state from the app is applied to the pinned status", async () => {
   b.channels.set(G, 5, CH);
   const { statusOut } = await import("./tickets.js");
   b.gw.pinnedMsgs.set(CH, [{ id: "1", channelId: CH, mine: true, embed: statusOut({ number: 5, type: "bug", title: "T", summary: "", state: "approved" }).embed! }]);
-  await b.stream.onLine({ event: "ticket.state", guild: G, number: 5, state: "in_progress", actor: "x" });
+  await b.stream.onLine({ event: "ticket.state", guild: G, number: 5, state: "in_progress", actor: "owner-app" });
   assert.equal(b.gw.edits.length, 1);
 });
 

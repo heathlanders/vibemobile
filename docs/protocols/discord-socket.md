@@ -80,10 +80,10 @@ the app's routes reuse (actor `owner-app`).
 | `event.append` | `guild`, `number`, `author`, `text`, `msg`, `files[]` (refs from `attachment.put`), `kind?` | `event` (id) |
 | `event.missing` | `guild`, `number`, `msgs[]` (Discord message ids, max 100) | `missing[]` (the ids with no mirrored event on that ticket) |
 | `attachment.put` | `guild`, `author`, `number`, `name`, `size` (`bytes` optional, must equal `size`), `mime`, then raw bytes (see below) | `ready:true`, then `file` (opaque ref) |
-| `outbox.list` | `guild`, `limit?` | `rows[]` (`id`, `number`, `text`, `files[]`) |
+| `outbox.list` | `guild`, `limit?` | `rows[]` (`id`, `number`, `text`, `files[]`, `author`: the ticket poster's Discord id or null, `owner`: the lowest-id owner member of that server or null) |
 | `outbox.ack` | `guild`, `row` (outbox row id; must belong to that guild's project, else `not_found`), and exactly one of `msg` (Discord message id) or `error` | `{}` |
 | `merge` | `guild`, `from`, `into`, `actor` | `number`, `moved` (count of events) |
-| `ticket.search` | `guild`, `q?`, `state?` (a state name or `open` = non-terminal), `limit?` (max 50), `before?` (ticket number; pages the newest-first list) | `tickets[]` (`number`, `title`, `state`, `type`, `slug`, `channel`, `merged_into`) |
+| `ticket.search` | `guild`, `q?`, `state?` (a state name or `open` = non-terminal), `limit?` (max 50), `before?` (ticket number; pages the newest-first list) | `tickets[]` (`number`, `title`, `state`, `type`, `slug`, `channel`, `merged_into`, `author`: the poster's Discord id or null) |
 | `subscribe` | `guild?` | stream, see below |
 
 Notes:
@@ -409,9 +409,13 @@ Pinned by step B2 (`vibe-discord/`), where the protocol above is silent.
   `vibe-intake verdict= ref= type=`); ticket state from the status embed footer
   `vibe-ticket n= type= state=`, found again through the channel's pins.
 - **Untriaged.** The type defaults to `bug` (changeable); the title is the first line of the post.
-- **Owner name.** No owner id is exposed, so outbox posts are prefixed with the display name of
-  the first member to press an owner-only status button successfully (memory only; "Owner" until
-  then and after a restart).
+- **Owner name.** Outbox posts are prefixed with the display name of the row's `owner` id, fetched
+  with one guild-member REST call (no privileged intent), cached 1 h in memory; "Owner" if there
+  is no id or the fetch fails. The poster (`author`) is pinged on app replies, and on state changes
+  (approved, rejected, needs_info, ready_for_review, force close) unless they were the actor or the
+  actor is `system`; the bot finds them with `ticket.search` (`state`, `before`, limit 1).
+- **Status buttons.** Only `ready_for_review` has buttons (Confirm, Still broken); owner actions are
+  app-only. The bot re-renders each open ticket's status message on every catch-up.
 - **Outbox.** Up to 100 rows per `outbox.list`. A row whose ticket has no channel yet is skipped
   (left pending) and does not block newer rows. A transient Discord failure (5xx, network, rate
   limit) leaves the row pending and is retried after 30 s and on the next hint or connect. `error`

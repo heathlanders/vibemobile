@@ -121,9 +121,18 @@ the server is mapped to a project in the app (the bot leaves unknown servers).
 
 ## Behaviour notes
 
-- The owner's name on replies typed in VibeMobile comes from the first owner who successfully
-  presses an owner-only button in a ticket channel; until then (and after a bot restart) replies
-  are prefixed `Owner`.
+- Owner actions (approve, reject, needs info, in review, start work, ready for review, force
+  close) are done from the VibeMobile app only. The pinned status message shows buttons only at
+  `ready for review` (Confirm, Still broken, usable by collaborators); every other state has none.
+  On each (re)connect the bot re-renders the status message of every open ticket, so buttons from
+  an older version disappear. `/merge` is unchanged.
+- The ticket's poster is pinged (only that one user; `@everyone`, roles and other users are never
+  mentioned) when the ticket becomes approved, rejected, needs info or ready for review, when the
+  owner force-closes it, and on owner replies typed in the app. No ping for in progress, the 3-day
+  auto-close, confirmations, or anything the poster did themselves.
+- The owner's name on replies typed in VibeMobile is looked up by the owner's user id (a guild
+  member REST fetch, which needs no privileged intent; nickname, else the account name) and cached
+  for an hour. If the lookup fails, replies are prefixed `Owner`.
 - The bot keeps 3 long-lived connections to the daemon (control, mirror, stream) plus one
   attachment upload at a time, which is the daemon's cap of 4. The daemon limits each connection
   to 60 requests/min and the whole socket to 240/min.

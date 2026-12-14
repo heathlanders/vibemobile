@@ -10,12 +10,9 @@ const stored = (state: string, channelId = "300000000000000005"): StoredMessage 
 const btnLabels = (state: string) => (statusOut({ ...base, state }).rows ?? []).flat().map((c) => (c.kind === "button" ? c.label : ""));
 
 test("status buttons per state", () => {
-  assert.deepEqual(btnLabels("proposed"), ["Approve", "Reject", "Needs info", "In review", "Force close"]);
-  assert.deepEqual(btnLabels("needs_info"), ["Approve", "Reject", "In review", "Force close"]);
-  assert.deepEqual(btnLabels("approved"), ["Start work", "Force close"]);
-  assert.deepEqual(btnLabels("in_progress"), ["Ready for review", "Force close"]);
-  assert.deepEqual(btnLabels("ready_for_review"), ["Confirm", "Still broken", "Force close"]);
-  assert.deepEqual(btnLabels("done_confirmed"), []);
+  // Only what a collaborator may do: owner actions live in the app.
+  for (const s of ["proposed", "in_review", "needs_info", "approved", "in_progress", "done_confirmed", "rejected"]) assert.deepEqual(btnLabels(s), [], s);
+  assert.deepEqual(btnLabels("ready_for_review"), ["Confirm", "Still broken"]);
   assert.deepEqual(parseStatus(stored("approved")), { ...base, state: "approved" });
 });
 
@@ -36,11 +33,11 @@ test("create: category by type, case-insensitive; the gateway call carries no ov
   await allowGuild(b);
   await b.tickets.ensureChannel({ guild: G, number: 8, slug: "a-b", type: "update", title: "t", summary: "", state: "approved" });
   assert.deepEqual(b.gw.created, [{ guild: G, name: "8-a-b", parentId: "900000000000000003" }]);
-  assert.deepEqual(btnLabels("approved").length, 2);
+  assert.deepEqual(btnLabels("approved").length, 0);
   assert.equal(b.channels.channelFor(G, 8), b.gw.createdIds[0]);
 });
 
-test("owner presses Approve: ticket.state with the presser as actor, pinned message edited, note posted, name learned", async () => {
+test("owner presses Approve: ticket.state with the presser as actor, pinned message edited, note posted (old owner buttons still work)", async () => {
   const b = build();
   await allowGuild(b);
   b.rpc.handlers["ticket.state"] = () => ({ state: "approved" });
@@ -50,10 +47,9 @@ test("owner presses Approve: ticket.state with the presser as actor, pinned mess
   assert.ok(p.deferred);
   assert.deepEqual(btnLabels("approved"), (b.gw.edits[0].out.rows ?? []).flat().map((c) => (c.kind === "button" ? c.label : "")));
   assert.match(b.gw.sent.at(-1)!.out.content!, /approved/);
-  assert.equal(b.owners.get(G), "Sam");
 });
 
-test("forbidden: ephemeral reply, no edit, owner name not learned", async () => {
+test("forbidden: ephemeral reply, no edit", async () => {
   const b = build();
   await allowGuild(b);
   b.rpc.handlers["ticket.state"] = () => fail("forbidden");
@@ -62,16 +58,6 @@ test("forbidden: ephemeral reply, no edit, owner name not learned", async () => 
   assert.equal(p.followUps.length, 1);
   assert.equal(b.gw.edits.length, 0);
   assert.equal(b.gw.sent.length, 0);
-  assert.equal(b.owners.get(G), "Owner");
-});
-
-test("collaborator Confirm on ready_for_review does not teach the owner name", async () => {
-  const b = build();
-  await allowGuild(b);
-  b.rpc.handlers["ticket.state"] = () => ({ state: "done_confirmed" });
-  b.rpc.handlers["event.missing"] = () => ({ missing: [] });
-  await b.router.onPress(press({ customId: "st:5:confirmed", message: stored("ready_for_review"), userId: POSTER, displayName: "Casey" }));
-  assert.equal(b.owners.get(G), "Owner");
 });
 
 test("app-side state change updates the pinned status and posts a note", async () => {
@@ -86,6 +72,110 @@ test("app-side state change updates the pinned status and posts a note", async (
   b.gw.pinnedMsgs.set("300000000000000005", [{ ...stored("in_progress") }]);
   await b.tickets.applyRemoteState(G, 5, "in_progress");
   assert.equal(b.gw.sent.length, 1);
+});
+
+// ---- pings, resync ----------------------------------------------------------------------------
+
+const CHAN = "300000000000000005";
+const hit = (state: string, author: string | null = POSTER) => ({ number: 5, title: "Fix button", state, type: "bug", slug: "x", channel: CHAN, author });
+/** ticket.search answers like the daemon: this ticket if its state matches. */
+const withPoster = (b: ReturnType<typeof build>, state: string, author: string | null = POSTER) => {
+  b.rpc.handlers["ticket.search"] = (a) => ({ tickets: a.state === state ? [hit(state, author)] : [] });
+  b.channels.set(G, 5, CHAN);
+  b.gw.pinnedMsgs.set(CHAN, [stored("proposed")]);
+};
+const lastSent = (b: ReturnType<typeof build>) => b.gw.sent.at(-1)!.out;
+
+test("remote state changes that matter ping exactly the poster", async () => {
+  for (const state of ["approved", "rejected", "needs_info", "ready_for_review", "done_unconfirmed"]) {
+    const b = build();
+    await allowGuild(b);
+    withPoster(b, state);
+    await b.tickets.applyRemoteState(G, 5, state, "owner-app");
+    const out = lastSent(b);
+    assert.equal(out.content, `<@${POSTER}> **#5** is now **${state.replace(/_/g, " ")}**`, state);
+    assert.deepEqual(out.mentions, [POSTER], state);
+    const { toPayload } = await import("./discord.js");
+    assert.deepEqual(toPayload(out).allowedMentions, { parse: [], users: [POSTER], repliedUser: false }, state);
+  }
+});
+
+test("no ping for in_progress, confirmed, the timer, the poster's own action, or an unknown poster", async () => {
+  const cases: [string, string | undefined, string | null][] = [
+    ["in_progress", "owner-app", POSTER],
+    ["done_confirmed", "owner-app", POSTER],
+    ["done_unconfirmed", "system", POSTER], // auto close
+    ["approved", POSTER, POSTER], // poster acted themselves
+    ["approved", "owner-app", null], // poster unknown
+    ["approved", "owner-app", "owner-app"], // app-filed ticket: author is not a Discord id
+  ];
+  for (const [state, actor, author] of cases) {
+    const b = build();
+    await allowGuild(b);
+    withPoster(b, state, author);
+    await b.tickets.applyRemoteState(G, 5, state, actor);
+    const out = lastSent(b);
+    assert.equal(out.mentions, undefined, `${state}/${actor}/${author}`);
+    assert.ok(!out.content!.includes("<@"), `${state}/${actor}/${author}`);
+    const { toPayload } = await import("./discord.js");
+    assert.deepEqual(toPayload(out).allowedMentions, { parse: [], repliedUser: false });
+  }
+});
+
+test("a button press pings the poster only when someone else acted; the poster's own Confirm is quiet", async () => {
+  const b = build();
+  await allowGuild(b);
+  b.rpc.handlers["ticket.state"] = () => ({ state: "approved" });
+  withPoster(b, "approved");
+  await b.router.onPress(press({ customId: "st:5:approved", message: stored("proposed"), userId: OWNER, displayName: "Sam" }));
+  assert.deepEqual(lastSent(b).mentions, [POSTER]);
+  assert.match(lastSent(b).content!, new RegExp(`^<@${POSTER}> \\*\\*#5\\*\\* is now \\*\\*approved\\*\\* \\(by <@${OWNER}>\\)$`));
+
+  const c = build();
+  await allowGuild(c);
+  c.rpc.handlers["ticket.state"] = () => ({ state: "done_confirmed" });
+  c.rpc.handlers["event.missing"] = () => ({ missing: [] });
+  withPoster(c, "done_confirmed");
+  await c.router.onPress(press({ customId: "st:5:confirmed", message: stored("ready_for_review"), userId: POSTER, displayName: "Casey" }));
+  assert.equal(lastSent(c).mentions, undefined);
+});
+
+test("@everyone in a title never pings: parse stays empty", async () => {
+  const { toPayload } = await import("./discord.js");
+  const p = toPayload({ content: "@everyone @here <@&1>", embed: { title: "@everyone" } });
+  assert.deepEqual(p.allowedMentions, { parse: [], repliedUser: false });
+  const q = toPayload({ content: `<@${POSTER}> @everyone`, mentions: [POSTER] });
+  assert.deepEqual(q.allowedMentions, { parse: [], users: [POSTER], repliedUser: false });
+});
+
+test("resync re-renders open tickets' status in place: old owner buttons go, current ones stay untouched", async () => {
+  const b = build();
+  await allowGuild(b);
+  const oldOwner = { ...stored("approved"), embed: statusOut({ ...base, state: "approved" }).embed!, componentIds: ["st:5:in_progress", "st:5:force_close"] };
+  b.gw.pinnedMsgs.set(CHAN, [oldOwner]);
+  await b.tickets.refreshStatus(G, { number: 5, state: "approved", channel: CHAN });
+  assert.equal(b.gw.edits.length, 1);
+  assert.equal(b.gw.edits[0].id, oldOwner.id);
+  assert.deepEqual(b.gw.edits[0].out.rows, []);
+  // up to date: no edit
+  b.gw.edits.length = 0;
+  b.gw.pinnedMsgs.set(CHAN, [{ ...oldOwner, componentIds: [] }]);
+  await b.tickets.refreshStatus(G, { number: 5, state: "approved", channel: CHAN });
+  const rfr = { ...stored("ready_for_review"), componentIds: ["st:5:confirmed", "st:5:still_broken"] };
+  b.gw.pinnedMsgs.set(CHAN, [rfr]);
+  await b.tickets.refreshStatus(G, { number: 5, state: "ready_for_review", channel: CHAN });
+  assert.equal(b.gw.edits.length, 0);
+});
+
+test("catch-up on connect refreshes every open ticket's status message", async () => {
+  const b = build();
+  await allowGuild(b);
+  b.gw.pinnedMsgs.set(CHAN, [{ ...stored("approved"), componentIds: ["st:5:in_progress", "st:5:force_close"] }]);
+  b.rpc.handlers["ticket.search"] = (a) => ({ tickets: a.state === "open" ? [hit("approved")] : [] });
+  b.rpc.handlers["outbox.list"] = () => ({ rows: [] });
+  await b.stream.catchUpGuild(G);
+  assert.equal(b.gw.edits.length, 1);
+  assert.deepEqual(b.gw.edits[0].out.rows, []);
 });
 
 // ---- close flow -----------------------------------------------------------------------------

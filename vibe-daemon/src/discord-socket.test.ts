@@ -250,8 +250,8 @@ test("outbox.list / outbox.ack are idempotent and write an outbox event", async 
   s.db.prepare("INSERT INTO ticket_outbox (ticket_id, text, created_at) VALUES (?,?,?)").run(getTicket(s.db, "p2", other)!.id, "other project", "t");
   const l1 = await s.c.call({ op: "outbox.list", guild: G1 });
   assert.deepEqual(l1.rows, [
-    { id: 1, number: 1, text: "reply one", files: ["f"] },
-    { id: 2, number: 1, text: "reply two", files: [] },
+    { id: 1, number: 1, text: "reply one", files: ["f"], author: COLLAB, owner: OWNER },
+    { id: 2, number: 1, text: "reply two", files: [], author: COLLAB, owner: OWNER },
   ]);
   assert.equal((await s.c.call({ op: "outbox.ack", guild: G1, row: 1 })).error, "bad_request"); // needs msg or error
   assert.equal((await s.c.call({ op: "outbox.ack", guild: G1, row: 1, msg: MSG, error: "x" })).error, "bad_request");
@@ -300,6 +300,7 @@ test("ticket.search: escapes FTS syntax, filters state, caps limit", async () =>
   assert.deepEqual((await q({ q: "crash" })).tickets.map((t: any) => t.number), [1]);
   assert.deepEqual((await q({ q: "dark", state: "open" })).tickets, []);
   assert.deepEqual((await q({ state: "rejected" })).tickets.map((t: any) => t.number), [2]);
+  assert.equal((await q({ state: "rejected" })).tickets[0].author, COLLAB); // the poster's id, for the bot's pings
   assert.deepEqual((await q({ state: "open" })).tickets.map((t: any) => t.number), [1]);
   assert.equal((await q({ state: "nonsense" })).error, "bad_request");
   assert.equal((await q({ limit: 5000 })).error, "bad_request");

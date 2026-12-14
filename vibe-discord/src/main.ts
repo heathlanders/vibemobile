@@ -41,7 +41,7 @@ const streamConn = new SocketClient({
 const gate = new GuildGate(rawControl, gw, log);
 const control = gate.wrap(rawControl);
 const channels = new ChannelMap();
-const owners = new OwnerNames();
+const owners = new OwnerNames(gw);
 const mirror = new Mirror({
   rpc: gate.wrap(rawMirror),
   upload: (meta, bytes) => uploadFile(path, meta, bytes),

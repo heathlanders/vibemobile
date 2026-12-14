@@ -24,7 +24,7 @@ export function build(mirrorOpts: Partial<MirrorOpts> = {}) {
   const uploads: { meta: any; bytes: Buffer }[] = [];
   const gate = new GuildGate(rpc, gw);
   const channels = new ChannelMap();
-  const owners = new OwnerNames();
+  const owners = new OwnerNames(gw);
   const mirror = new Mirror({
     rpc: mirrorRpc,
     upload: async (meta, bytes) => {

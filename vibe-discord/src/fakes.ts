@@ -108,6 +108,12 @@ export class FakeGateway implements Gateway {
   async channelExists(id: string) {
     return !this.gone.has(id);
   }
+  memberNames = new Map<string, string>();
+  nameLookups: string[] = [];
+  async memberName(_g: string, userId: string) {
+    this.nameLookups.push(userId);
+    return this.memberNames.get(userId) ?? null;
+  }
   async download(_u: string, _max: number) {
     return Buffer.from("data");
   }

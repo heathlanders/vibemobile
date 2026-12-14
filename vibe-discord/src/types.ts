@@ -41,10 +41,18 @@ export type Select = {
 export type Component = Button | Select;
 export type Embed = { title: string; description?: string; fields?: { name: string; value: string }[]; footer?: string };
 /** One outgoing message. `rows` are action rows (max 5 buttons, or one select, per row). */
-export type Out = { content?: string; embed?: Embed; rows?: Component[][] };
+export type Out = {
+  content?: string; embed?: Embed; rows?: Component[][];
+  /** User ids that may be pinged by this message; everything else stays suppressed (never roles/everyone). */
+  mentions?: string[];
+};
 
 /** A message the bot posted earlier; `embed` is what restart-safe state is read back from. */
-export type StoredMessage = { id: string; channelId: string; embed: Embed | null; mine: boolean };
+export type StoredMessage = {
+  id: string; channelId: string; embed: Embed | null; mine: boolean;
+  /** Custom ids of the message's buttons/selects (so a resync can tell whether it needs re-rendering). */
+  componentIds?: string[];
+};
 
 /** A button or select press. `defer` acknowledges at once (3 s limit); edits go through the gateway. */
 export type Press = {
@@ -111,6 +119,8 @@ export interface Gateway {
   deleteChannel(channelId: string): Promise<void>;
   channelExists(channelId: string): Promise<boolean>;
   download(url: string, maxBytes: number): Promise<Buffer>;
+  /** Display name of one guild member (nickname, else global name or username), or null if it cannot be fetched. */
+  memberName(guild: string, userId: string): Promise<string | null>;
 }
 
 export const consoleLogger: Logger = {
