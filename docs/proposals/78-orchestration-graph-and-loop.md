@@ -219,3 +219,13 @@ injects a data-framed notice into the orchestrator, failure propagation, and `GE
 `startStep` in `runs.ts`, starts every step; its `admit` seam calls O1's `governor.admit` (headroom + day budget); a refused step is deferred and retried every 30 s. The verification
 gate (O3) goes in `onStepCompleted`. Docs: [session-rest.md](../protocols/session-rest.md#orchestration-runs),
 [30](30-session-peer-tools.md#orchestration-run-tools-proposal-78-o2), [security.md](../security.md) #39.
+
+**O2 review round 1.** A dependent step builds on its dependencies' unmerged work with **stacked branches**: its
+worktree branches from the first dependency's worker branch tip and merges the others in (conflict = step failed,
+"dependency branches conflict"); each `step_started` event records `base` and `stacked_on`. Since the dependent holds
+its ancestors' commits, their leases no longer block it; the merge queue lands the dependency first and rebases the
+dependent past it (test in `merge-queue.test.ts`). A run's tasks are read-only to the task REST (409); the owner
+rejecting a merge fails the step; a run is cancelled when its orchestrator flag goes off or its session is deleted.
+A deferred step tells the orchestrator and, after 10 minutes, raises a `run_stalled` Inbox item. Steps start one per
+admit check (2 s apart); a finished worker's engine is stopped (row set `stale`, worktree kept); a restart marks
+running runs failed ("daemon restarted"; resume is O9).

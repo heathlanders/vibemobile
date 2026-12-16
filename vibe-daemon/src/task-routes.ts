@@ -48,6 +48,8 @@ export function registerTaskRoutes(
     }
     return out;
   };
+  // A run's tasks follow the run (proposal 78, O2): editing, resetting or deleting one by hand would leave run and task state apart.
+  const inRun = (id: string): boolean => !!(db.prepare("SELECT run_id FROM tasks WHERE id = ?").get(id) as { run_id: string | null } | undefined)?.run_id;
   const isErr = (v: unknown): v is { error: string } => typeof v === "object" && v !== null && !Array.isArray(v) && "error" in v;
 
   app.get("/projects/:id/tasks", async (req, reply) => {
@@ -79,6 +81,7 @@ export function registerTaskRoutes(
     const { id } = req.params as { id: string };
     const t = getTask(db, id);
     if (!t) return reply.code(404).send({ error: "not found" });
+    if (inRun(id)) return reply.code(409).send({ error: "task belongs to a run" });
     const b = (req.body ?? {}) as Body;
     const editsFields = b.title !== undefined || b.body !== undefined || b.scope !== undefined || b.deps !== undefined;
     let { title, body, scope, deps: depIds } = t;
@@ -132,6 +135,7 @@ export function registerTaskRoutes(
 
   app.delete("/tasks/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
+    if (inRun(id)) return reply.code(409).send({ error: "task belongs to a run" });
     if (taskInQueue(db, id)) return reply.code(409).send({ error: "the task is in the merge queue: reject it there first" });
     db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
     logEvent(db, "task.delete", device(req), id);

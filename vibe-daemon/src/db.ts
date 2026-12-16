@@ -318,7 +318,7 @@ CREATE TABLE IF NOT EXISTS inbox ( -- things that need the owner (inbox.ts, ADR 
   id            TEXT PRIMARY KEY,   -- ib_<random>
   kind          TEXT NOT NULL,      -- see InboxKind in inbox.ts
   project_id    TEXT REFERENCES projects(id) ON DELETE CASCADE, -- null for system rows
-  target_kind   TEXT NOT NULL,      -- session | ticket | task | merge | system
+  target_kind   TEXT NOT NULL,      -- session | ticket | task | merge | system | run
   target_id     TEXT NOT NULL,
   count         INTEGER NOT NULL DEFAULT 1,
   created_at    TEXT NOT NULL,

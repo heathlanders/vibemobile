@@ -285,6 +285,16 @@ export async function buildApp(
       getOrStart(registry, db, row, queryFn, streamTextFn).pushUser(text);
       return true;
     },
+    // A finished worker's engine is freed (it no longer counts as live); its row and worktree stay for review and merge.
+    stopWorker: (id) => {
+      const s = registry.get(id);
+      if (s && !s.isReapable(0)) return false; // mid-turn or a client is attached
+      s?.stop();
+      registry.delete(id);
+      db.prepare("UPDATE sessions SET status = 'stale' WHERE id = ? AND status = 'live'").run(id); // out of the live cap; a reattach revives it
+      logEvent(db, "session.reap", null, id);
+      return true;
+    },
     // Resource governor (78 O1): headroom + day budget; a refused step is deferred and retried by the run.
     admit: (s) => governor.admit("run_step", { id: s.taskId }).ok,
   });

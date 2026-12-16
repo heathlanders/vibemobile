@@ -92,7 +92,7 @@ dependency graph of swarm tasks created by an orchestrator-mode session through 
 
 A step's task is an ordinary swarm task (`run_id`, `step_key`, `step_state`, `brief_data` columns): when its worker calls
 `complete_task` it moves to `review` as today and the run counts the step complete. A run's tasks cannot be dispatched
-or claimed by hand (`409` "belongs to a run").
+or claimed by hand, and `PUT /tasks/:id` and `DELETE /tasks/:id` refuse them (`409` "belongs to a run"). A dependent step starts on a stacked branch built from its dependencies' worker branches (not yet merged); the owner rejecting a step's merge marks the step `failed`. A running run is cancelled if its orchestrator flag is turned off or the session is deleted. A step that cannot start is announced to the orchestrator once and, after 10 minutes, raises a `run_stalled` Inbox item.
 
 ### Merge queue
 

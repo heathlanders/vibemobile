@@ -10,6 +10,7 @@ import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { DEFAULT_MODE, parseMode, type SessionMode } from "./engine.js";
 import { KEEP_NL_INVISIBLE } from "./tickets.js";
+import { notify, resolve as resolveInbox } from "./inbox.js";
 import { MAX_TITLE_CHARS, getTask, insertTask, normalizeScope, releaseTask, reserveTask, scopesOverlap, bindSession, type TaskRow } from "./tasks.js";
 import type { CreateSessionInput, CreateSessionResult } from "./sessions.js";
 
@@ -20,6 +21,10 @@ const KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const RUNS_PER_WINDOW = 5;
 const WINDOW_MS = 10 * 60_000;
 const RETRY_MS = 30_000;
+const STALL_MS = 10 * 60_000; // a step still deferred this long -> an Inbox item
+const RETIRE_TRIES = 60;
+// One automatic start per admit check, then this gap so the governor re-reads the box before the next.
+const startGapMs = (): number => Number(process.env.VIBE_RUN_START_GAP_MS ?? 2000);
 
 export const maxRunSteps = (): number => Number(process.env.VIBE_RUN_MAX_STEPS ?? 20);
 
@@ -57,6 +62,11 @@ export interface RunsRuntime {
   inject(sessionId: string, text: string): boolean;
   /** Admission seam: false = do not start this step now (it stays waiting). */
   admit?: (s: StepInfo) => boolean | Promise<boolean>;
+  /**
+   * Free a finished worker's engine (not its row or worktree). False while it is still busy (its turn
+   * after complete_task is not over); true once it is stopped or gone.
+   */
+  stopWorker?: (sessionId: string) => boolean;
 }
 let rt: RunsRuntime | null = null;
 export const configureRuns = (r: RunsRuntime | null): void => {
@@ -66,7 +76,11 @@ export const configureRuns = (r: RunsRuntime | null): void => {
 const runLog = new Map<string, number[]>();
 export const resetRunLimits = (): void => runLog.clear();
 const starting = new Set<string>(); // task ids between admit() and the bound session
-const retryTimers = new Map<string, NodeJS.Timeout>();
+const retryTimers = new Map<string, { t: NodeJS.Timeout; at: number }>();
+const clearRetry = (runId: string): void => {
+  const r = retryTimers.get(runId);
+  if (r) clearTimeout(r.t), retryTimers.delete(runId);
+};
 
 // ---- rows ------------------------------------------------------------------------
 
@@ -272,67 +286,100 @@ export async function createRun(d: RunsDeps, input: unknown): Promise<Result> {
 
 // ---- scheduler ------------------------------------------------------------------------
 
-/** Start every waiting step whose deps are all completed, in parallel. Safe to call any time. */
+/**
+ * Start the next waiting step whose deps are all completed. ONE per call: the governor is asked for each
+ * start and the next one follows after a short gap, so a wide graph never bursts onto the box. Safe to call any time.
+ */
 export async function startReadySteps(db: DB, runId: string): Promise<void> {
   const run = getRun(db, runId);
   if (!run || run.state !== "running" || !rt) return;
+  const orch = db.prepare("SELECT orchestrator FROM sessions WHERE id = ?").get(run.orchestrator_session_id) as { orchestrator: number } | undefined;
+  if (!orch || !orch.orchestrator) {
+    cancelRun(db, runId, { reason: orch ? "orchestrator flag off" : "orchestrator deleted" });
+    return;
+  }
   const mode = orchestratorMode(db, run.orchestrator_session_id);
   const steps = stepsOf(db, runId);
   const doneIds = new Set(steps.filter((s) => s.step_state === "completed").map((s) => s.id));
-  const ready = steps.filter((s) => s.step_state === "waiting" && s.deps.every((x) => doneIds.has(x)));
+  const ready = steps.filter((s) => s.step_state === "waiting" && s.deps.every((x) => doneIds.has(x)) && !starting.has(s.id));
   if (ready.length && (mode === "plan" || !mode)) {
     // The orchestrator went (back) to plan mode: workers never run on a mode it would not allow.
-    if (ready.some((s) => !hasEvent(db, runId, "step_deferred", s.id))) for (const s of ready) appendEvent(db, runId, "step_deferred", s.id, { reason: "orchestrator is in plan mode" });
-    scheduleRetry(db, runId);
+    deferStep(db, run, ready[0], "orchestrator is in plan mode");
     return;
   }
-  await Promise.all(ready.map((s) => startStep(db, run, s, mode!)));
+  if (ready.length) {
+    const started = await startStep(db, run, ready[0], mode!);
+    if (started && ready.length > 1) scheduleRetry(db, runId, startGapMs());
+  }
   evaluateRun(db, runId);
 }
 
 const hasEvent = (db: DB, runId: string, kind: string, taskId: string): boolean =>
   !!db.prepare("SELECT 1 FROM run_events WHERE run_id = ? AND kind = ? AND task_id = ? AND id > COALESCE((SELECT MAX(id) FROM run_events WHERE run_id = ? AND task_id = ? AND kind != ?), 0)").get(runId, kind, taskId, runId, taskId, kind);
 
-function scheduleRetry(db: DB, runId: string): void {
-  if (retryTimers.has(runId)) return;
+function scheduleRetry(db: DB, runId: string, ms = RETRY_MS): void {
+  const at = Date.now() + ms;
+  const cur = retryTimers.get(runId);
+  if (cur && cur.at <= at) return;
+  clearRetry(runId);
   const t = setTimeout(() => {
     retryTimers.delete(runId);
     void startReadySteps(db, runId).catch(() => {});
-  }, RETRY_MS);
+  }, ms);
   t.unref?.();
-  retryTimers.set(runId, t);
+  retryTimers.set(runId, { t, at });
 }
 
+// A step that cannot start now. The first deferral tells the orchestrator (no silent stall); one still
+// deferred after STALL_MS raises a run_stalled Inbox item for the owner (feed only, no push).
 function deferStep(db: DB, run: RunRow, s: StepRow, reason: string): void {
-  if (!hasEvent(db, run.id, "step_deferred", s.id)) appendEvent(db, run.id, "step_deferred", s.id, { key: s.step_key, reason: oneLine(reason) });
+  if (!hasEvent(db, run.id, "step_deferred", s.id)) {
+    appendEvent(db, run.id, "step_deferred", s.id, { key: s.step_key, reason: oneLine(reason) });
+    inject(db, run, `Step '${s.step_key}' (${oneLine(s.title, 100)}) cannot start yet: ${oneLine(reason)}. It is retried automatically.`, "");
+  } else {
+    const since = (db.prepare("SELECT ts FROM run_events WHERE run_id = ? AND task_id = ? AND kind = 'step_deferred' ORDER BY id DESC LIMIT 1").get(run.id, s.id) as { ts: string }).ts;
+    const open = db.prepare("SELECT 1 FROM inbox WHERE target_kind = 'run' AND target_id = ? AND kind = 'run_stalled' AND done_at IS NULL").get(run.id);
+    if (!open && Date.now() - Date.parse(since) >= STALL_MS) {
+      notify(db, { kind: "run_stalled", projectId: run.project_id, target: { kind: "run", id: run.id }, push: false });
+    }
+  }
   scheduleRetry(db, run.id);
 }
 
 // THE one place a run step starts. Governor seam (78 O1): `rt.admit` is the resource governor's
 // admission check + wait queue; the default (none) admits everything. Wire O1 here only.
-async function startStep(db: DB, run: RunRow, s: StepRow, mode: SessionMode): Promise<void> {
-  if (starting.has(s.id)) return;
+async function startStep(db: DB, run: RunRow, s: StepRow, mode: SessionMode): Promise<boolean> {
+  if (starting.has(s.id)) return false;
   starting.add(s.id);
   try {
     const admitted = rt!.admit ? await rt!.admit({ runId: run.id, taskId: s.id, projectId: run.project_id }) : true;
-    if (!admitted) return deferStep(db, run, s, "waiting for capacity");
+    if (!admitted) return deferStep(db, run, s, "waiting for capacity"), false;
+    // Stacked branches: build on what the dependencies' workers committed (not merged yet: the owner approves merges).
+    const stack: string[] = [];
+    for (const d of s.deps) {
+      const b = (db.prepare("SELECT s.worktree_branch AS b FROM tasks t JOIN sessions s ON s.id = t.session_id WHERE t.id = ?").get(d) as { b: string | null } | undefined)?.b;
+      if (!b) return failStep(db, run, s, "a dependency's branch is gone", false), false;
+      stack.push(b);
+    }
     const r = reserveTask(db, s.id, null, { run: true });
-    if (!r.ok) return deferStep(db, run, s, r.error);
+    if (!r.ok) return deferStep(db, run, s, r.error), false;
     appendEvent(db, run.id, "step_dispatched", s.id, { key: s.step_key, mode });
     // Always a fresh session in its own worktree, in the orchestrator's mode (never more permissive).
     const res = await rt!
-      .spawn({ project_id: run.project_id, kind: "claude", title: s.title, initialPrompt: stepPrompt({ ...s, body: s.body }), worktree: true, mode })
+      .spawn({ project_id: run.project_id, kind: "claude", title: s.title, initialPrompt: stepPrompt({ ...s, body: s.body }), worktree: true, mode, stack })
       .catch((e: unknown) => ({ ok: false as const, status: 500, error: e instanceof Error ? e.message : "could not create the session" }));
     if (!res.ok) {
       releaseTask(db, s.id);
-      if (res.status === 429 || res.status === 507) return deferStep(db, run, s, res.error); // box full: try again later
-      return failStep(db, run, s, res.error, false);
+      if (res.status === 429 || res.status === 507) return deferStep(db, run, s, res.error), false; // box full: try again later
+      return failStep(db, run, s, res.error, false), false;
     }
     bindSession(db, s.id, res.body.id);
     db.prepare("UPDATE tasks SET step_state='running' WHERE id=?").run(s.id);
     logEvent(db, "run.step.start", null, `${run.id}:${s.id}:${res.body.id}`);
-    appendEvent(db, run.id, "step_started", s.id, { key: s.step_key, session_id: res.body.id });
+    const base = (db.prepare("SELECT base_ref FROM sessions WHERE id = ?").get(res.body.id) as { base_ref: string | null } | undefined)?.base_ref ?? null;
+    appendEvent(db, run.id, "step_started", s.id, { key: s.step_key, session_id: res.body.id, base, stacked_on: stack });
     rt!.start(db.prepare("SELECT * FROM sessions WHERE id = ?").get(res.body.id) as Record<string, unknown>);
+    return true;
   } finally {
     starting.delete(s.id);
   }
@@ -355,8 +402,63 @@ export async function onStepCompleted(db: DB, taskId: string, summary: string): 
   appendEvent(db, run.id, "step_completed", taskId, { key: s.step_key, cost_usd: cost });
   touch(db, run.id);
   inject(db, run, `Step '${s.step_key}' (${oneLine(s.title, 100)}) is complete and in review.`, summary);
+  retireWorker(s.session_id);
   await startReadySteps(db, run.id);
   evaluateRun(db, run.id);
+}
+
+// A finished worker's engine (the SDK subprocess) is stopped so it no longer counts as a live session; its row
+// (marked stale by the wiring) and worktree stay for review and merge. Its turn after complete_task may still be
+// running, so retry until it is idle.
+function retireWorker(sessionId: string, tries = 0): void {
+  if (!rt?.stopWorker || !sessionId) return;
+  let done = false;
+  try {
+    done = rt.stopWorker(sessionId);
+  } catch {
+    done = true;
+  }
+  if (done || tries >= RETIRE_TRIES) return;
+  const t = setTimeout(() => retireWorker(sessionId, tries + 1), 2000);
+  t.unref?.();
+}
+
+/** The owner rejected the merge of a run step's work: the step failed, so its dependents must not wait forever. */
+export function onStepRejected(db: DB, taskId: string): void {
+  const s = db.prepare("SELECT * FROM tasks WHERE id = ? AND run_id IS NOT NULL").get(taskId) as any;
+  if (!s || (s.step_state !== "completed" && s.step_state !== "running")) return;
+  const run = getRun(db, s.run_id);
+  if (!run) return;
+  failStep(db, run, { ...s, scope: JSON.parse(s.scope), deps: JSON.parse(s.deps) }, "the owner rejected the merge", true);
+}
+
+/** Cancel the running runs an orchestrator session owns (it is being deleted). */
+export function cancelRunsOf(db: DB, sessionId: string, reason: string): void {
+  for (const r of db.prepare("SELECT id FROM runs WHERE orchestrator_session_id = ? AND state = 'running'").all(sessionId) as { id: string }[]) {
+    cancelRun(db, r.id, { reason });
+  }
+}
+
+/** Daemon startup: a restart killed every worker, so runs still `running` are marked failed (O9 will resume them). */
+export function sweepRuns(db: DB, live: (sessionId: string) => boolean = () => false): void {
+  for (const run of db.prepare("SELECT * FROM runs WHERE state = 'running'").all() as RunRow[]) {
+    const steps = stepsOf(db, run.id);
+    let alive = false;
+    for (const s of steps) {
+      if (s.step_state !== "running") continue;
+      if (s.session_id && live(s.session_id)) {
+        alive = true;
+        continue;
+      }
+      db.prepare("UPDATE tasks SET step_state='failed', state='ready', updated_at=? WHERE id=?").run(nowIso(), s.id);
+      appendEvent(db, run.id, "step_failed", s.id, { key: s.step_key, reason: "daemon restarted" });
+    }
+    if (alive) continue;
+    db.prepare("UPDATE tasks SET step_state='skipped' WHERE run_id=? AND step_state='waiting'").run(run.id);
+    db.prepare("UPDATE runs SET state='failed', updated_at=? WHERE id=?").run(nowIso(), run.id);
+    appendEvent(db, run.id, "run_finished", null, { state: "failed", reason: "daemon restarted" });
+    logEvent(db, "run.finish", null, `${run.id}:failed:restart`);
+  }
 }
 
 /** A worker session ended without completing (crash or deletion). A limit pause that will resume is left alone. */
@@ -399,8 +501,8 @@ function evaluateRun(db: DB, runId: string): void {
   if (!state) return;
   db.prepare("UPDATE runs SET state=?, updated_at=? WHERE id=?").run(state, nowIso(), runId);
   if (state === "failed") db.prepare("UPDATE tasks SET step_state='skipped' WHERE run_id=? AND step_state='waiting'").run(runId);
-  const t = retryTimers.get(runId);
-  if (t) clearTimeout(t), retryTimers.delete(runId);
+  clearRetry(runId);
+  resolveInbox(db, { targetKind: "run", targetId: runId, kind: "run_stalled" });
   appendEvent(db, runId, "run_finished", null, { state, completed: states("completed").length, total: steps.length });
   logEvent(db, "run.finish", null, `${runId}:${state}`);
   inject(db, run, state === "done" ? `Run '${oneLine(run.title, 100)}' is DONE: all ${steps.length} steps are complete and in review.` : `Run '${oneLine(run.title, 100)}' FAILED: nothing more can progress.`, "");
@@ -448,16 +550,16 @@ export function runStatus(d: RunsDeps, runId: string): Result {
 }
 
 /** Stops further scheduling and marks waiting steps cancelled. Running workers are not killed: they finish or the user stops them. */
-export function cancelRun(db: DB, runId: string, who: { selfId?: string; deviceId?: string | null }): Result {
+export function cancelRun(db: DB, runId: string, who: { selfId?: string; deviceId?: string | null; reason?: string }): Result {
   if (who.selfId !== undefined && !isOrchestrator(db, who.selfId)) return fail(NOT_ORCH);
   const run = getRun(db, runId);
   if (!run || (who.selfId !== undefined && run.orchestrator_session_id !== who.selfId)) return fail("no such run");
   if (run.state !== "running") return fail(`run is ${run.state}`);
   db.prepare("UPDATE runs SET state='cancelled', updated_at=? WHERE id=?").run(nowIso(), runId);
   db.prepare("UPDATE tasks SET step_state='cancelled' WHERE run_id=? AND step_state='waiting'").run(runId);
-  const t = retryTimers.get(runId);
-  if (t) clearTimeout(t), retryTimers.delete(runId);
-  appendEvent(db, runId, "run_cancelled", null, {});
+  clearRetry(runId);
+  resolveInbox(db, { targetKind: "run", targetId: runId, kind: "run_stalled" });
+  appendEvent(db, runId, "run_cancelled", null, who.reason ? { reason: who.reason } : {});
   logEvent(db, "run.cancel", who.deviceId ?? null, `${who.selfId ?? "device"}:${runId}`);
   return ok("Run cancelled. Steps already running keep going; no new step will start.");
 }

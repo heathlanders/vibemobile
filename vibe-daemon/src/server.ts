@@ -13,6 +13,7 @@ import { startScheduler } from "./schedule.js";
 import { startContinuer } from "./limit.js";
 import { purgeInternalTranscriptRows } from "./discover.js";
 import { recoverMergeQueue } from "./merge-queue.js";
+import { sweepRuns } from "./runs.js";
 import { stopDaemon } from "./shutdown.js";
 import { governor, reapOneIdle } from "./governor.js";
 import { startMaintenance } from "./maintenance.js";
@@ -37,6 +38,7 @@ const registry: ClaudeRegistry = new Map();
 const app = await buildApp(db, tmux, registry, undefined, undefined, { logger: true });
 await app.listen({ host: HOST, port: PORT });
 await recoverMergeQueue({ db, registry }); // abort/clean items a restart left mid-rebase or mid-test, requeue them (ADR 0032 §3)
+sweepRuns(db, (id) => registry.has(id)); // runs a restart interrupted are marked failed (proposal 78 O2)
 startIdleReaper(registry, db); // evict detached, idle claude SDK subprocesses
 governor.start(db, () => reapOneIdle(registry, db)); // admission control + budgets; gates schedules, continuer, dispatch, test runs (proposal 78 O1)
 startSystemMonitor(db); // low memory/disk → phone push (ADR 0019)

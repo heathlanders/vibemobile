@@ -23,6 +23,7 @@ import { pathInRoots } from "./paths.js";
 import { withProjectLock } from "./project-lock.js";
 import { getTestCommand, resolveRunner, runnerPath } from "./project-settings.js";
 import { broadcastTaskDone, getTask } from "./tasks.js";
+import { onStepRejected } from "./runs.js";
 
 export type MergeRegistry = Map<string, { pushUser(text: string): void }>;
 export type Deps = { db: DB; registry: MergeRegistry; governor?: Governor };
@@ -404,6 +405,7 @@ export function reject(deps: Deps, itemId: string, deviceId: string | null): Out
   bounce(deps, item, "rejected from the phone", "", {}, ["queued", "awaiting_approval"], false); // guarded UPDATE: a merging item is not touched; the owner's own action, so no inbox row
   kick(deps, item.project_id);
   const now = getItem(deps.db, itemId)!;
+  if (now.state === "bounced") onStepRejected(deps.db, item.task_id); // a run step: its dependents must not wait for work the owner refused (runs.ts)
   return now.state === "bounced" ? { ok: true, value: toView(now) } : fail(409, `item is ${now.state}`);
 }
 

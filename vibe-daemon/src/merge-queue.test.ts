@@ -706,3 +706,52 @@ test("the test run waits for a heavy slot (state stays testing) and goes once it
   assert.equal(JSON.parse(row(id).result).test_ok, true);
   assert.deepEqual(g.view().heavy, { used: 0, total: 1, waiting: 0 });
 });
+
+test("stacked run step: B's branch holds A's commits; the queue lands A, then only B's own commits (rebased past a moved target)", async () => {
+  const { dir, db, session, run, approve, row, taskState } = await setup();
+  const a = await session({ "a.txt": "from a\n" });
+  const bid = "s_bb0000000001";
+  const wtB = await createWorktree(dir, bid, [a.wt.branch]);
+  assert.equal(git(wtB.path, "rev-parse", "HEAD").trim(), git(dir, "rev-parse", a.wt.branch).trim(), "B starts at A's tip");
+  assert.equal(wtB.baseRef, git(dir, "rev-parse", a.wt.branch).trim());
+  assert.ok(existsSync(join(wtB.path, "a.txt")), "B sees A's work");
+  commitIn(wtB.path, { "b.txt": "from b\n" });
+  db.prepare("INSERT INTO sessions (id, project_id, kind, status, created_at, worktree_path, worktree_branch, base_ref, target_branch) VALUES (?,?,?,?,?,?,?,?,?)").run(
+    bid, "p1", "claude", "live", new Date().toISOString(), wtB.path, wtB.branch, wtB.baseRef, wtB.targetBranch,
+  );
+  const ts = new Date().toISOString();
+  db.prepare("INSERT INTO tasks (id, project_id, title, body, scope, deps, state, session_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+    "t_b", "p1", "task b", "", "[]", JSON.stringify([a.taskId]), "review", bid, ts, ts,
+  );
+  // The target moves, so A's commits are rewritten by the rebase and B still carries the old ones.
+  writeFileSync(join(dir, "m.txt"), "main\n");
+  git(dir, "add", "m.txt");
+  git(dir, "commit", "-q", "-m", "main moved");
+
+  const ida = await run(a.taskId);
+  assert.equal((await approve(ida, row(ida).tested_sha)).statusCode, 200);
+  assert.equal(taskState(a.taskId), "done");
+  const idb = await run("t_b");
+  assert.equal(row(idb).state, "awaiting_approval", JSON.stringify(row(idb)));
+  const tested = row(idb).tested_sha as string;
+  const own = git(dir, "log", "--format=%s", `${row(idb).target_sha}..${tested}`).trim().split("\n");
+  assert.equal(own.length, 1, `only B's own commit is replayed: ${own}`);
+  assert.equal((await approve(idb, tested)).statusCode, 200);
+  assert.equal(readFileSync(join(dir, "a.txt"), "utf8"), "from a\n");
+  assert.equal(readFileSync(join(dir, "b.txt"), "utf8"), "from b\n");
+});
+
+test("stacked worktrees: several deps are merged in; a conflict fails with a clear reason and leaves nothing behind", async () => {
+  const { dir, session } = await setup();
+  const a = await session({ "x.txt": "A\n" });
+  const b = await session({ "y.txt": "B\n" });
+  const ok = await createWorktree(dir, "s_cc0000000001", [a.wt.branch, b.wt.branch]);
+  assert.ok(existsSync(join(ok.path, "x.txt")) && existsSync(join(ok.path, "y.txt")), "both deps' work present");
+  const c = await session({ "z.txt": "C1\n" });
+  const d = await session({ "z.txt": "C2\n" });
+  await assert.rejects(createWorktree(dir, "s_cc0000000002", [c.wt.branch, d.wt.branch]), /dependency branches conflict/);
+  assert.ok(!existsSync(join(dir, ".vibe-worktrees", "s_cc0000000002")), "worktree removed");
+  assert.equal(git(dir, "branch", "--list", "vibe/s_cc0000000002").trim(), "", "branch removed");
+  await assert.rejects(createWorktree(dir, "s_cc0000000003", ["vibe/s_zz"]), /bad dependency branch/);
+  await assert.rejects(createWorktree(dir, "s_cc0000000004", ["vibe/s_ee0000000000"]), /gone/);
+});
