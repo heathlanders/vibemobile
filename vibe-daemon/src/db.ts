@@ -539,7 +539,7 @@ function migrate(db: DB): void {
   if (!has("sessions", "orchestrator")) db.exec("ALTER TABLE sessions ADD COLUMN orchestrator INTEGER NOT NULL DEFAULT 0");
   if (!has("tasks", "run_id")) db.exec("ALTER TABLE tasks ADD COLUMN run_id TEXT");
   if (!has("tasks", "step_key")) db.exec("ALTER TABLE tasks ADD COLUMN step_key TEXT");
-  if (!has("tasks", "step_state")) db.exec("ALTER TABLE tasks ADD COLUMN step_state TEXT"); // waiting | running | completed | failed | skipped | cancelled
+  if (!has("tasks", "step_state")) db.exec("ALTER TABLE tasks ADD COLUMN step_state TEXT"); // waiting | running | verifying | completed | failed | incomplete | skipped | cancelled
   if (!has("tasks", "brief_data")) db.exec("ALTER TABLE tasks ADD COLUMN brief_data TEXT");
   db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_run ON tasks(run_id)");
   // The audit-log viewer (GET /events) pages by ts descending.

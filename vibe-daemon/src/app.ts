@@ -30,7 +30,7 @@ import { registerTaskRoutes } from "./task-routes.js";
 import { registerRunRoutes } from "./run-routes.js";
 import { configureRuns } from "./runs.js";
 import { registerMergeQueueRoutes } from "./merge-queue-routes.js";
-import { bounceTask } from "./merge-queue.js";
+import { bounceTask, enqueue as enqueueMerge } from "./merge-queue.js";
 import { registerProjectSettingsRoutes } from "./project-settings.js";
 import { registerScaffoldRoutes } from "./scaffolds.js";
 import { registerProjectCreateRoute } from "./projects.js";
@@ -299,6 +299,12 @@ export async function buildApp(
     },
     // Resource governor (78 O1): headroom + day budget; a refused step is deferred and retried by the run.
     admit: (s) => governor.admit("run_step", { id: s.taskId }).ok,
+    // Verification gate (78 O3): fresh read-only reviewers, then the same enqueue as POST /tasks/:id/enqueue (approval stays on the phone).
+    verify: { queryFn: queryFn as any },
+    enqueueMerge: async (taskId) => {
+      const r = await enqueueMerge({ db, registry }, taskId, null);
+      return r.ok ? null : r.error;
+    },
   });
   registerMergeQueueRoutes(app, db, { registry }); // swarm merge queue — /tasks/:id/enqueue, /projects/:id/merge-queue, /merge-queue/:id/* (ADR 0032)
   registerProjectSettingsRoutes(app, db); // GET/PUT /projects/:id/settings — merge-queue test command (ADR 0032 §5)

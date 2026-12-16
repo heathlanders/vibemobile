@@ -290,3 +290,39 @@ rejecting a merge fails the step; a run is cancelled when its orchestrator flag 
 A deferred step tells the orchestrator and, after 10 minutes, raises a `run_stalled` Inbox item. Steps start one per
 admit check (2 s apart); a finished worker's engine is stopped (row set `stale`, worktree kept); a restart marks
 running runs failed ("daemon restarted"; resume is O9).
+
+## What shipped (O3)
+
+The verification gate for run steps, in `vibe-daemon/src/verify.ts`, called from `onStepCompleted` in `runs.ts` (tests in
+`verify.test.ts`). When a worker calls `complete_task` the step becomes `verifying` (`verify_started {cycle}`), then:
+
+1. **Tests:** the project's test command (the merge-queue setting) runs in the worker's worktree with `runTestCommand`
+   inside a governor heavy slot. A failure skips the reviewers this cycle and its output tail is the feedback. No command
+   is recorded as `tests: none`, never as a silent pass. Uncommitted changes or an empty diff fail the cycle too.
+2. **Two fresh reviewers (spec, standards)**, started by the daemon as one-shot SDK queries (titler pattern, plus
+   `tools: ["Read","Grep","Glob"]`, a `canUseTool` that confines them to the worktree, `maxTurns` 25). Input is the brief
+   (objective, acceptance check, boundaries) and `git diff base..branch`, in data markers; the standards reviewer also gets the
+   project's `CLAUDE.md`. Never the worker's summary or transcript. Output uses the SDK's `outputFormat: json_schema`
+   (supported by 0.3.291); unreadable output is retried once, then fails the cycle.
+3. **Disprover:** one more fresh read-only query marks each finding `confirmed` / `needs_validation` / `rejected` with a
+   reason; all are kept in `run_events` and `GET /runs/:id`.
+4. **Decision:** pass = tests ok (or none) and no confirmed high or medium finding (`needs_validation` counts as
+   confirmed for high). A pass completes the step (O2 path: dependents start, orchestrator told) and enqueues the task in the
+   merge queue like `POST /tasks/:id/enqueue`; approval on the phone is unchanged and nothing merges. A fail below
+   `VIBE_VERIFY_MAX_CYCLES` (3) injects a "not typed by the user" turn with the framed test tail and confirmed findings into the
+   worker (its engine is restarted by the same path an owner's message uses) and the step returns to `running`; the next
+   `complete_task` is cycle + 1. At the maximum the step is `failed` ("verification failed after N cycles"), the orchestrator is
+   told and a `verify_failed` Inbox item (push) is raised.
+5. **Budget:** reviewer and disprover spend is recorded in `usage_events` against the worker's session and added to its
+   `total_cost_usd`, which is what the per-task cap and the day total already read. A step is not started when the task (or the
+   day) has less than `VIBE_VERIFY_RESERVE_USD` (1.50) left: it is deferred with "can't afford verification" and the orchestrator is told.
+   If the budget runs out mid-verification the step becomes `incomplete` (new state word), `budget_paused` is raised and nothing
+   is queued. A restart during verification also leaves `incomplete`. A run with an `incomplete` step ends `failed` when nothing
+   else can progress; resuming it after a budget raise is not built (O9).
+
+Env: `VIBE_VERIFY_MODEL`, `VIBE_VERIFY_EFFORT`, `VIBE_VERIFY_MAX_TURNS`, `VIBE_VERIFY_MAX_CYCLES`, `VIBE_VERIFY_RESERVE_USD`,
+`VIBE_VERIFY_TIMEOUT_MS`. Docs: [session-rest.md](../protocols/session-rest.md#orchestration-runs),
+[inbox.md](../protocols/inbox.md), [security.md](../security.md) #41 (#40 is reserved for O1b).
+
+**Later step, not in O3: CI offload.** The daemon never pushes (ADR 0024) and `GIT_HARDEN_ARGS` disables hooks, so a daemon push
+would bypass the repo's leak-scan pre-push hook and publish worker branches. Offloading tests to CI needs its own ADR first.

@@ -44,6 +44,7 @@ and the target's own REST data (session title, ticket title, and so on).
 | `budget_paused` | yes | A task (`targetKind` `task`) or the day (`system`, `budget-day`) hit its spend cap: work is paused, never killed; raise it with `POST /governor/budget` ([proposal 78](../proposals/78-orchestration-graph-and-loop.md) O1) |
 | `headroom_wait` | no | A queued start has waited over 5 minutes for box headroom (`system`, `governor`) |
 | `run_stalled` | no | A run step has been deferred for over 10 minutes (`run`, the run id); resolved when the run finishes or is cancelled ([proposal 78](../proposals/78-orchestration-graph-and-loop.md) O2) |
+| `verify_failed` | yes | A run step's verification gate gave up: still failing after the maximum cycles, or it could not run (`task`, the step's task id; `VIBE_VERIFY_MAX_CYCLES`, default 3). Budget exhaustion mid-verification raises `budget_paused` instead ([proposal 78](../proposals/78-orchestration-graph-and-loop.md) O3) |
 | `cli_permission` | yes | A `claude` CLI session outside the daemon waits for an approval (answered in its terminal) |
 | `cli_question` | yes | Same, for a question or dialog |
 | `system_alert` | yes | Box problem (`targetId` `system`) or the ticket files size warning (`targetId` `ticket_files`) |

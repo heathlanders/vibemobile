@@ -126,6 +126,9 @@ export async function enqueue(deps: Deps, taskId: string, deviceId: string | nul
   const t = getTask(db, taskId);
   if (!t) return fail(404, "not found");
   if (t.state !== "review" || !t.session_id) return fail(409, `task is ${t.state}: only a task in review can be queued`);
+  // A run step is queued by the daemon when its verification passes (proposal 78 O3), not before.
+  const stepState = (db.prepare("SELECT step_state FROM tasks WHERE id = ?").get(taskId) as { step_state: string | null } | undefined)?.step_state;
+  if (stepState === "verifying") return fail(409, "this run step is being verified: it is queued when the checks pass");
   const s = db
     .prepare("SELECT s.worktree_path, s.worktree_branch, s.target_branch, p.path AS project_path FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = ? AND p.id = ?")
     .get(t.session_id, t.project_id) as { worktree_path: string | null; worktree_branch: string | null; target_branch: string | null; project_path: string } | undefined;
