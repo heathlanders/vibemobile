@@ -630,8 +630,7 @@ test("daemon restart sweep: running runs and steps with no live session are mark
   assert.equal((s.db.prepare("SELECT state FROM runs WHERE id = ?").get(rid) as any).state, "failed");
   const ev = s.events(rid);
   assert.ok(ev.some((e) => e.kind === "step_failed" && /daemon restarted/.test(e.data)));
-  assert.equal(ev.at(-1)!.kind, "run_finished");
-  assert.match(ev.at(-1)!.data, /daemon restarted/);
+  assert.ok(ev.some((e) => e.kind === "run_finished" && /failed/.test(e.data)));
   assert.equal((s.db.prepare("SELECT state FROM runs WHERE id = ?").get(s.runId((done as any).text)) as any).state, "done", "finished runs untouched");
   // A step whose session is still live is left running.
   const s2 = setup();
@@ -640,4 +639,85 @@ test("daemon restart sweep: running runs and steps with no live session are mark
   sweepRuns(s2.db, (id) => id === s2.stepRow(rid2, "a").session_id);
   assert.equal(s2.stepRow(rid2, "a").step_state, "running");
   assert.equal((s2.db.prepare("SELECT state FROM runs WHERE id = ?").get(rid2) as any).state, "running");
+});
+
+test("restart sweep: a limit-paused worker is kept, a run with nothing failed resumes, a stalled item is resolved", async () => {
+  const s = setup();
+  // a is limit-paused (kept running); c never started because the box was full; d completed before the restart.
+  const r = await s.create({ title: "R", steps: [step("a"), step("d"), step("c", ["d"])] });
+  const rid = s.runId((r as any).text);
+  s.ctl.allow = false;
+  await s.finish(rid, "d"); // c is startable but admit refuses
+  assert.equal(s.stepRow(rid, "c").step_state, "waiting");
+  s.db.prepare("UPDATE sessions SET continue_after_limit = 1, continue_at = ? WHERE id = ?").run(new Date().toISOString(), s.stepRow(rid, "a").session_id);
+  s.db.prepare("UPDATE run_events SET ts = ? WHERE run_id = ? AND kind = 'step_deferred'").run(new Date(Date.now() - 11 * 60_000).toISOString(), rid);
+  await startReadySteps(s.db, rid); // raises run_stalled
+  assert.ok(s.db.prepare("SELECT 1 FROM inbox WHERE kind = 'run_stalled' AND done_at IS NULL").get());
+  s.ctl.allow = true;
+  const startedBefore = s.started.length;
+  sweepRuns(s.db, () => false);
+  assert.equal(s.stepRow(rid, "a").step_state, "running", "limit-paused worker left as it is");
+  assert.ok((s.db.prepare("SELECT done_at FROM inbox WHERE kind = 'run_stalled'").get() as any).done_at, "stall resolved");
+  await s.settle(rid);
+  assert.equal(s.stepRow(rid, "c").step_state, "running", "the run resumed");
+  assert.equal(s.started.length, startedBefore + 1);
+  assert.equal((s.db.prepare("SELECT state FROM runs WHERE id = ?").get(rid) as any).state, "running");
+  assert.ok(!s.events(rid).some((e) => e.kind === "step_failed"), "nothing failed");
+});
+
+test("a rejected dependency fails every transitive dependent that started, bounces their queue items, notifies once", async () => {
+  const s = setup();
+  const bounced: string[] = [];
+  configureRuns({
+    spawn: (input) => createSession(s.db, {} as any, input, null),
+    start: () => {},
+    inject: (id, text) => (s.injected.push({ id, text }), true),
+    bounceMerge: (taskId, reason) => bounced.push(`${taskId}:${reason}`),
+  });
+  const r = await s.create({ title: "R", steps: [step("a"), step("e"), step("b", ["a"]), step("c", ["b"]), step("f", ["e"]), step("g", ["c"])] });
+  const rid = s.runId((r as any).text);
+  await s.finish(rid, "a");
+  await s.finish(rid, "b"); // c runs, on a stack that includes a's commits
+  await s.finish(rid, "e");
+  assert.equal(s.stepRow(rid, "c").step_state, "running");
+  assert.equal(s.stepRow(rid, "f").step_state, "running");
+  const before = s.injected.length;
+  onStepRejected(s.db, s.stepRow(rid, "a").id);
+  for (const k of ["a", "b", "c"]) assert.equal(s.stepRow(rid, k).step_state, "failed", k);
+  assert.equal(s.stepRow(rid, "f").step_state, "running", "an unrelated branch of the graph is untouched");
+  assert.equal(s.stepRow(rid, "e").step_state, "completed");
+  assert.deepEqual(bounced.sort(), [`${s.stepRow(rid, "b").id}:a dependency was rejected`, `${s.stepRow(rid, "c").id}:a dependency was rejected`].sort());
+  const notes = s.injected.slice(before).filter((i) => /rejected the merge/.test(i.text));
+  assert.equal(notes.length, 1, "one notice");
+  assert.match(notes[0].text, /Steps built on it also failed \(a dependency was rejected\): b, c\./);
+  assert.ok(s.events(rid).some((e) => e.kind === "step_failed" && /a dependency was rejected/.test(e.data)));
+  assert.equal(s.stepRow(rid, "g").step_state, "waiting", "g waits; the run fails once f is done");
+  await s.finish(rid, "f");
+  assert.equal(s.stepRow(rid, "g").step_state, "skipped");
+  assert.equal((s.db.prepare("SELECT state FROM runs WHERE id = ?").get(rid) as any).state, "failed");
+});
+
+test("POST /sessions/prune keeps sessions bound to a task in review or a step of a live run", async () => {
+  const db = openDb(":memory:");
+  const registry: ClaudeRegistry = new Map();
+  const tmux: any = { hasSession: async () => true, createSession: async () => {}, killSession: async () => {} };
+  const app = await buildApp(db, tmux, registry, undefined as any);
+  const { token } = (await app.inject({ method: "POST", url: "/pair", payload: { code: createPairingCode(db), device_name: "t" } })).json();
+  const auth = { authorization: `Bearer ${token}` };
+  db.prepare("INSERT INTO projects (id, path, name, type) VALUES (?,?,?,?)").run("p1", repo(), "p", "unknown");
+  const ts = "2020-01-01T00:00:00.000Z";
+  for (const id of ["s_free", "s_review", "s_running", "s_done", "s_old"]) {
+    db.prepare("INSERT INTO sessions (id, project_id, kind, status, created_at) VALUES (?,?,?,?,?)").run(id, "p1", "claude", "stale", ts);
+  }
+  db.prepare("INSERT INTO runs (id, project_id, orchestrator_session_id, title, state, created_at, updated_at) VALUES ('r_live','p1','x','t','running',?,?)").run(ts, ts);
+  db.prepare("INSERT INTO runs (id, project_id, orchestrator_session_id, title, state, created_at, updated_at) VALUES ('r_over','p1','x','t','done',?,?)").run(ts, ts);
+  const task = db.prepare("INSERT INTO tasks (id, project_id, title, state, session_id, run_id, step_key, step_state, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)");
+  task.run("t1", "p1", "t", "review", "s_review", null, null, null, ts, ts);
+  task.run("t2", "p1", "t", "review", "s_running", "r_live", "k", "completed", ts, ts);
+  task.run("t3", "p1", "t", "done", "s_done", "r_live", "k2", "completed", ts, ts); // a step of a live run
+  task.run("t4", "p1", "t", "done", "s_old", "r_over", "k3", "completed", ts, ts); // its run is over, work landed
+  const res = await app.inject({ method: "POST", url: "/sessions/prune", headers: auth, payload: { project_id: "p1" } });
+  assert.deepEqual(res.json(), { deleted: 2 });
+  const left = (db.prepare("SELECT id FROM sessions ORDER BY id").all() as any[]).map((x) => x.id);
+  assert.deepEqual(left, ["s_done", "s_review", "s_running"]);
 });

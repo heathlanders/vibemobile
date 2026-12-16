@@ -21,7 +21,7 @@ import { buildApp } from "./app.js";
 import { createPairingCode } from "./auth.js";
 import type { ClaudeRegistry } from "./claude.js";
 import { createWorktree } from "./worktree.js";
-import { approve as approveItem, enqueue as enqueueItem, kick, recoverMergeQueue, reject as rejectItem, runTestCommand } from "./merge-queue.js";
+import { approve as approveItem, bounceTask, enqueue as enqueueItem, kick, recoverMergeQueue, reject as rejectItem, runTestCommand } from "./merge-queue.js";
 import { Governor } from "./governor.js";
 
 const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, stdio: "pipe" }).toString();
@@ -739,6 +739,19 @@ test("stacked run step: B's branch holds A's commits; the queue lands A, then on
   assert.equal((await approve(idb, tested)).statusCode, 200);
   assert.equal(readFileSync(join(dir, "a.txt"), "utf8"), "from a\n");
   assert.equal(readFileSync(join(dir, "b.txt"), "utf8"), "from b\n");
+});
+
+test("bounceTask: an active item for a task is bounced with the reason, through the queue's own path", async () => {
+  const { db, deps, session, run, row, state } = await setup();
+  const a = await session({ "q.txt": "q\n" });
+  const id = await run(a.taskId);
+  assert.equal(state(id), "awaiting_approval");
+  bounceTask(deps as any, a.taskId, "a dependency was rejected");
+  assert.equal(state(id), "bounced");
+  assert.equal(JSON.parse(row(id).result).reason, "a dependency was rejected");
+  assert.equal(db.prepare("SELECT 1 FROM inbox WHERE kind = 'merge_bounced'").get(), undefined, "the owner caused it: no push row");
+  bounceTask(deps as any, a.taskId, "again"); // nothing active: no-op
+  assert.equal(JSON.parse(row(id).result).reason, "a dependency was rejected");
 });
 
 test("stacked worktrees: several deps are merged in; a conflict fails with a clear reason and leaves nothing behind", async () => {

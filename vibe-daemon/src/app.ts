@@ -30,6 +30,7 @@ import { registerTaskRoutes } from "./task-routes.js";
 import { registerRunRoutes } from "./run-routes.js";
 import { configureRuns } from "./runs.js";
 import { registerMergeQueueRoutes } from "./merge-queue-routes.js";
+import { bounceTask } from "./merge-queue.js";
 import { registerProjectSettingsRoutes } from "./project-settings.js";
 import { registerScaffoldRoutes } from "./scaffolds.js";
 import { registerProjectCreateRoute } from "./projects.js";
@@ -286,6 +287,7 @@ export async function buildApp(
       return true;
     },
     // A finished worker's engine is freed (it no longer counts as live); its row and worktree stay for review and merge.
+    bounceMerge: (taskId, reason) => bounceTask({ db, registry }, taskId, reason),
     stopWorker: (id) => {
       const s = registry.get(id);
       if (s && !s.isReapable(0)) return false; // mid-turn or a client is attached

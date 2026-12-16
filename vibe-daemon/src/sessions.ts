@@ -372,7 +372,18 @@ export function registerSessionRoutes(app: FastifyInstance, db: DB, tmux: Tmux, 
         worktree_branch: string | null;
         base_ref: string | null;
       }[]
-    ).filter((r) => !(r.claude_session_id && running.has(r.claude_session_id)) && !sessionInQueue(db, r.id));
+    ).filter(
+      (r) =>
+        !(r.claude_session_id && running.has(r.claude_session_id)) &&
+        !sessionInQueue(db, r.id) &&
+        // Work still awaiting review, or a run step in a live run (its worktree is what dependents and the queue build on).
+        !db
+          .prepare(
+            `SELECT 1 FROM tasks t LEFT JOIN runs ru ON ru.id = t.run_id
+             WHERE t.session_id = ? AND (t.state = 'review' OR (t.run_id IS NOT NULL AND t.step_state IN ('running','completed') AND ru.state = 'running'))`,
+          )
+          .get(r.id),
+    );
     // Worktree rows: remove the checkout only if nothing would be lost (ADR 0022),
     // same rule as DELETE. A kept one stays on disk; the row still goes.
     const projectPath = (db.prepare("SELECT path FROM projects WHERE id = ?").get(project_id) as { path: string } | undefined)?.path;

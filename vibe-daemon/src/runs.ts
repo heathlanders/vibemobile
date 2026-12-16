@@ -67,6 +67,8 @@ export interface RunsRuntime {
    * after complete_task is not over); true once it is stopped or gone.
    */
   stopWorker?: (sessionId: string) => boolean;
+  /** Bounce the merge queue's active item for a task (queue state stays consistent), with this reason. */
+  bounceMerge?: (taskId: string, reason: string) => void;
 }
 let rt: RunsRuntime | null = null;
 export const configureRuns = (r: RunsRuntime | null): void => {
@@ -429,7 +431,32 @@ export function onStepRejected(db: DB, taskId: string): void {
   if (!s || (s.step_state !== "completed" && s.step_state !== "running")) return;
   const run = getRun(db, s.run_id);
   if (!run) return;
-  failStep(db, run, { ...s, scope: JSON.parse(s.scope), deps: JSON.parse(s.deps) }, "the owner rejected the merge", true);
+  const step: StepRow = { ...s, scope: JSON.parse(s.scope), deps: JSON.parse(s.deps) };
+  // Stacked dependents carry the rejected commits (the queue rebases merge-base..branch), so they fail too:
+  // every transitive dependent that has started and not already landed. Waiting ones are skipped by evaluateRun.
+  const all = stepsOf(db, run.id);
+  const hit = new Set<string>([step.id]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const d of all) if (!hit.has(d.id) && d.deps.some((x) => hit.has(x))) hit.add(d.id), (grew = true);
+  }
+  const affected = all.filter((d) => d.id !== step.id && hit.has(d.id) && (d.step_state === "completed" || d.step_state === "running") && d.state !== "done");
+  for (const d of affected) {
+    rt?.bounceMerge?.(d.id, "a dependency was rejected"); // an active queue item for it, through the queue's own bounce
+    markFailed(db, run, d, "a dependency was rejected");
+    if (d.session_id) retireWorker(d.session_id);
+  }
+  markFailed(db, run, step, "the owner rejected the merge");
+  const keys = affected.map((d) => d.step_key);
+  inject(
+    db,
+    run,
+    `Step '${step.step_key}' (${oneLine(step.title, 100)}) FAILED: the owner rejected the merge.` +
+      (keys.length ? ` Steps built on it also failed (a dependency was rejected): ${keys.join(", ")}.` : "") +
+      " Steps that depend on them will not start.",
+    "",
+  );
+  void startReadySteps(db, run.id).catch(() => {});
 }
 
 /** Cancel the running runs an orchestrator session owns (it is being deleted). */
@@ -439,25 +466,25 @@ export function cancelRunsOf(db: DB, sessionId: string, reason: string): void {
   }
 }
 
-/** Daemon startup: a restart killed every worker, so runs still `running` are marked failed (O9 will resume them). */
+/**
+ * Daemon startup (call once the app is configured): a restart killed the workers. A step that was `running`
+ * with no live session fails ("daemon restarted"), except a limit-paused one that will resume (as onWorkerEnded).
+ * A run with nothing left that can progress fails; one that can (no failed step, or startable steps) resumes.
+ */
 export function sweepRuns(db: DB, live: (sessionId: string) => boolean = () => false): void {
   for (const run of db.prepare("SELECT * FROM runs WHERE state = 'running'").all() as RunRow[]) {
-    const steps = stepsOf(db, run.id);
-    let alive = false;
-    for (const s of steps) {
-      if (s.step_state !== "running") continue;
-      if (s.session_id && live(s.session_id)) {
-        alive = true;
-        continue;
-      }
-      db.prepare("UPDATE tasks SET step_state='failed', state='ready', updated_at=? WHERE id=?").run(nowIso(), s.id);
-      appendEvent(db, run.id, "step_failed", s.id, { key: s.step_key, reason: "daemon restarted" });
+    clearRetry(run.id);
+    resolveInbox(db, { targetKind: "run", targetId: run.id, kind: "run_stalled" }); // the stall belonged to the old process
+    for (const s of stepsOf(db, run.id)) {
+      if (s.step_state !== "running" || (s.session_id && live(s.session_id))) continue;
+      const lim = s.session_id
+        ? (db.prepare("SELECT continue_after_limit, continue_at FROM sessions WHERE id = ?").get(s.session_id) as { continue_after_limit: number; continue_at: string | null } | undefined)
+        : undefined;
+      if (lim?.continue_after_limit && lim.continue_at) continue;
+      markFailed(db, run, s, "daemon restarted");
     }
-    if (alive) continue;
-    db.prepare("UPDATE tasks SET step_state='skipped' WHERE run_id=? AND step_state='waiting'").run(run.id);
-    db.prepare("UPDATE runs SET state='failed', updated_at=? WHERE id=?").run(nowIso(), run.id);
-    appendEvent(db, run.id, "run_finished", null, { state: "failed", reason: "daemon restarted" });
-    logEvent(db, "run.finish", null, `${run.id}:failed:restart`);
+    evaluateRun(db, run.id);
+    if (getRun(db, run.id)?.state === "running") void startReadySteps(db, run.id).catch(() => {});
   }
 }
 
@@ -474,12 +501,16 @@ export function onWorkerEnded(db: DB, sessionId: string): void {
   failStep(db, run, { ...s, scope: JSON.parse(s.scope), deps: JSON.parse(s.deps) }, "the worker session ended before completing", true);
 }
 
-function failStep(db: DB, run: RunRow, s: StepRow, reason: string, resched: boolean): void {
+function markFailed(db: DB, run: RunRow, s: StepRow, reason: string): void {
   // The session link stays (the run view shows it); the lease lifts by leaving 'running'.
   db.prepare("UPDATE tasks SET step_state='failed', state='ready', updated_at=? WHERE id=?").run(nowIso(), s.id);
   appendEvent(db, run.id, "step_failed", s.id, { key: s.step_key, reason: oneLine(reason) });
   touch(db, run.id);
   logEvent(db, "run.step.fail", null, `${run.id}:${s.id}`);
+}
+
+function failStep(db: DB, run: RunRow, s: StepRow, reason: string, resched: boolean): void {
+  markFailed(db, run, s, reason);
   inject(db, run, `Step '${s.step_key}' (${oneLine(s.title, 100)}) FAILED: ${oneLine(reason)}. Steps that depend on it will not start.`, "");
   if (resched) void startReadySteps(db, run.id).catch(() => {});
   else evaluateRun(db, run.id);

@@ -75,6 +75,14 @@ export const sessionInQueue = (db: DB, sessionId: string): boolean =>
 export const taskInQueue = (db: DB, taskId: string): boolean =>
   !!db.prepare(`SELECT 1 FROM merge_queue WHERE task_id = ? AND state IN (${activeSql})`).get(taskId);
 
+/** Bounce a task's active queue items (not one already `merging`) with `reason`; the owner is not pushed (their own action caused it). */
+export function bounceTask(deps: Deps, taskId: string, reason: string): void {
+  for (const item of deps.db.prepare("SELECT * FROM merge_queue WHERE task_id = ? AND state IN (" + inSql(BOUNCEABLE) + ")").all(taskId) as ItemRow[]) {
+    bounce(deps, item, reason, "", {}, BOUNCEABLE, false);
+    kick(deps, item.project_id);
+  }
+}
+
 const mergeDir = (): string | null => {
   const d = process.env.VIBE_MERGE_DIR;
   return d && isAbsolute(d) ? d : null;
