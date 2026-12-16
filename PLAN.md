@@ -262,6 +262,28 @@ round trip.
 - [ ] P5 publish: merge to main that changes `CURRENT.md` → Google Doc updated (Docs API, one Doc's access only); secret scan + denylist run first
 - [ ] P6 weekly safety-net Schedule opens a PR only when something drifted; app button only if the pilot shows a need
 
+**Ticket trail and review ([76](docs/proposals/76-ticket-trail-and-review.md)).** Gaps found in the
+first week on a real server. Run in order, one step per PR; stop after T1 (owner, 2026-12-14). T1 is built as the loop dogfood (78 O5).
+- [ ] T1 bot: original post (text, jump link, re-uploaded attachments) as the first message in each ticket channel; idempotent; app-filed tickets too
+- [ ] T2 daemon: triage fills summary and a sensible type; fallback summary from the text
+- [ ] T3 doc: project-management field review (prior art) → owner picks the field set
+- [ ] T4 app: full ticket review view (workspace list + detail; phone full screen) with T3 fields; pop-out window only if still wanted
+
+**Next phase — loops first, then everything else ([78](docs/proposals/78-orchestration-graph-and-loop.md), [79](docs/proposals/79-ui-overhaul.md)).**
+Owner, 2026-12-16: primary goal = upgrade the loop/workflow machinery so it can build the rest.
+Main goal: maximum throughput (parallel sessions, isolated workers, box limits drive the schedule; see 78 "Efficiency"). Two lanes run in parallel: A = O0a → O2 → O3 → O5, B = O0b + O1 → O1b → O4.
+Owner reviews the plan before any step starts. One PR per step; owner approves merges.
+- [x] P0 ship in-flight: merge PR #84 (77), then commit these planning docs (76, 78, 79, this section)
+- [ ] O0a security: turn off inbound cross-session messaging for daemon sessions (verified reachable 2026-12-16); `reviewer`
+- [ ] O0b spike: Claude workflows, `/goal`, `/loop` in SDK sessions; what they emit
+- [ ] O1 resource governor: system monitoring + admission control + budgets (loops and sessions stay within what the box can handle)
+- [ ] O1b parallel execution: per-worker worktree + cloned database + ports + shared caches, heavy-job queue sized to cores, CI offload for tests, throughput metrics
+- [ ] O2 runs: dependency graph (ready steps start in parallel), spawn with a brief, completion callback, run event log
+- [ ] O3 verification gate: tests, then a fresh reviewer session; capped retries; then the merge queue
+- [ ] O4 runs view (desktop + phone): run tree, lanes, checkpoints in the Inbox, headroom gauge (first slice of 79)
+- [ ] O5 dogfood: 76 T1 through the loop end to end → Phase 1 done
+- [ ] Phase 2, each as a run: O6–O10 (78); 79 U0–U5 (lag readout, IA, design pass, ticket view = 76 T4, performance); code editor: E1 owner repro list → fixes (suspects: re-open doesn't jump to line, silent "not paired" on open, window may not come to front; phone perf check never done), E2 proposal 60 phases 2–3 (format/lint, git gutter/blame) only if still wanted; 76 T2–T3; C3 + paperwork (B0/B3/C3, ADR 0034, 74/75 shipped); cleanup (close 05, ADR 0011, B0 scratch steps, 64 header, 27/28 README rows); owner-only ops (68 A4 raw TCP forward, 69 R7 backup dir, 72 Q1 required checks, 72 Q6 license, PLAN.md:51 placeholder, A4 Windows checks → ADR 0033)
+
 **After the base is fixed:** pick from [73](docs/proposals/73-post-review-direction.md). Code
 editor phases (proposal 60) wait until then.
 
