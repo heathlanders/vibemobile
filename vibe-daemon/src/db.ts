@@ -140,6 +140,27 @@ CREATE TABLE IF NOT EXISTS tasks (     -- swarm tasks + file leases (proposal 65
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
 
+CREATE TABLE IF NOT EXISTS runs (      -- orchestration runs: a dependency graph of tasks (proposal 78, O2)
+  id                      TEXT PRIMARY KEY,
+  project_id              TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  orchestrator_session_id TEXT NOT NULL,
+  title                   TEXT NOT NULL,
+  state                   TEXT NOT NULL DEFAULT 'running', -- running | done | failed | cancelled
+  created_at              TEXT NOT NULL,
+  updated_at              TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_id);
+
+CREATE TABLE IF NOT EXISTS run_events ( -- append-only run log: never updated, only removed with its run
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id  TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  ts      TEXT NOT NULL,
+  kind    TEXT NOT NULL,
+  task_id TEXT,
+  data    TEXT NOT NULL DEFAULT '{}'    -- small JSON: keys, titles, states, cost; never prompt text
+);
+CREATE INDEX IF NOT EXISTS idx_run_events_run ON run_events(run_id, id);
+
 CREATE TABLE IF NOT EXISTS project_settings ( -- per-project, phone-set only (ADR 0032 §5)
   project_id   TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
   test_command TEXT,                  -- JSON argv array, or null; never read from the repo
@@ -475,6 +496,13 @@ function migrate(db: DB): void {
   if (!has("pairing_codes", "issued_by")) db.exec("ALTER TABLE pairing_codes ADD COLUMN issued_by TEXT");
   // Idle token expiry (proposal 68 A2): set once, never cleared; the row stays so the Devices screen can say why.
   if (!has("devices", "expired_at")) db.exec("ALTER TABLE devices ADD COLUMN expired_at TEXT");
+  // Orchestration runs (proposal 78, O2): the flag is set only by a paired device; run columns on tasks are null for ordinary tasks.
+  if (!has("sessions", "orchestrator")) db.exec("ALTER TABLE sessions ADD COLUMN orchestrator INTEGER NOT NULL DEFAULT 0");
+  if (!has("tasks", "run_id")) db.exec("ALTER TABLE tasks ADD COLUMN run_id TEXT");
+  if (!has("tasks", "step_key")) db.exec("ALTER TABLE tasks ADD COLUMN step_key TEXT");
+  if (!has("tasks", "step_state")) db.exec("ALTER TABLE tasks ADD COLUMN step_state TEXT"); // waiting | running | completed | failed | skipped | cancelled
+  if (!has("tasks", "brief_data")) db.exec("ALTER TABLE tasks ADD COLUMN brief_data TEXT");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_run ON tasks(run_id)");
   // The audit-log viewer (GET /events) pages by ts descending.
   db.exec("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts)");
   // Every attach, search and tool-result lookup filters messages by session (proposal 69 R8).

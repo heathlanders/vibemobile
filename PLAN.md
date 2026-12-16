@@ -274,8 +274,8 @@ Owner, 2026-12-16: primary goal = upgrade the loop/workflow machinery so it can 
 Main goal: maximum throughput (parallel sessions, isolated workers, box limits drive the schedule; see 78 "Efficiency"). Two lanes run in parallel: A = O0a → O2 → O3 → O5, B = O0b + O1 → O1b → O4.
 Owner reviews the plan before any step starts. One PR per step; owner approves merges.
 - [x] P0 ship in-flight: merge PR #84 (77), then commit these planning docs (76, 78, 79, this section)
-- [ ] O0a security: turn off inbound cross-session messaging for daemon sessions (verified reachable 2026-12-16); `reviewer`
-- [ ] O0b spike: Claude workflows, `/goal`, `/loop` in SDK sessions; what they emit
+- [x] O0a security: turn off inbound cross-session messaging for daemon sessions (verified reachable 2026-12-16); `reviewer`
+- [x] O0b spike: Claude workflows, `/goal`, `/loop` in SDK sessions; what they emit
 - [ ] O1 resource governor: system monitoring + admission control + budgets (loops and sessions stay within what the box can handle)
 - [ ] O1b parallel execution: per-worker worktree + cloned database + ports + shared caches, heavy-job queue sized to cores, CI offload for tests, throughput metrics
 - [ ] O2 runs: dependency graph (ready steps start in parallel), spawn with a brief, completion callback, run event log

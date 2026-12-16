@@ -25,6 +25,7 @@ import { Mirror, realVcTmux, resolveExternal, type VcTmux } from "./external.js"
 import { maxLive } from "./sessions.js";
 import { parseClientFrame, parseResize } from "./ws-frames.js";
 import { pipePty } from "./backpressure.js";
+import { onWorkerEnded } from "./runs.js";
 
 const PING_MS = 15_000;
 
@@ -58,6 +59,7 @@ export function getOrStart(registry: ClaudeRegistry, db: DB, row: any, queryFn: 
       const s = session;
       s.onEnded = () => {
         if (registry.get(row.id) === s) registry.delete(row.id);
+        onWorkerEnded(db, row.id); // a run step whose worker crashed fails (runs.ts)
       };
     }
     registry.set(row.id, session);

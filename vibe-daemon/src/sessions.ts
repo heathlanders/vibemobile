@@ -22,6 +22,7 @@ import { isNativeProvider, providerFor } from "./gateway.js";
 import { createWorktree, removeWorktree, WorktreeError } from "./worktree.js";
 import { diskGuard } from "./settings.js";
 import { sessionInQueue } from "./merge-queue.js";
+import { onWorkerEnded } from "./runs.js";
 
 const nowIso = () => new Date().toISOString();
 // Raw row plus the camelCase limit fields the app reads (proposal 67).
@@ -405,6 +406,7 @@ export function registerSessionRoutes(app: FastifyInstance, db: DB, tmux: Tmux, 
     await tmux.killSession(id); // no-op if it wasn't a terminal
     registry.get(id)?.stop(4404, "session closed"); // stop the Agent SDK loop if it was a live claude session
     registry.delete(id);
+    onWorkerEnded(db, id); // a run step whose worker is deleted fails (runs.ts)
     // Its transcript .jsonl outlives the row, so remember it — else discovery
     // re-lists it on the next GET /sessions (discover.ts).
     const row = db

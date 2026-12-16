@@ -75,6 +75,25 @@ Audit kinds: `task.create`, `task.update`, `task.delete`, `task.dispatch` (REST)
 `task.complete`, `lease.deny` (sessions). Peer tools for the same list are in
 [proposal 30](../proposals/30-session-peer-tools.md#swarm-task-tools-proposal-65).
 
+### Orchestration runs
+
+[Proposal 78](../proposals/78-orchestration-graph-and-loop.md) (O2), [security.md](../security.md) #39. A run is a
+dependency graph of swarm tasks created by an orchestrator-mode session through the `create_run` peer tool
+([proposal 30](../proposals/30-session-peer-tools.md#orchestration-run-tools-proposal-78-o2)). Bearer-gated. A run is
+`{id, project_id, orchestrator_session_id, title, state, created_at, updated_at}`, `state` is
+`running | done | failed | cancelled`; a step's `state` is `waiting | running | completed | failed | skipped | cancelled`.
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `PUT`  | `/sessions/:id/orchestrator` | `{on: boolean}` -> `{id, orchestrator}`. The only way to turn orchestrator mode on or off (the session row shows `orchestrator` 0/1). `400` for a non-boolean or a non-Claude session, `404` unknown. Audit `session.orchestrator` |
+| `GET`  | `/runs?project=ID` | Runs newest first (all projects when `project` is omitted; <= 100), each with `steps: {total, waiting?, running?, completed?, failed?, skipped?, cancelled?}` |
+| `GET`  | `/runs/:id` | The run plus `steps: [{task_id, key, title, state, task_state, session_id, cost_usd, deps (step keys), scope}]` and `events: [{id, ts, kind, task_id, data}]` (append-only, oldest first). Event kinds: `run_created`, `step_dispatched`, `step_started`, `step_completed`, `step_failed`, `step_deferred`, `message_injected`, `run_finished`, `run_cancelled`. `404` unknown |
+| `POST` | `/runs/:id/cancel` | No further step starts; waiting steps become `cancelled`; running workers are not killed. `409` if the run is not `running`. Audit `run.cancel` |
+
+A step's task is an ordinary swarm task (`run_id`, `step_key`, `step_state`, `brief_data` columns): when its worker calls
+`complete_task` it moves to `review` as today and the run counts the step complete. A run's tasks cannot be dispatched
+or claimed by hand (`409` "belongs to a run").
+
 ### Merge queue
 
 [ADR 0032](../decisions/0032-swarm-merge-queue.md). Bearer-gated, phone-only (no peer tool). Brings a

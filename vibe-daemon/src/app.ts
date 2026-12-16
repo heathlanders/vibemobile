@@ -12,7 +12,7 @@ import type { DB } from "./db.js";
 import { authenticate, createPairingCode, pairDevice, recordPairFailure, logEvent, PAIR_TTL_MIN, type Device } from "./auth.js";
 import { scanProjects, upsertProjects, projectRoots } from "./scanner.js";
 import { realTmux, type Tmux } from "./tmux.js";
-import { registerSessionRoutes } from "./sessions.js";
+import { createSession, registerSessionRoutes } from "./sessions.js";
 import { registerAttachmentRoutes } from "./attachments.js";
 import { registerFileEditRoutes } from "./file-edits.js";
 import { registerSessionImageRoute } from "./session-image.js";
@@ -27,6 +27,8 @@ import { registerTicketAdminRoutes } from "./ticket-admin-routes.js";
 import { registerTicketRoutes } from "./ticket-routes.js";
 import { registerTicketOwnerRoutes } from "./ticket-owner-routes.js";
 import { registerTaskRoutes } from "./task-routes.js";
+import { registerRunRoutes } from "./run-routes.js";
+import { configureRuns } from "./runs.js";
 import { registerMergeQueueRoutes } from "./merge-queue-routes.js";
 import { registerProjectSettingsRoutes } from "./project-settings.js";
 import { registerScaffoldRoutes } from "./scaffolds.js";
@@ -273,6 +275,18 @@ export async function buildApp(
   registerTicketRoutes(app, db); // ticket list/counts/detail/attachments/search for the app — /projects/:id/tickets, /tickets/* (75 Q9, G5, G9)
   registerTicketOwnerRoutes(app, db, tmux); // owner actions on tickets — /tickets/:id/{state,build,task,reply}, POST /projects/:id/tickets, /notes/:id/promote (75 Q1, Q2, Q10, Q11, G1, T2)
   registerTaskRoutes(app, db, tmux, { start: (row) => void getOrStart(registry, db, row, queryFn, streamTextFn), registry }); // swarm tasks — /projects/:id/tasks, /tasks/:id[/dispatch] (proposal 65)
+  registerRunRoutes(app, db); // orchestration runs — /runs, /runs/:id[/cancel], PUT /sessions/:id/orchestrator (proposal 78, O2)
+  configureRuns({
+    spawn: (input) => createSession(db, tmux, input, null),
+    start: (row) => void getOrStart(registry, db, row, queryFn, streamTextFn),
+    inject: (id, text) => {
+      const row = db.prepare("SELECT * FROM sessions WHERE id = ? AND kind = 'claude'").get(id) as Record<string, unknown> | undefined;
+      if (!row) return false;
+      getOrStart(registry, db, row, queryFn, streamTextFn).pushUser(text);
+      return true;
+    },
+    // admit: the resource governor's admission check goes here (78 O1); the default admits every step.
+  });
   registerMergeQueueRoutes(app, db, { registry }); // swarm merge queue — /tasks/:id/enqueue, /projects/:id/merge-queue, /merge-queue/:id/* (ADR 0032)
   registerProjectSettingsRoutes(app, db); // GET/PUT /projects/:id/settings — merge-queue test command (ADR 0032 §5)
   registerScaffoldRoutes(app, db); // foundation templates CRUD — /scaffolds (proposal 17)

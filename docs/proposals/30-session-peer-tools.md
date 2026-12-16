@@ -61,6 +61,23 @@ While a task is `running` or `review`, other sessions in the project are denied 
 - Every send is audited: `peer.send` `sender->target`, plus the gate's own
   `permission.allow` / `permission.auto_allow` row for the tool call.
 
+## Orchestration run tools (proposal 78, O2)
+
+Three more tools on the same server, for **orchestrator-mode sessions only** (a flag a paired device sets with
+`PUT /sessions/:id/orchestrator`; without it they refuse). Rules and logic in `runs.ts`;
+REST in [session-rest.md](../protocols/session-rest.md#orchestration-runs); [security.md](../security.md) #39.
+
+| Tool | Does |
+|------|------|
+| `create_run {title, steps:[{key, title, brief, deps?, scope?}]}` | Validates the graph (acyclic, known keys, <= `VIBE_RUN_MAX_STEPS` = 20 steps, scopes normalised, unordered steps must not share files), writes the run and its tasks in one transaction and starts every ready step as a fresh worker session in its own worktree, in the orchestrator's mode. Refused in plan mode; 5 per 10 min per session. `brief` = `{objective, acceptance, files?, test_seam?, output?, boundaries?, data?}`; `data` goes to the worker below a fixed DATA marker line, framed as data |
+| `run_status {run_id}` | One line per step: state, deps, session. Own runs only |
+| `cancel_run {run_id}` | No further step starts; running workers are not killed |
+
+No polling: when a worker calls `complete_task` the daemon starts the newly ready steps and sends the orchestrator a
+turn headed "not typed by the user" with the step's state and the worker's summary as framed data (<= 8000 chars). A
+worker that ends without completing marks its step `failed` (dependents never start); a worker paused by the usage
+limit with continue-after-limit on keeps its step running.
+
 ## Verified
 
 - `peer-tools.test.ts`: 8 unit tests (scope, plan refusal, rate limit, header,
