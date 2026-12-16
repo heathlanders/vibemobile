@@ -251,6 +251,17 @@ closes in Discord with its full record in the daemon.
 - [x] C2 ticket → work: approve / reject, Build in chat (plan mode), Make Task, state automation (G1), `list_tickets` / `resolve_ticket` (G2), reply via outbox, file from app, promote Note; `reviewer` pass
 - [ ] C3 real server with the collaborator; 74 and 75 → `shipped`
 
+**Project context pack ([77](docs/proposals/77-project-context-pack.md)).** A collaborator's
+claude.ai Project stays current from one Google Doc built from the repo. Done when the pilot
+partner's Project passes the ten known-answer questions and one partner ticket has made the
+round trip.
+- [x] P1 draft: skill prompt (grounding rules, Doc template, Project-instructions template, partner setup guide) + `collect.sh` with fixture-repo tests; pilot `docs/context/config.json` and `business-facts.md` template (in the pilot repo)
+- [ ] P2 pilot by hand: generate the first pilot `CURRENT.md`; it must list all five known source conflicts as "being confirmed"; owner pastes it into the Doc; partner sets up his Project; run the ten questions
+- [ ] P3 loop: CLAUDE.md rule "regenerate in the same PR when a fact source changes" in the pilot repo; one partner ticket → source updated → next Doc
+- [ ] P4 ship the skill from VibeMobile as a user-level skill (every project's composer); generic defaults for projects without a product guide
+- [ ] P5 publish: merge to main that changes `CURRENT.md` → Google Doc updated (Docs API, one Doc's access only); secret scan + denylist run first
+- [ ] P6 weekly safety-net Schedule opens a PR only when something drifted; app button only if the pilot shows a need
+
 **After the base is fixed:** pick from [73](docs/proposals/73-post-review-direction.md). Code
 editor phases (proposal 60) wait until then.
 
