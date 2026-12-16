@@ -21,7 +21,7 @@ import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { WebSocket } from "ws";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
-import { gatewayEnv, isNativeProvider, providerFor } from "./gateway.js";
+import { sessionEnv, isNativeProvider, providerFor } from "./gateway.js";
 import { rulesForPrompt } from "./settings.js";
 import { compactNotice, summarizeContext, type ContextFrame } from "./context.js";
 import { publicCommands, skillNamesFrom, type CommandInfo } from "./commands.js";
@@ -225,10 +225,10 @@ export class ClaudeSession implements EngineSession {
         abortController: this.abort,
         // Model-agnostic (ADR 0007): pick the upstream model, and — when a gateway
         // is configured — point the SDK subprocess at it. Both are no-ops by
-        // default (undefined model → CLI default; undefined env → inherit
-        // process.env, i.e. real Claude via CLI login).
+        // default (undefined model → CLI default; env = a copy of process.env,
+        // i.e. real Claude via CLI login), plus the cross-session switch (security.md #38).
         model: this.model ?? undefined,
-        env: gatewayEnv(),
+        env: sessionEnv(),
         mcpServers: this.peerRegistry
           ? {
               [PEER_SERVER]: createPeerServer({

@@ -5,7 +5,7 @@
 // before anything uses it.
 
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
-import { gatewayEnv } from "./gateway.js";
+import { sessionEnv } from "./gateway.js";
 
 type QueryFn = (params: { prompt: string; options: any }) => AsyncGenerator<any>;
 
@@ -80,7 +80,7 @@ export async function improvePrompt(text: string, cwd: string, queryFn: QueryFn 
         includePartialMessages: false,
         permissionMode: "default", // never bypassPermissions (security.md)
         cwd,
-        env: gatewayEnv(),
+        env: sessionEnv(),
         abortController: ac,
       },
     });

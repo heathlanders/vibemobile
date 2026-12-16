@@ -19,7 +19,7 @@ import { basename } from "node:path";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
-import { gatewayEnv } from "./gateway.js";
+import { sessionEnv } from "./gateway.js";
 
 type QueryFn = (params: { prompt: string | AsyncIterable<any>; options: any }) => AsyncGenerator<any>;
 type Emit = (frame: Record<string, unknown>) => void;
@@ -187,7 +187,7 @@ export async function refineTitle(
         includePartialMessages: false,
         permissionMode: "default", // never bypassPermissions (security.md)
         cwd,
-        env: gatewayEnv(),
+        env: sessionEnv(),
         abortController: ac,
       },
     });
