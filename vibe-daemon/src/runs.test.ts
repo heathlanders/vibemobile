@@ -76,7 +76,8 @@ function setup(mode: SessionMode | null = "auto", orchestrator = true) {
   const runId = (text: string) => /Run ([0-9a-f-]{36})/.exec(text)![1];
   const stepRow = (rid: string, key: string) => db.prepare("SELECT * FROM tasks WHERE run_id = ? AND step_key = ?").get(rid, key) as any;
   // Steps start one per admit check with a short gap: wait until nothing startable is left waiting.
-  const settle = async (rid: string, ms = 1500) => {
+  // The cap is generous: starting a stacked step does real git work, slow on CI runners.
+  const settle = async (rid: string, ms = 10_000) => {
     const t0 = Date.now();
     for (;;) {
       const steps = db.prepare("SELECT id, deps, step_state FROM tasks WHERE run_id = ?").all(rid) as any[];
