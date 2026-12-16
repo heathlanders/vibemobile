@@ -120,6 +120,23 @@ O0a, O0b and O1 start together.
   Context budgets: workers return short summaries; injected context stays small. Reserve the
   reviewer/verifier budget before spawning workers; a run that can't afford its checks is marked
   `incomplete`, never silently thinned (Cloudflare security-audit-skill).
+  **What shipped (O1):** `vibe-daemon/src/governor.ts` (one module, tests in `governor.test.ts`
+  and one case in `merge-queue.test.ts`). Readings from `/proc` (MemAvailable, swap, memory and
+  CPU PSI, the daemon's own cgroup vs `memory.high`); missing files never block. Admission gates
+  automatic starts only: scheduled runs, continue-after-limit, `POST /tasks/:id/dispatch` (503 +
+  reason when there is no headroom) and the merge queue's test run (global heavy slots, state
+  stays `testing` while waiting). A FIFO wait queue (`whenAdmitted`, one start per 10 s tick) is
+  ready for O2 workers; it is memory-only, a restart drops it and logs that. The owner's own starts
+  are never blocked: they audit `governor.low_headroom` and `POST /sessions` adds an optional
+  `headroom` field. After 60 s without headroom, idle detached sessions are reaped one per tick
+  (the idle reaper's path, audited). Budgets read the spend ledger: the day total and the task's
+  session `total_cost_usd`; a crossed cap raises a `budget_paused` Inbox item (push), holds
+  automatic input for that task's session and blocks automatic starts; the owner's own input
+  still goes through. `POST /governor/budget` raises a cap (audited), `GET /governor` is the
+  read model for the O4 gauge ([session-rest.md](../protocols/session-rest.md#get-governor)).
+  Not done: gating the merge-conflict broadcast and peer messages on the day cap (only the task
+  cap holds them), per-run totals (O2), per-session memory and Ollama readings (the box-wide
+  readings already include them), durable queue (O9).
 - **O1b parallel execution environment:** per-worker isolation (worktree, cloned database,
   port range, shared caches), the heavy-job queue (slots from the governor), CI offload for
   tests, throughput metrics. Pilot the database cloning on construction-platform's Postgres.
@@ -177,6 +194,11 @@ obsidian-skills: not relevant.
 3. Default budget per task and per day; what happens at the cap (pause, not kill).
    Governor thresholds (e.g. keep ≥ 4 GB free and swap below 50% before starting work) and
    whether terminal sessions and other services count against them.
+   **Decided 2026-12-16:** admission: start new automatic work only with at least 4 GB
+   MemAvailable and swap used under 50%; at most 2 heavy jobs (builds/tests) at once. Budgets:
+   $5 per task, $40 per day; at a cap, pause and raise an Inbox item ("raise?"), never kill a
+   running turn. The whole box counts (system-wide /proc readings), so terminals, Docker, VMs
+   and Ollama reduce headroom. Every threshold is per box via env (`VIBE_GOV_*`, `VIBE_BUDGET_*`).
 4. Autonomy ceiling: never auto-merge (today) or allow L3/L4 per project later.
 5. Is Claude Projects (cloud, transcripts to Anthropic) acceptable for some projects?
 6. Throughput vs hardware: the 4-core CPU caps heavy jobs at ≈2. Biggest levers, cheapest

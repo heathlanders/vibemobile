@@ -8,6 +8,7 @@ import type { Tmux } from "./tmux.js";
 import { logEvent, type Device } from "./auth.js";
 import { createSession } from "./sessions.js";
 import { taskInQueue } from "./merge-queue.js";
+import { governor } from "./governor.js";
 import {
   COLS, MAX_BODY_CHARS, MAX_DEPS, MAX_TITLE_CHARS, bindSession, broadcastTaskDone, getTask, insertTask, normalizeScope, releaseTask,
   reserveTask, taskPrompt, toTask,
@@ -140,6 +141,12 @@ export function registerTaskRoutes(
   app.post("/tasks/:id/dispatch", async (req, reply) => {
     const { id } = req.params as { id: string };
     if (!getTask(db, id)) return reply.code(404).send({ error: "not found" });
+    // Governor (proposal 78 O1): no headroom or budget -> refuse now; the response can't wait, so no queue here.
+    const adm = governor.admit("task_dispatch", { id });
+    if (!adm.ok) {
+      logEvent(db, "task.dispatch_refused", device(req), `${id}:${adm.reason}`.slice(0, 200));
+      return reply.code(503).header("Retry-After", "30").send({ error: `no headroom to start work: ${adm.reason}`, reason: adm.reason, retry: true });
+    }
     // Reserve first (checks + state flip in one transaction) so two dispatches can't both pass.
     const r = reserveTask(db, id, null);
     if (!r.ok) return reply.code(409).send({ error: r.error });

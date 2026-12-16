@@ -14,6 +14,7 @@ import { startContinuer } from "./limit.js";
 import { purgeInternalTranscriptRows } from "./discover.js";
 import { recoverMergeQueue } from "./merge-queue.js";
 import { stopDaemon } from "./shutdown.js";
+import { governor, reapOneIdle } from "./governor.js";
 import { startMaintenance } from "./maintenance.js";
 import { startInboxMaintenance, resolveStaleOnStartup } from "./inbox.js";
 
@@ -37,6 +38,7 @@ const app = await buildApp(db, tmux, registry, undefined, undefined, { logger: t
 await app.listen({ host: HOST, port: PORT });
 await recoverMergeQueue({ db, registry }); // abort/clean items a restart left mid-rebase or mid-test, requeue them (ADR 0032 §3)
 startIdleReaper(registry, db); // evict detached, idle claude SDK subprocesses
+governor.start(db, () => reapOneIdle(registry, db)); // admission control + budgets; gates schedules, continuer, dispatch, test runs (proposal 78 O1)
 startSystemMonitor(db); // low memory/disk → phone push (ADR 0019)
 startUsageNudger(db); // plan window resetting with capacity unused → phone push (ADR 0020)
 startScheduler(db, registry); // scheduled prompts (proposal 44)
@@ -54,6 +56,7 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) {
     console.log(`[vibe-daemon] ${sig}: stopping`);
     setTimeout(() => process.exit(1), 10_000).unref();
     ticketAutoClose.stop();
+    governor.stop(); // logs any queued starts the restart drops
     void discord.close();
     stopDaemon(app, db).then(
       () => process.exit(0),

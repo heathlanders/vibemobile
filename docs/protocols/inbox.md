@@ -41,6 +41,8 @@ and the target's own REST data (session title, ticket title, and so on).
 | `merge_bounced` | yes | Rebase or tests failed |
 | `limit_paused` | yes | Usage limit hit |
 | `limit_gave_up` | yes | Continue-after-limit ran out of attempts |
+| `budget_paused` | yes | A task (`targetKind` `task`) or the day (`system`, `budget-day`) hit its spend cap: work is paused, never killed; raise it with `POST /governor/budget` ([proposal 78](../proposals/78-orchestration-graph-and-loop.md) O1) |
+| `headroom_wait` | no | A queued start has waited over 5 minutes for box headroom (`system`, `governor`) |
 | `cli_permission` | yes | A `claude` CLI session outside the daemon waits for an approval (answered in its terminal) |
 | `cli_question` | yes | Same, for a question or dialog |
 | `system_alert` | yes | Box problem (`targetId` `system`) or the ticket files size warning (`targetId` `ticket_files`) |

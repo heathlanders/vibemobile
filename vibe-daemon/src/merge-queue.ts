@@ -15,6 +15,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
+import { governor, type Governor } from "./governor.js";
 import { canonical, inside } from "./file-scope.js";
 import { assertGitLayout, gitRun, UnsafeGitConfigError, UnsafeGitLayoutError } from "./git-run.js";
 import { notify, resolve as resolveInbox } from "./inbox.js";
@@ -24,7 +25,7 @@ import { getTestCommand, resolveRunner, runnerPath } from "./project-settings.js
 import { broadcastTaskDone, getTask } from "./tasks.js";
 
 export type MergeRegistry = Map<string, { pushUser(text: string): void }>;
-export type Deps = { db: DB; registry: MergeRegistry };
+export type Deps = { db: DB; registry: MergeRegistry; governor?: Governor };
 
 // `merging` = approved, fast-forward in flight: claimed so a reject can't land in the middle.
 export const ACTIVE_STATES = ["queued", "rebasing", "testing", "awaiting_approval", "merging"] as const;
@@ -255,7 +256,8 @@ async function attempt(deps: Deps, item: ItemRow, c: Ctx, scratch: string, made:
   if (argv) {
     const exe = resolveRunner(argv[0], c.projectPath); // again at run time (ADR 0032 §5)
     if (!exe.ok) return () => bounce(deps, item, exe.error);
-    const r = await runTestCommand(exe.path, argv.slice(1), scratch, undefined, item.id);
+    // A heavy job: waits (state stays 'testing') for one of the global slots and for box headroom (proposal 78 O1).
+    const r = await (deps.governor ?? governor).heavy(() => runTestCommand(exe.path, argv.slice(1), scratch, undefined, item.id), item.id);
     logEvent(db, "merge.test", null, `${item.id}:${argv[0]}:${r.timedOut ? "timeout" : `exit=${r.code}`}`);
     Object.assign(result, { test_ok: r.ok, test_exit: r.code, timed_out: r.timedOut, output: r.output });
     if (!r.ok) return () => bounce(deps, item, r.timedOut ? "the tests timed out" : `the tests failed (exit ${r.code})`, r.output, result);

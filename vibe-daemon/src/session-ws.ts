@@ -20,6 +20,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { inputAudit } from "./input-audit.js";
 import { logEvent } from "./auth.js";
+import { governor } from "./governor.js";
 import { Mirror, realVcTmux, resolveExternal, type VcTmux } from "./external.js";
 import { maxLive } from "./sessions.js";
 import { parseClientFrame, parseResize } from "./ws-frames.js";
@@ -60,6 +61,7 @@ export function getOrStart(registry: ClaudeRegistry, db: DB, row: any, queryFn: 
       };
     }
     registry.set(row.id, session);
+    governor.warnIfLow(null, `session.start:${row.id}`); // starting anyway; the audit notes the short box (proposal 78 O1)
     // Prime the first turn before the engine starts (proposal 15). Clear it so a
     // reattach (or daemon restart) never re-sends — consume-once.
     if (row.initial_prompt) {

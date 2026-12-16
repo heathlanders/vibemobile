@@ -12,6 +12,7 @@ import { diskGuard } from "./settings.js";
 import { maxLive } from "./sessions.js";
 import { getOrStart } from "./session-ws.js";
 import { runningCliSessions } from "./external.js";
+import { governor, type Admit } from "./governor.js";
 
 export const MAX_CONTINUES = 3;
 export const CONTINUE_PROMPT = "The usage limit has reset. Continue the task where you stopped.";
@@ -45,6 +46,8 @@ export type Deps = {
   /** A `claude` CLI is running this transcript (ADR 0012): it owns the session, never start a second writer. */
   external: (claudeSessionId: string | null) => boolean;
   push: (type: InboxKind, sessionId: string) => void;
+  /** Governor gate for an automatic start (proposal 78 O1); default: the daemon's governor. */
+  admit?: () => Admit;
 };
 
 type Row = { id: string; project_id: string; status: string; continue_count: number; claude_session_id: string | null };
@@ -68,6 +71,7 @@ export function tickContinuations(db: DB, deps: Deps): void {
         const live = (db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE kind = 'claude' AND status = 'live'").get() as { n: number }).n;
         if (r.status !== "live" && live >= maxLive("claude")) continue; // retry next tick
         if (project && !diskGuard(db, project.path).ok) continue; // retry next tick
+        if (!(deps.admit ?? (() => governor.admit("continue", { id: r.id })))().ok) continue; // no headroom or budget: retry next tick
         deps.send(r as unknown as Record<string, unknown>, CONTINUE_PROMPT);
         db.prepare("UPDATE sessions SET continue_count = continue_count + 1, continue_at = NULL WHERE id = ?").run(r.id);
         deps.push("limit_continued", r.id);

@@ -11,6 +11,7 @@ import type { DB } from "./db.js";
 import type { Tmux } from "./tmux.js";
 import type { ClaudeRegistry } from "./claude.js";
 import { logEvent, type Device } from "./auth.js";
+import { governor } from "./governor.js";
 import { pathInRoots } from "./paths.js";
 import { listModels } from "./gateway.js";
 import { installedPresets, presetById } from "./presets.js";
@@ -207,7 +208,9 @@ export function registerSessionRoutes(app: FastifyInstance, db: DB, tmux: Tmux, 
 
     const res = await createSession(db, tmux, { project_id, kind, title, initialPrompt, model, preset, mode, worktree: worktree === true, agent }, (req as { device?: Device }).device?.id ?? null);
     if (!res.ok) return reply.code(res.status).send({ error: res.error });
-    return reply.code(201).send(res.body);
+    // The owner's own start is never blocked; say so when the box is short (governor, proposal 78 O1).
+    const low = governor.warnIfLow((req as { device?: Device }).device?.id ?? null, `session.create:${kind}`);
+    return reply.code(201).send(low ? { ...res.body, headroom: low } : res.body);
   });
 
   // List sessions (dashboard), optionally by project. Status reconciled so dead

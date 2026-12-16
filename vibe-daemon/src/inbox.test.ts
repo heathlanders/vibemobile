@@ -40,7 +40,7 @@ const stub = () => {
 };
 
 test("push set and TTLs match the protocol", () => {
-  const push: InboxKind[] = ["permission", "question", "cli_permission", "cli_question", "ticket_awaiting_approval", "ticket_still_broken", "ticket_urgent", "merge_ready", "merge_bounced", "limit_paused", "limit_gave_up", "system_alert"];
+  const push: InboxKind[] = ["permission", "question", "cli_permission", "cli_question", "ticket_awaiting_approval", "ticket_still_broken", "ticket_urgent", "merge_ready", "merge_bounced", "limit_paused", "limit_gave_up", "system_alert", "budget_paused"];
   assert.deepEqual([...PUSH_KINDS].sort(), [...push].sort());
 });
 

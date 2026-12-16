@@ -459,6 +459,8 @@ function migrate(db: DB): void {
   // Continue after the usage limit (proposal 67): opt-in, the stored wait, and the in-a-row count.
   if (!has("sessions", "continue_after_limit")) db.exec("ALTER TABLE sessions ADD COLUMN continue_after_limit INTEGER NOT NULL DEFAULT 0");
   if (!has("sessions", "continue_at")) db.exec("ALTER TABLE sessions ADD COLUMN continue_at TEXT");
+  // Raised per-task spend cap (governor.ts, proposal 78 O1); null = the default VIBE_BUDGET_TASK_USD.
+  if (!has("tasks", "budget_usd")) db.exec("ALTER TABLE tasks ADD COLUMN budget_usd REAL");
   if (!has("sessions", "continue_count")) db.exec("ALTER TABLE sessions ADD COLUMN continue_count INTEGER NOT NULL DEFAULT 0");
   // Prompt library usage (ADR 0018): "most used" sort.
   if (!has("prompts", "use_count")) db.exec("ALTER TABLE prompts ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0");

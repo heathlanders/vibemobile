@@ -21,6 +21,7 @@ import { pathInRoots } from "./paths.js";
 import { diskGuard } from "./settings.js";
 import { maxLive } from "./sessions.js";
 import { getOrStart } from "./session-ws.js";
+import { governor, type Admit } from "./governor.js";
 
 export const MAX_SCHEDULES = 50;
 export const MAX_TITLE = 120;
@@ -136,6 +137,8 @@ export type Deps = {
   start: (row: Record<string, unknown>) => void;
   /** Is this session mid-turn right now? */
   busy: (sessionId: string) => boolean;
+  /** Governor gate for the timetable's automatic runs (not "Run now"); default: the daemon's governor (proposal 78 O1). */
+  admit?: () => Admit;
 };
 
 export type Launch = { ok: true; sessionId: string } | { ok: false; status: string; retry: boolean };
@@ -180,7 +183,8 @@ export function tickSchedules(db: DB, deps: Deps): void {
       status = "missed";
       logEvent(db, "schedule.missed", null, s.id);
     } else {
-      const r = launch(db, s, deps);
+      const g = (deps.admit ?? (() => governor.admit("schedule", { id: s.id })))();
+      const r: Launch = g.ok ? launch(db, s, deps) : { ok: false, status: `waiting: ${g.reason}`.slice(0, 120), retry: true };
       if (r.ok) {
         status = "started";
         sessionId = r.sessionId;

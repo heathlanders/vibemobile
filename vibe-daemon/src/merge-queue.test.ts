@@ -21,7 +21,8 @@ import { buildApp } from "./app.js";
 import { createPairingCode } from "./auth.js";
 import type { ClaudeRegistry } from "./claude.js";
 import { createWorktree } from "./worktree.js";
-import { approve as approveItem, kick, recoverMergeQueue, reject as rejectItem, runTestCommand } from "./merge-queue.js";
+import { approve as approveItem, enqueue as enqueueItem, kick, recoverMergeQueue, reject as rejectItem, runTestCommand } from "./merge-queue.js";
+import { Governor } from "./governor.js";
 
 const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, stdio: "pipe" }).toString();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -681,4 +682,27 @@ test("a driver planted in the project config: enqueue 409s and the worker bounce
   kick(deps, "p1");
   await waitFor(() => row(id).state === "bounced");
   assert.match(JSON.parse(row(id).result).reason, /repo_config_unsafe/);
+});
+
+test("the test run waits for a heavy slot (state stays testing) and goes once it is free (proposal 78 O1)", async () => {
+  const { db, deps, session, state, row } = await setup();
+  const noProc = { read: () => { throw new Error("no /proc"); }, list: () => [], statfs: () => null, run: async () => "", sleep: async () => {} };
+  const g = new Governor({ src: noProc, env: { VIBE_GOV_HEAVY_SLOTS: "1" } });
+  g.enable(db);
+  let release!: () => void;
+  const hog = g.heavy(() => new Promise<void>((r) => (release = r))); // another project's build holds the only slot
+  const a = await session({ "slot.txt": "x\n" });
+  const r = await enqueueItem({ ...deps, governor: g }, a.taskId, null);
+  assert.equal(r.ok, true);
+  const id = (r as any).value.id as string;
+  await waitFor(() => state(id) === "testing");
+  await sleep(300);
+  assert.equal(state(id), "testing", "still waiting for the slot");
+  assert.equal(row(id).result, null);
+  assert.equal(g.view().heavy.waiting, 1);
+  release();
+  await hog;
+  await waitFor(() => state(id) === "awaiting_approval");
+  assert.equal(JSON.parse(row(id).result).test_ok, true);
+  assert.deepEqual(g.view().heavy, { used: 0, total: 1, waiting: 0 });
 });
