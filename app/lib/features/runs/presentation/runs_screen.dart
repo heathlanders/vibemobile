@@ -20,7 +20,7 @@ import 'run_detail_screen.dart';
 import 'run_widgets.dart';
 
 /// Runs view (proposal 78, O4): the governor's headroom gauge, four lanes over the steps of
-/// running (and failed) runs, and the run list. The daemon pushes nothing for runs, so it
+/// running, failed and done runs, and the run list. The daemon pushes nothing for runs, so it
 /// polls every [refresh] while it is the visible route, and on pull-to-refresh.
 class RunsScreen extends StatefulWidget {
   const RunsScreen({super.key, required this.creds, this.api, this.tasks, this.sessions});
@@ -77,7 +77,7 @@ class _RunsScreenState extends State<RunsScreen> {
       _projects ??= await _sessions.projects().catchError((_) => <Project>[]);
       final gov = await _api.governor().then<Governor?>((g) => g).catchError((_) => _gov);
       final runs = await _api.list(projectId: _project);
-      final active = runs.where((r) => r.state == 'running' || r.state == 'failed').take(30).toList();
+      final active = runs.where((r) => laneRunStates.contains(r.state)).take(30).toList();
       final details = await Future.wait(active.map((r) => _api.get(r.id)));
       final queue = <MergeItem>[
         for (final items in await Future.wait({for (final r in active) r.projectId}.map((p) => _tasks.listQueue(p).catchError((_) => <MergeItem>[])))) ...items,

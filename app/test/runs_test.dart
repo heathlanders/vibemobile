@@ -216,16 +216,17 @@ void main() {
       expect(laneOf(st('something_new'), paused: false), isNull);
     });
 
-    test('assignLanes: running and failed runs only; queue and paused tasks applied', () {
+    test('assignLanes: running, failed and done runs (done = all steps completed, merge still pending); queue and paused tasks applied', () {
       RunDetail d(String id, String state, List<Map<String, dynamic>> steps) => RunDetail.fromJson(_run(id, state, steps: steps)..['steps'] = steps);
       final lanes = assignLanes(
         [
           d('r1', 'running', [_step('a', 'running'), _step('b', 'completed'), _step('c', 'verifying')]),
           d('r2', 'failed', [_step('x', 'failed')]),
-          d('r3', 'done', [_step('y', 'failed')]),
+          d('r3', 'done', [_step('y', 'completed'), _step('z', 'completed')]),
+          d('r4', 'cancelled', [_step('w', 'completed')]),
         ],
         pausedTaskIds: {'t_a'},
-        queue: [_merge('t_b')],
+        queue: [_merge('t_b'), _merge('t_y'), _merge('t_w')],
       );
       final by = {for (final l in lanes) l.step.key: l};
       expect(by['a']!.lane, Lane.needsYou);
@@ -234,7 +235,9 @@ void main() {
       expect(by['b']!.mergeItem!.id, 'm_t_b');
       expect(by['c']!.lane, Lane.review);
       expect(by['x']!.lane, Lane.needsYou);
-      expect(by.containsKey('y'), isFalse);
+      expect(by['y']!.lane, Lane.readyToMerge); // the O5 path: a one-step run is done before its merge is approved
+      expect(by.containsKey('z'), isFalse); // completed, nothing awaiting approval (merged)
+      expect(by.containsKey('w'), isFalse); // cancelled run
     });
   });
 

@@ -219,6 +219,9 @@ List<(RunStep, int)> stepsInOrder(List<RunStep> steps) {
   return out;
 }
 
+/// Run states whose steps can sit on a lane.
+const laneRunStates = {'running', 'failed', 'done'};
+
 /// The board lanes of the Runs view.
 enum Lane {
   working('Working'),
@@ -261,13 +264,14 @@ Lane? laneOf(RunStep s, {required bool paused, MergeItem? mergeItem}) {
   };
 }
 
-/// Lane assignment for the steps of [runs]: running runs, and failed runs (their
-/// failed/incomplete steps land in Needs you). [pausedTaskIds] comes from the governor,
+/// Lane assignment for the steps of [runs]: running runs, failed runs (their
+/// failed/incomplete steps land in Needs you) and done runs (the daemon marks a run done
+/// when every step is completed, before the merges are approved). [pausedTaskIds] comes from the governor,
 /// [queue] from the projects' merge queues.
 List<LaneStep> assignLanes(List<RunDetail> runs, {required Set<String> pausedTaskIds, required List<MergeItem> queue}) {
   final out = <LaneStep>[];
   for (final d in runs) {
-    if (d.run.state != 'running' && d.run.state != 'failed') continue;
+    if (!laneRunStates.contains(d.run.state)) continue;
     for (final s in d.steps) {
       final item = queue.where((m) => m.taskId == s.taskId && m.state == 'awaiting_approval').firstOrNull;
       final paused = pausedTaskIds.contains(s.taskId);

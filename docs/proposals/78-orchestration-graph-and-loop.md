@@ -335,7 +335,8 @@ The Runs view, app only (the daemon already served everything; no daemon change)
 - **Runs screen** (`features/runs/presentation/runs_screen.dart`): the headroom gauge (`governor_gauge.dart`: memory,
   swap, daemon cgroup, heavy slots with waiting, day spend, headroom ok or the reasons; a reading the box cannot give
   is left out; "Raise day budget" when the day is paused or at 80% of its cap), a project picker (all projects by
-  default; `project` is optional on `GET /runs`), then four lanes over the steps of running runs and failed runs:
+  default; `project` is optional on `GET /runs`), then four lanes over the steps of the newest 30 running, failed and done runs (the daemon marks a
+  run `done` when every step is completed, before its merges are approved):
   **Working** (waiting, running), **In review** (verifying), **Needs you** (failed, incomplete, or a live step whose task is
   in `spend.pausedTasks`, with a "Raise budget" button) and **Ready to merge** (completed with an `awaiting_approval`
   merge-queue item; a tap opens `showMergeApproval`). Lanes sit side by side from 760 dp, stacked (empty ones hidden)
@@ -358,4 +359,5 @@ nav and push kinds, the rail), `phone_and_mouse_nav_test.dart` (indexes shifted)
 
 Not done: the orchestrator toggle is tested at the API and `Session` level, not through `ChatScreen`; no cancel-run button
 (`POST /runs/:id/cancel` exists); no resume after a budget raise (O9); no WS push, so a change shows within 5 s; the
-Needs-you lane lists every failed run the daemon still returns (newest 100), with no "dismiss".
+Needs-you lane lists the failed steps of the newest 30 lane runs, with no "dismiss"; a task-scoped `budget_paused` item
+opens the Tasks panel, which has no raise button (run steps raise from their Needs-you card).
