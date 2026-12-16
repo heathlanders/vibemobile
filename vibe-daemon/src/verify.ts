@@ -290,7 +290,7 @@ const SPEC_AXIS =
   "Your axis is SPEC: does the diff meet the assignment's acceptance check and objective, and stay inside its boundaries? " +
   "Missing behavior, wrong behavior and work outside the boundaries are findings.";
 const STANDARDS_AXIS =
-  "Your axis is STANDARDS: does the diff follow the repository's CLAUDE.md and the docs it routes to (read those docs with Read when the diff touches the " +
+  "Your axis is STANDARDS (conventions only; another reviewer checks the acceptance check, so do NOT report spec or acceptance problems): does the diff follow the repository's CLAUDE.md and the docs it routes to (read those docs with Read when the diff touches the " +
   "areas they cover)? Missing tests the standards require, breaking documented conventions, and security rules are findings.";
 const DISPROVER_RULES =
   "You are a disprover in an automated verification gate. Reviewers raised the numbered findings below about a code change. Try to REFUTE each one using Read, Grep and Glob " +
@@ -395,6 +395,11 @@ export async function verifyWork(env: VerifyEnv, i: VerifyInput): Promise<Verify
   });
 
   // 3. Disprover over the reviewers' own findings (not the synthetic ones).
+  // Identical file + claim from both reviewers is one finding (the first stays).
+  const same = (a: Finding, b: Finding) => a.file === b.file && a.claim.toLowerCase() === b.claim.toLowerCase();
+  for (let k = findings.length - 1; k >= 0; k--) {
+    if (!findings[k].judgement && findings.some((g, j) => j < k && !g.judgement && same(g, findings[k]))) findings.splice(k, 1);
+  }
   const toCheck = findings.filter((f) => !f.judgement);
   if (toCheck.length) {
     const list = toCheck.map((f, n) => ({ index: n, reviewer: f.source, severity: f.severity, file: f.file, line: f.line, claim: f.claim, evidence: f.evidence }));

@@ -329,3 +329,25 @@ test("reviewBrief keeps objective, acceptance and boundaries; drops the worker's
   assert.match(b, /Boundaries\nB/);
   assert.ok(!/SECRET|- f/.test(b));
 });
+
+test("a run step sends no task_review on complete_task; a plain task still does", async () => {
+  const s = await setup();
+  s.commit();
+  await s.finish();
+  assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE kind = 'task_review'").get() as any).n, 0);
+  const id = insertTask(s.db, "p1", "plain", "", [], []);
+  s.db.prepare("UPDATE tasks SET state='running', session_id='orch' WHERE id = ?").run(id);
+  assert.ok(completeTask(s.db, "orch", id, "done").ok);
+  assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE kind = 'task_review' AND target_id = ?").get(id) as any).n, 1);
+});
+
+test("identical file + claim findings from both reviewers reach the disprover once", async () => {
+  const s = await setup();
+  s.commit();
+  s.ctl.reply = (kind) =>
+    kind === "disprover" ? { structured: { results: [{ index: 0, judgement: "rejected", reason: "r" }] } } : { structured: { verdict: "fail", findings: [finding("high", "Same claim")] } };
+  await s.finish();
+  const list = s.queries.find((q) => q.kind === "disprover")!.prompt;
+  assert.equal(list.split('"index"').length - 1, 1);
+  assert.equal(s.step().step_state, "completed");
+});
