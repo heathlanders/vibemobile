@@ -41,6 +41,7 @@ import { DEFAULT_MODE, SESSION_MODES, type EngineSession, type RewindResult, typ
 import { TurnStatus } from "./turn-status.js";
 import { createPeerServer, PEER_SERVER } from "./peer-tools.js";
 import { sendFrame } from "./backpressure.js";
+import { governor } from "./governor.js";
 
 // Loose SDK shapes — the SDK's types are large; the spike already casts (any).
 type SdkMsg = any;
@@ -467,7 +468,7 @@ export class ClaudeSession implements EngineSession {
   isReapable(idleMs: number): boolean {
     if (this.sockets.size > 0 || this.stopped || this.busy()) return false;
     const { permissions, dialogs } = this.pending();
-    return permissions.length === 0 && dialogs.length === 0 && Date.now() - this.lastActivityMs > idleMs;
+    return permissions.length === 0 && dialogs.length === 0 && !governor.hasHeld(this.id) && Date.now() - this.lastActivityMs > idleMs;
   }
 
   // ---- input (multi-turn) --------------------------------------------------
@@ -479,6 +480,8 @@ export class ClaudeSession implements EngineSession {
   // SDK forwards {type:'image', source:{base64}} in the input stream).
   pushUser(text: string, attachmentIds: string[] = [], from?: WebSocket): void {
     if (this.stopped) return; // a frame still in flight as stop() closed the socket
+    // Automatic input for a task over its budget waits for a raise; the owner's own input (`from`) goes through (proposal 78 O1).
+    if (!from && governor.holdTurn(this.id, () => this.pushUser(text, attachmentIds))) return;
     this.lastActivityMs = Date.now();
     const imgs = attachmentIds
       .map(
@@ -903,6 +906,7 @@ export class ClaudeSession implements EngineSession {
             cost: u?.costUSD,
           });
         }
+        governor.afterTurn(this.id); // a crossed budget raises an Inbox item; the turn is never stopped (proposal 78 O1)
         if (captureNextResult) {
           captureNextResult = false;
           console.log("[limit-capture] result", JSON.stringify({ subtype: msg.subtype, is_error: msg.is_error, result: msg.result, errors: msg.errors }));

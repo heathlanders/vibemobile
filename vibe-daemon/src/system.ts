@@ -196,7 +196,7 @@ export type Sources = {
   sleep: (ms: number) => Promise<void>;
 };
 
-const realSources: Sources = {
+export const realSources: Sources = {
   read: (p) => fs.readFileSync(p, "utf8"),
   list: (d) => {
     try {
