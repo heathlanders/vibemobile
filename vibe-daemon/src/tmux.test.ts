@@ -60,6 +60,17 @@ test("tmux session: create → attach → detach (survives) → kill", { skip: !
   assert.equal(await tmux.hasSession(id), false, "killSession ends it");
 });
 
+// security.md #38: a `claude` typed into a daemon terminal must not join Claude Code's
+// cross-session messaging, so the shell starts with the CLI's switch set.
+test("tmux session shell has cross-session messaging switched off", { skip: !tmuxInstalled }, async (t) => {
+  const sock = SOCK + "-env";
+  const tmux = realTmux(sock);
+  t.after(() => execFileP("tmux", ["-L", sock, "kill-server"]).catch(() => {}));
+  await tmux.createSession("s_env", "/tmp");
+  const { stdout } = await execFileP("tmux", ["-L", sock, "show-environment", "-t", "vibe-s_env", "CLAUDE_CODE_HARBOR_KITE"]);
+  assert.equal(stdout.trim(), "CLAUDE_CODE_HARBOR_KITE=0");
+});
+
 // Proposal 69 R4: a tmux server forked by the daemon used to live in the daemon's
 // own cgroup, so `systemctl restart` (KillMode=control-group) killed every terminal.
 // Started inside its own `systemd-run --user --scope`, it outlives the service.

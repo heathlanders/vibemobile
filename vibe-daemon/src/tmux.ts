@@ -63,7 +63,9 @@ export function realTmux(socket = process.env.VIBE_TMUX_SOCKET ?? "vibe"): Tmux 
     },
 
     async createSession(id, cwd, command) {
-      const args = ["new-session", "-d", "-s", tmuxName(id), "-x", "80", "-y", "24", "-c", cwd];
+      // A `claude` typed into this shell stays off Claude Code's cross-session messaging,
+      // like the daemon's SDK sessions (security.md #38).
+      const args = ["new-session", "-d", "-s", tmuxName(id), "-x", "80", "-y", "24", "-c", cwd, "-e", "CLAUDE_CODE_HARBOR_KITE=0"];
       if (await haveUserScope()) {
         // Same contract as tmux(): a non-zero exit is not thrown (callers check hasSession).
         await execFileP("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--", "tmux", "-L", socket, ...args]).catch(() => {});
