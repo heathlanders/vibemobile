@@ -1,0 +1,22 @@
+{
+  "product": "<Product>",
+  "doc_title": "<Product> — current context",
+  "owner": "<owner first name>",
+  "collaborators": ["<role, e.g. business partner (sales)>"],
+  "ref": "origin/main",
+  "plan": "PLAN.md",
+  "proposals_index": "docs/proposals/README.md",
+  "current": "docs/context/CURRENT.md",
+  "sources": [
+    "<plan catalog / pricing code>",
+    "docs/decisions",
+    "<product guide>",
+    "PLAN.md",
+    "docs/context/business-facts.md",
+    "docs/spikes"
+  ],
+  "stale": ["<old pricing doc>"],
+  "partial": [{ "path": "<old numbers doc>", "use_for": "<one topic>", "note": "as of <date>, needs refresh" }],
+  "exclude": ["<paths with credentials, hosts or personal details>"],
+  "secret_scan": "scripts/secret-scan.sh"
+}

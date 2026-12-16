@@ -65,3 +65,6 @@ jobs:
       - run: scripts/release-test.sh
         env:
           SCRATCH_DIR: ${{ runner.temp }}
+      - run: skills/project-context/test.sh
+        env:
+          SCRATCH_DIR: ${{ runner.temp }}
