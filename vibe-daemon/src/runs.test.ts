@@ -39,6 +39,15 @@ function repo() {
   return dir;
 }
 
+// The app wires the O3 verification gate; tests that go through it need committed work and reviewers that pass.
+const passingReview = { type: "result", subtype: "success", structured_output: { verdict: "pass", findings: [] }, total_cost_usd: 0 };
+function commitWork(db: ReturnType<typeof openDb>, sessionId: string): void {
+  const wt = (db.prepare("SELECT worktree_path FROM sessions WHERE id = ?").get(sessionId) as { worktree_path: string }).worktree_path;
+  writeFileSync(join(wt, "work.txt"), "work\n");
+  git(wt, "add", "-A");
+  git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "work");
+}
+
 const brief = (o = "do it") => ({ objective: o, acceptance: "npm test passes" });
 const step = (key: string, deps: string[] = [], scope: string[] = [], extra: Partial<StepInput["brief"]> = {}): StepInput => ({
   key, title: `Step ${key}`, brief: { ...brief(`objective ${key}`), ...extra }, deps, scope,
@@ -364,10 +373,14 @@ test("REST: orchestrator flag is bearer-gated and audited; GET /runs and /runs/:
   const db = openDb(":memory:");
   const registry: ClaudeRegistry = new Map();
   const tmux: any = { hasSession: async () => true, createSession: async () => {}, killSession: async () => {} };
-  const sdk = (params: { prompt: AsyncIterable<any> }) =>
+  const sdk = (params: { prompt: any }) =>
     (async function* () {
+      if (typeof params.prompt === "string") {
+        yield passingReview; // the O3 reviewers (string prompt)
+        return;
+      }
       yield { type: "system", subtype: "init", session_id: "c1", model: "m" };
-      for await (const m of params.prompt) void m;
+      for await (const m of params.prompt) { void m; yield { type: "result", subtype: "success", total_cost_usd: 0 }; } // turns end, so the worker goes idle and can be stopped for verification
     })();
   const app = await buildApp(db, tmux, registry, sdk as any);
   const { token } = (await app.inject({ method: "POST", url: "/pair", payload: { code: createPairingCode(db), device_name: "t" } })).json();
@@ -413,6 +426,7 @@ test("REST: orchestrator flag is bearer-gated and audited; GET /runs and /runs/:
   assert.equal(typeof d.events[0].data, "object");
   assert.equal((await app.inject({ method: "GET", url: "/runs/nope", headers: auth })).statusCode, 404);
 
+  commitWork(db, a.session_id);
   completeTask(db, a.session_id, a.id, "ok");
   await onStepCompleted(db, a.id, "ok");
   assert.ok(got.some((t) => /not typed by the user/.test(t)), "orchestrator got a turn through the real wiring");
@@ -476,7 +490,7 @@ test("a run's tasks cannot be edited, reset or deleted by hand (409); the owner 
   const db = openDb(":memory:");
   const registry: ClaudeRegistry = new Map();
   const tmux: any = { hasSession: async () => true, createSession: async () => {}, killSession: async () => {} };
-  const sdk = (params: { prompt: AsyncIterable<any> }) => (async function* () { for await (const m of params.prompt) { void m; yield { type: "result", subtype: "success", total_cost_usd: 0 }; } })();
+  const sdk = (params: { prompt: any }) => (async function* () { if (typeof params.prompt === "string") { yield passingReview; return; } for await (const m of params.prompt) { void m; yield { type: "result", subtype: "success", total_cost_usd: 0 }; } })();
   const app = await buildApp(db, tmux, registry, sdk as any);
   const { token } = (await app.inject({ method: "POST", url: "/pair", payload: { code: createPairingCode(db), device_name: "t" } })).json();
   const auth = { authorization: `Bearer ${token}` };
@@ -504,6 +518,7 @@ test("a run's tasks cannot be edited, reset or deleted by hand (409); the owner 
   assert.equal((await app.inject({ method: "DELETE", url: `/tasks/${plain.id}`, headers: auth })).statusCode, 204);
 
   // Worker a finishes; the owner rejects its merge: the step fails and the dependent never starts.
+  commitWork(db, a.session_id);
   completeTask(db, a.session_id, a.id, "ok");
   await onStepCompleted(db, a.id, "ok");
   assert.equal((db.prepare("SELECT step_state FROM tasks WHERE id = ?").get(b.id) as any).step_state, "running", "b started on a's completion");

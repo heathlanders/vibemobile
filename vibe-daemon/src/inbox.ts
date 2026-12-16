@@ -37,7 +37,8 @@ export type InboxKind =
   | "ticket_auto_closed"
   | "budget_paused"
   | "headroom_wait"
-  | "run_stalled";
+  | "run_stalled"
+  | "verify_failed";
 
 export type TargetKind = "session" | "ticket" | "task" | "merge" | "system" | "run";
 
@@ -56,6 +57,7 @@ export const PUSH_KINDS: ReadonlySet<InboxKind> = new Set<InboxKind>([
   "limit_gave_up",
   "system_alert",
   "budget_paused",
+  "verify_failed",
 ]);
 
 // A permission request is denied after 120 s, so a later delivery is noise.

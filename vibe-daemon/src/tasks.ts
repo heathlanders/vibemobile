@@ -186,7 +186,9 @@ export function completeTask(db: DB, selfId: string, taskId: string, summary: st
     .run(body, new Date().toISOString(), t.id, selfId);
   if (r.changes !== 1) return { ok: false, error: "task is no longer running" };
   logEvent(db, "task.complete", null, `${selfId}:${taskId}`);
-  notify(db, { kind: "task_review", projectId: t.project_id, target: { kind: "task", id: t.id }, sessionId: selfId });
+  // A run step is verified first (proposal 78 O3): the owner hears at merge_ready or verify_failed, not here.
+  const inRun = !!db.prepare("SELECT 1 FROM tasks WHERE id = ? AND run_id IS NOT NULL").get(t.id);
+  if (!inRun) notify(db, { kind: "task_review", projectId: t.project_id, target: { kind: "task", id: t.id }, sessionId: selfId });
   return { ok: true, text: `'${t.title}' is now in review. The user will merge it and mark it done.` };
 }
 
