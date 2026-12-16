@@ -22,6 +22,7 @@ import { isNativeProvider, providerFor } from "./gateway.js";
 import { createWorktree, removeWorktree, WorktreeError } from "./worktree.js";
 import { diskGuard } from "./settings.js";
 import { sessionInQueue } from "./merge-queue.js";
+import { cancelRunsOf, onWorkerEnded } from "./runs.js";
 
 const nowIso = () => new Date().toISOString();
 // Raw row plus the camelCase limit fields the app reads (proposal 67).
@@ -83,6 +84,7 @@ export type CreateSessionInput = {
   agent?: { label: string; command: string };
   preset?: string;
   origin?: "ticket"; // Build in chat: read-only lock while in plan mode
+  stack?: string[]; // run steps (78 O2): worker branches to build on (worktree.ts)
 };
 export type CreateSessionResult =
   | { ok: true; body: { id: string; project_id: string; kind: string; title: string | null; status: string; created_at: string; model: string | null; worktree_branch: string | null } }
@@ -127,7 +129,7 @@ export async function createSession(db: DB, tmux: Tmux, input: CreateSessionInpu
   let wt: Awaited<ReturnType<typeof createWorktree>> | null = null;
   if (worktree === true) {
     try {
-      wt = await createWorktree(project.path, id);
+      wt = await createWorktree(project.path, id, input.stack);
     } catch (e) {
       return fail(400, e instanceof WorktreeError ? e.message : "could not create the worktree");
     }
@@ -370,7 +372,18 @@ export function registerSessionRoutes(app: FastifyInstance, db: DB, tmux: Tmux, 
         worktree_branch: string | null;
         base_ref: string | null;
       }[]
-    ).filter((r) => !(r.claude_session_id && running.has(r.claude_session_id)) && !sessionInQueue(db, r.id));
+    ).filter(
+      (r) =>
+        !(r.claude_session_id && running.has(r.claude_session_id)) &&
+        !sessionInQueue(db, r.id) &&
+        // Work still awaiting review, or a run step in a live run (its worktree is what dependents and the queue build on).
+        !db
+          .prepare(
+            `SELECT 1 FROM tasks t LEFT JOIN runs ru ON ru.id = t.run_id
+             WHERE t.session_id = ? AND (t.state = 'review' OR (t.run_id IS NOT NULL AND t.step_state IN ('running','completed') AND ru.state = 'running'))`,
+          )
+          .get(r.id),
+    );
     // Worktree rows: remove the checkout only if nothing would be lost (ADR 0022),
     // same rule as DELETE. A kept one stays on disk; the row still goes.
     const projectPath = (db.prepare("SELECT path FROM projects WHERE id = ?").get(project_id) as { path: string } | undefined)?.path;
@@ -405,6 +418,8 @@ export function registerSessionRoutes(app: FastifyInstance, db: DB, tmux: Tmux, 
     await tmux.killSession(id); // no-op if it wasn't a terminal
     registry.get(id)?.stop(4404, "session closed"); // stop the Agent SDK loop if it was a live claude session
     registry.delete(id);
+    onWorkerEnded(db, id); // a run step whose worker is deleted fails (runs.ts)
+    cancelRunsOf(db, id, "orchestrator deleted"); // runs this session orchestrates stop (runs.ts)
     // Its transcript .jsonl outlives the row, so remember it — else discovery
     // re-lists it on the next GET /sessions (discover.ts).
     const row = db

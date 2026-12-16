@@ -12,7 +12,7 @@ import type { DB } from "./db.js";
 import { authenticate, createPairingCode, pairDevice, recordPairFailure, logEvent, PAIR_TTL_MIN, type Device } from "./auth.js";
 import { scanProjects, upsertProjects, projectRoots } from "./scanner.js";
 import { realTmux, type Tmux } from "./tmux.js";
-import { registerSessionRoutes } from "./sessions.js";
+import { createSession, registerSessionRoutes } from "./sessions.js";
 import { registerAttachmentRoutes } from "./attachments.js";
 import { registerFileEditRoutes } from "./file-edits.js";
 import { registerSessionImageRoute } from "./session-image.js";
@@ -27,7 +27,10 @@ import { registerTicketAdminRoutes } from "./ticket-admin-routes.js";
 import { registerTicketRoutes } from "./ticket-routes.js";
 import { registerTicketOwnerRoutes } from "./ticket-owner-routes.js";
 import { registerTaskRoutes } from "./task-routes.js";
+import { registerRunRoutes } from "./run-routes.js";
+import { configureRuns } from "./runs.js";
 import { registerMergeQueueRoutes } from "./merge-queue-routes.js";
+import { bounceTask } from "./merge-queue.js";
 import { registerProjectSettingsRoutes } from "./project-settings.js";
 import { registerScaffoldRoutes } from "./scaffolds.js";
 import { registerProjectCreateRoute } from "./projects.js";
@@ -43,7 +46,7 @@ import { registerProjectFilesRoutes } from "./project-files.js";
 import { getOrStart } from "./session-ws.js";
 import { registerSpendRoutes } from "./spend.js";
 import { registerSystemRoutes } from "./system.js";
-import { registerGovernorRoutes } from "./governor.js";
+import { governor, registerGovernorRoutes } from "./governor.js";
 import { registerPlanUsageRoute } from "./usage.js";
 import type { ClaudeRegistry } from "./claude.js";
 
@@ -273,6 +276,30 @@ export async function buildApp(
   registerTicketRoutes(app, db); // ticket list/counts/detail/attachments/search for the app — /projects/:id/tickets, /tickets/* (75 Q9, G5, G9)
   registerTicketOwnerRoutes(app, db, tmux); // owner actions on tickets — /tickets/:id/{state,build,task,reply}, POST /projects/:id/tickets, /notes/:id/promote (75 Q1, Q2, Q10, Q11, G1, T2)
   registerTaskRoutes(app, db, tmux, { start: (row) => void getOrStart(registry, db, row, queryFn, streamTextFn), registry }); // swarm tasks — /projects/:id/tasks, /tasks/:id[/dispatch] (proposal 65)
+  registerRunRoutes(app, db); // orchestration runs — /runs, /runs/:id[/cancel], PUT /sessions/:id/orchestrator (proposal 78, O2)
+  configureRuns({
+    spawn: (input) => createSession(db, tmux, input, null),
+    start: (row) => void getOrStart(registry, db, row, queryFn, streamTextFn),
+    inject: (id, text) => {
+      const row = db.prepare("SELECT * FROM sessions WHERE id = ? AND kind = 'claude'").get(id) as Record<string, unknown> | undefined;
+      if (!row) return false;
+      getOrStart(registry, db, row, queryFn, streamTextFn).pushUser(text);
+      return true;
+    },
+    // A finished worker's engine is freed (it no longer counts as live); its row and worktree stay for review and merge.
+    bounceMerge: (taskId, reason) => bounceTask({ db, registry }, taskId, reason),
+    stopWorker: (id) => {
+      const s = registry.get(id);
+      if (s && !s.isReapable(0)) return false; // mid-turn or a client is attached
+      s?.stop();
+      registry.delete(id);
+      db.prepare("UPDATE sessions SET status = 'stale' WHERE id = ? AND status = 'live'").run(id); // out of the live cap; a reattach revives it
+      logEvent(db, "session.reap", null, id);
+      return true;
+    },
+    // Resource governor (78 O1): headroom + day budget; a refused step is deferred and retried by the run.
+    admit: (s) => governor.admit("run_step", { id: s.taskId }).ok,
+  });
   registerMergeQueueRoutes(app, db, { registry }); // swarm merge queue — /tasks/:id/enqueue, /projects/:id/merge-queue, /merge-queue/:id/* (ADR 0032)
   registerProjectSettingsRoutes(app, db); // GET/PUT /projects/:id/settings — merge-queue test command (ADR 0032 §5)
   registerScaffoldRoutes(app, db); // foundation templates CRUD — /scaffolds (proposal 17)

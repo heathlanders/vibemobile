@@ -37,7 +37,14 @@ function excludeWorktreeDir(projectPath: string, excludeFile: string): void {
   appendFileSync(file, `${cur && !cur.endsWith("\n") ? "\n" : ""}${line}\n`);
 }
 
-export async function createWorktree(projectPath: string, sessionId: string): Promise<Worktree> {
+const WORKER_BRANCH = /^vibe\/s_[0-9a-f]{12}$/;
+const DAEMON_ID = ["-c", "user.name=vibe-daemon", "-c", "user.email=vibe-daemon@vibe.local"];
+export const STACK_CONFLICT = "dependency branches conflict";
+
+// `stack` (run steps, proposal 78 O2): worker branches this worktree builds on. It starts on a new branch
+// from the first one's tip and merges the others in (stacked branches: the dependency's work is not merged
+// to the target yet and the owner approves merges). baseRef is then where this session's own work starts.
+export async function createWorktree(projectPath: string, sessionId: string, stack: string[] = []): Promise<Worktree> {
   assertSessionId(sessionId);
   const path = worktreePathFor(projectPath, sessionId);
   // Defence in depth: the result must sit strictly inside the project.
@@ -58,14 +65,32 @@ export async function createWorktree(projectPath: string, sessionId: string): Pr
   }
 
   const branch = branchFor(sessionId);
+  let start = "HEAD";
+  if (stack.length) {
+    if (stack.some((b) => !WORKER_BRANCH.test(b))) throw new WorktreeError("bad dependency branch");
+    try {
+      start = (await gitRun(projectPath, ["rev-parse", "--verify", "--end-of-options", `refs/heads/${stack[0]}^{commit}`])).stdout.trim();
+    } catch {
+      throw new WorktreeError("a dependency's branch is gone");
+    }
+  }
   try {
     const { stdout } = await gitRun(projectPath, ["rev-parse", "--git-path", "info/exclude"]);
     excludeWorktreeDir(projectPath, stdout.trim());
     // --no-checkout, then check out from INSIDE the worktree: gitRun's driver check must
     // see the worktree's own includes (includeIf gitdir: matches differently there).
-    await gitRun(projectPath, ["worktree", "add", "--no-checkout", "--no-track", "-b", branch, "--", path, "HEAD"], { timeout: SLOW_MS });
+    await gitRun(projectPath, ["worktree", "add", "--no-checkout", "--no-track", "-b", branch, "--", path, start], { timeout: SLOW_MS });
     try {
       await gitRun(path, ["reset", "--hard", "--quiet"], { timeout: SLOW_MS });
+      for (const other of stack.slice(1)) {
+        try {
+          await gitRun(path, [...DAEMON_ID, "merge", "--no-edit", "--no-gpg-sign", "--no-ff", "--end-of-options", `refs/heads/${other}`], { timeout: SLOW_MS });
+        } catch {
+          await gitRun(path, ["merge", "--abort"]).catch(() => {});
+          throw new WorktreeError(STACK_CONFLICT);
+        }
+      }
+      if (stack.length) baseRef = (await gitRun(path, ["rev-parse", "--verify", "HEAD"])).stdout.trim();
     } catch (e) {
       // Ours and just made: nothing in it to lose.
       await gitRun(projectPath, ["worktree", "remove", "--force", "--", path], { timeout: SLOW_MS }).catch(() => {});
@@ -73,6 +98,7 @@ export async function createWorktree(projectPath: string, sessionId: string): Pr
       throw e;
     }
   } catch (e) {
+    if (e instanceof WorktreeError) throw e;
     throw new WorktreeError(e instanceof UnsafeGitConfigError ? e.message : "could not create the worktree");
   }
   return { path, branch, baseRef, targetBranch };

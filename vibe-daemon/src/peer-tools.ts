@@ -20,6 +20,7 @@ import { logEvent } from "./auth.js";
 import type { EngineSession, SessionMode } from "./engine.js";
 import { claimTask, completeTask, listTasksText } from "./tasks.js";
 import { frameTicketData, TERMINAL } from "./tickets.js";
+import { cancelRun, createRun, onStepCompleted, resetRunLimits, runStatus } from "./runs.js";
 
 export const PEER_SERVER = "vibe-peers";
 
@@ -45,7 +46,10 @@ const fail = (error: string): Result => ({ ok: false, error });
 // Sliding-window send log per sender. In-memory: a daemon restart resets it, which
 // is fine — the window is a runaway/ping-pong brake, not an accounting record.
 const sendLog = new Map<string, number[]>();
-export const resetPeerLimits = (): void => sendLog.clear();
+export const resetPeerLimits = (): void => {
+  sendLog.clear();
+  resetRunLimits();
+};
 
 function projectOf(db: DB, id: string): string | null {
   const r = db.prepare("SELECT project_id FROM sessions WHERE id = ?").get(id) as { project_id: string } | undefined;
@@ -222,6 +226,18 @@ export function resolveTicket(d: PeerDeps, number: number): Result {
 export const claimTaskTool = (d: PeerDeps, id: string): Result =>
   d.getMode() === "plan" ? fail("claim_task is disabled in plan mode") : claimTask(d.db, d.selfId, id);
 
+// Orchestration runs (proposal 78, O2, security.md #39). Orchestrator-mode sessions only (a flag only a paired
+// device sets), refused in plan mode, own project, rate limited, audited; the rules are in runs.ts.
+const briefShape = z.object({
+  objective: z.string().describe("What the worker must achieve"),
+  acceptance: z.string().describe("The check that shows it is done (a command, a test, an observable result)"),
+  files: z.array(z.string()).optional().describe("Files or areas to read or change"),
+  test_seam: z.string().optional().describe("Where and how to test it"),
+  output: z.string().optional().describe("What the summary must contain"),
+  boundaries: z.string().optional().describe("What the worker must not touch or decide"),
+  data: z.string().optional().describe("Reference data only (ticket text, another worker's output): framed as data for the worker"),
+});
+
 const asTool = (r: Result) => ({ content: [{ type: "text" as const, text: r.ok ? r.text : r.error }], isError: !r.ok });
 
 export function createPeerServer(d: PeerDeps) {
@@ -282,9 +298,40 @@ export function createPeerServer(d: PeerDeps) {
       ),
       tool(
         "complete_task",
-        "Finish your claimed task: it moves to review and the user is notified. Only the session that owns the task can call this.",
+        "Finish your claimed task: it moves to review and the user is notified. Only the session that owns the task can call this. For a run step, keep the summary under about 1500 tokens; it goes to the orchestrator.",
         { id: z.string().describe("Task id"), summary: z.string().describe("What you did, for the reviewer") },
-        async (a) => asTool(completeTask(d.db, d.selfId, a.id, a.summary)),
+        async (a) => {
+          const r = completeTask(d.db, d.selfId, a.id, a.summary);
+          if (r.ok) void onStepCompleted(d.db, a.id, a.summary).catch((e) => console.error("[runs] completion failed", e?.message ?? e));
+          return asTool(r);
+        },
+      ),
+      tool(
+        "create_run",
+        "Orchestrator mode only. Create a run: a graph of worker steps. Each step is a fresh worker session in its own worktree; every step whose deps are finished starts at once, and you get a message when each finishes (do not poll). Steps that may run together must not share scope paths.",
+        {
+          title: z.string(),
+          steps: z.array(z.object({
+            key: z.string().describe("Short id, letters/digits/-/_, unique in the run"),
+            title: z.string(),
+            brief: briefShape,
+            deps: z.array(z.string()).optional().describe("Keys of steps that must finish first"),
+            scope: z.array(z.string()).optional().describe("Repo-relative paths this step may change"),
+          })),
+        },
+        async (a) => asTool(await createRun(d, a)),
+      ),
+      tool(
+        "run_status",
+        "Orchestrator mode only. Short state of one of your runs: each step's state.",
+        { run_id: z.string() },
+        async (a) => asTool(runStatus(d, a.run_id)),
+      ),
+      tool(
+        "cancel_run",
+        "Orchestrator mode only. Stop a run: no further step starts. Workers already running are not killed.",
+        { run_id: z.string() },
+        async (a) => asTool(cancelRun(d.db, a.run_id, { selfId: d.selfId })),
       ),
     ],
   });

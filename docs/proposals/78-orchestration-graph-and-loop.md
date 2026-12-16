@@ -190,7 +190,9 @@ obsidian-skills: not relevant.
 
 ## Decisions for the owner (before O1; O0a needs none)
 1. Reuse first (Claude workflows/`/goal` shown on the phone) vs own orchestrator: decided by O0.
+   **Decided 2026-12-16:** per the O0b spike, build our own runs (governor admission, durability); reuse `/goal` inside a step; Claude's Workflow tool only as optional in-task fan-out; a daemon-owned timer, not `/loop`.
 2. Who may spawn workers: only orchestrator-mode sessions? Any session with owner approval?
+   **Decided 2026-12-16:** orchestrator-mode sessions only, no per-spawn approval; budget caps and the governor are the brakes.
 3. Default budget per task and per day; what happens at the cap (pause, not kill).
    Governor thresholds (e.g. keep ≥ 4 GB free and swap below 50% before starting work) and
    whether terminal sessions and other services count against them.
@@ -200,7 +202,30 @@ obsidian-skills: not relevant.
    running turn. The whole box counts (system-wide /proc readings), so terminals, Docker, VMs
    and Ollama reduce headroom. Every threshold is per box via env (`VIBE_GOV_*`, `VIBE_BUDGET_*`).
 4. Autonomy ceiling: never auto-merge (today) or allow L3/L4 per project later.
+   **Decided 2026-12-16:** never auto-merge today; design so a project can later opt in to auto-merge after tests and reviewers pass (O8); default off. Nothing is built for it in O2.
 5. Is Claude Projects (cloud, transcripts to Anthropic) acceptable for some projects?
 6. Throughput vs hardware: the 4-core CPU caps heavy jobs at ≈2. Biggest levers, cheapest
    first: CI offload for tests; stop idle Docker stacks / the VM during runs; a self-hosted CI
    runner or second machine; a CPU/board upgrade. Which are acceptable?
+   **Decided 2026-12-16:** all four levers accepted (CI offload for tests, pausing idle Docker stacks/VM during runs, a self-hosted runner or second box, a CPU upgrade); they belong to O1b and ops.
+
+## What shipped (O2)
+
+Runs as a dependency graph of swarm tasks: `runs` and `run_events` tables, run columns on `tasks`, an
+`orchestrator` flag on `sessions` (set only by `PUT /sessions/:id/orchestrator`), peer tools `create_run` /
+`run_status` / `cancel_run`, a brief template (structured assignment, fixed DATA marker, framed data), a scheduler
+that starts every ready step as a fresh worktree worker in the orchestrator's mode, a completion callback that
+injects a data-framed notice into the orchestrator, failure propagation, and `GET /runs[/:id]`. One function,
+`startStep` in `runs.ts`, starts every step; its `admit` seam calls O1's `governor.admit` (headroom + day budget); a refused step is deferred and retried every 30 s. The verification
+gate (O3) goes in `onStepCompleted`. Docs: [session-rest.md](../protocols/session-rest.md#orchestration-runs),
+[30](30-session-peer-tools.md#orchestration-run-tools-proposal-78-o2), [security.md](../security.md) #39.
+
+**O2 review round 1.** A dependent step builds on its dependencies' unmerged work with **stacked branches**: its
+worktree branches from the first dependency's worker branch tip and merges the others in (conflict = step failed,
+"dependency branches conflict"); each `step_started` event records `base` and `stacked_on`. Since the dependent holds
+its ancestors' commits, their leases no longer block it; the merge queue lands the dependency first and rebases the
+dependent past it (test in `merge-queue.test.ts`). A run's tasks are read-only to the task REST (409); the owner
+rejecting a merge fails the step; a run is cancelled when its orchestrator flag goes off or its session is deleted.
+A deferred step tells the orchestrator and, after 10 minutes, raises a `run_stalled` Inbox item. Steps start one per
+admit check (2 s apart); a finished worker's engine is stopped (row set `stale`, worktree kept); a restart marks
+running runs failed ("daemon restarted"; resume is O9).

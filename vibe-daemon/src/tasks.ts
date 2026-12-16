@@ -96,19 +96,32 @@ type Reserved = { ok: true; task: TaskRow } | { ok: false; error: string };
 // ready, deps done, no overlapping running|review task, VIBE_SWARM_MAX. better-sqlite3
 // transactions are synchronous, so two callers cannot interleave; the UPDATE's
 // `WHERE state='ready'` is the second guard.
-export function reserveTask(db: DB, taskId: string, sessionId: string | null): Reserved {
+//
+// Run steps (proposal 78, O2) belong to their run: only the run's scheduler starts them
+// (`opts.run`), and there a dependency in `review` counts as finished (the run's own
+// completion) and its lease, and its ancestors', does not block the dependent.
+export function reserveTask(db: DB, taskId: string, sessionId: string | null, opts: { run?: boolean } = {}): Reserved {
   return db.transaction((): Reserved => {
     const t = getTask(db, taskId);
     if (!t) return { ok: false, error: "no such task" };
+    const runId = (db.prepare("SELECT run_id FROM tasks WHERE id = ?").get(taskId) as { run_id: string | null }).run_id;
+    if (runId && !opts.run) return { ok: false, error: "task belongs to a run: the run starts it" };
     if (t.state !== "ready") return { ok: false, error: `task is ${t.state}, not ready` };
+    const ancestors = new Set<string>();
+    const walk = (ids: string[]) => {
+      for (const d of ids) if (!ancestors.has(d)) { ancestors.add(d); walk(getTask(db, d)?.deps ?? []); }
+    };
+    if (opts.run) walk(t.deps);
     for (const d of t.deps) {
       const dep = getTask(db, d);
-      if (dep && dep.state !== "done") return { ok: false, error: `blocked by dependency '${dep.title}' (${dep.id}), which is ${dep.state}` };
+      const finished = dep?.state === "done" || (opts.run === true && dep?.state === "review");
+      if (dep && !finished) return { ok: false, error: `blocked by dependency '${dep.title}' (${dep.id}), which is ${dep.state}` };
     }
     const held = db
       .prepare(`SELECT ${COLS} FROM tasks WHERE project_id = ? AND state IN ('running','review') AND id != ?`)
       .all(t.project_id, t.id)
-      .map(toTask);
+      .map(toTask)
+      .filter((h) => !ancestors.has(h.id));
     const clash = held.find((h) => scopesOverlap(h.scope, t.scope));
     if (clash) return { ok: false, error: `scope overlaps task '${clash.title}' (${clash.id}), which is ${clash.state}` };
     const running = held.filter((h) => h.state === "running");

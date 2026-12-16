@@ -23,6 +23,7 @@ import { pathInRoots } from "./paths.js";
 import { withProjectLock } from "./project-lock.js";
 import { getTestCommand, resolveRunner, runnerPath } from "./project-settings.js";
 import { broadcastTaskDone, getTask } from "./tasks.js";
+import { onStepRejected } from "./runs.js";
 
 export type MergeRegistry = Map<string, { pushUser(text: string): void }>;
 export type Deps = { db: DB; registry: MergeRegistry; governor?: Governor };
@@ -73,6 +74,14 @@ export const sessionInQueue = (db: DB, sessionId: string): boolean =>
   !!db.prepare(`SELECT 1 FROM merge_queue WHERE session_id = ? AND state IN (${activeSql})`).get(sessionId);
 export const taskInQueue = (db: DB, taskId: string): boolean =>
   !!db.prepare(`SELECT 1 FROM merge_queue WHERE task_id = ? AND state IN (${activeSql})`).get(taskId);
+
+/** Bounce a task's active queue items (not one already `merging`) with `reason`; the owner is not pushed (their own action caused it). */
+export function bounceTask(deps: Deps, taskId: string, reason: string): void {
+  for (const item of deps.db.prepare("SELECT * FROM merge_queue WHERE task_id = ? AND state IN (" + inSql(BOUNCEABLE) + ")").all(taskId) as ItemRow[]) {
+    bounce(deps, item, reason, "", {}, BOUNCEABLE, false);
+    kick(deps, item.project_id);
+  }
+}
 
 const mergeDir = (): string | null => {
   const d = process.env.VIBE_MERGE_DIR;
@@ -404,6 +413,7 @@ export function reject(deps: Deps, itemId: string, deviceId: string | null): Out
   bounce(deps, item, "rejected from the phone", "", {}, ["queued", "awaiting_approval"], false); // guarded UPDATE: a merging item is not touched; the owner's own action, so no inbox row
   kick(deps, item.project_id);
   const now = getItem(deps.db, itemId)!;
+  if (now.state === "bounced") onStepRejected(deps.db, item.task_id); // a run step: its dependents must not wait for work the owner refused (runs.ts)
   return now.state === "bounced" ? { ok: true, value: toView(now) } : fail(409, `item is ${now.state}`);
 }
 

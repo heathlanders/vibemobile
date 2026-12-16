@@ -36,9 +36,10 @@ export type InboxKind =
   | "ticket_confirmed"
   | "ticket_auto_closed"
   | "budget_paused"
-  | "headroom_wait";
+  | "headroom_wait"
+  | "run_stalled";
 
-export type TargetKind = "session" | "ticket" | "task" | "merge" | "system";
+export type TargetKind = "session" | "ticket" | "task" | "merge" | "system" | "run";
 
 // Push kinds (also shown in the feed). Everything else in InboxKind is feed-only.
 export const PUSH_KINDS: ReadonlySet<InboxKind> = new Set<InboxKind>([

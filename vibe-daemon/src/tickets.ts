@@ -288,7 +288,7 @@ export function frameTicketData(body: string, what = "ticket data"): string {
   );
 }
 
-const KEEP_NL_INVISIBLE = new RegExp(INVISIBLE.source.replace("\\u0000-\\u001f", "\\u0000-\\u0008\\u000b-\\u001f"), "gu");
+export const KEEP_NL_INVISIBLE = new RegExp(INVISIBLE.source.replace("\\u0000-\\u001f", "\\u0000-\\u0008\\u000b-\\u001f"), "gu");
 
 export const AUTO_CLOSE_MS = 3 * 24 * 3600_000;
 
