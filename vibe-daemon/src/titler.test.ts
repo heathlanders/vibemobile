@@ -213,6 +213,7 @@ test("refine replaces the heuristic and re-emits, in an isolated tool-less call"
   assert.deepEqual(opts.tools, []); // no filesystem, no shell
   assert.equal(opts.maxTurns, 1);
   assert.equal(opts.persistSession, false); // no transcript → never listed as a session
+  assert.equal(opts.env.CLAUDE_CODE_HARBOR_KITE, "0"); // no cross-session messaging (security.md #38)
   assert.equal(opts.cwd, "/tmp/vibemobile");
   assert.notEqual(opts.permissionMode, "bypassPermissions");
   assert.ok(String(calls[0].prompt).includes("the titles of our sessions"));

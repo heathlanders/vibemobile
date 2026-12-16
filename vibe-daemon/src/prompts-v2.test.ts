@@ -91,6 +91,7 @@ test("improvePrompt runs locked down (no tools/settings/MCP) and strips a code f
   assert.deepEqual([opts.tools, opts.allowedTools, opts.settingSources, opts.mcpServers, opts.maxTurns], [[], [], [], {}, 1]);
   assert.equal(opts.permissionMode, "default");
   assert.equal(opts.persistSession, false);
+  assert.equal(opts.env.CLAUDE_CODE_HARBOR_KITE, "0"); // no cross-session messaging (security.md #38)
 
   const empty = (() => (async function* () {})()) as any;
   await assert.rejects(improvePrompt("x", "/tmp", empty), /no rewrite/);
