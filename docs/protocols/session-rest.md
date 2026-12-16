@@ -297,6 +297,46 @@ CPU hwmon sensor. `net` holds byte counters since boot for real interfaces
 (`lo`, `veth*`, `br-*`, `docker*`, `virbr*` dropped); the client turns two polls
 into rates.
 
+## GET /governor
+
+Resource governor read model ([proposal 78](../proposals/78-orchestration-graph-and-loop.md) O1).
+Bearer-gated like every route. Byte fields are bytes; nothing here carries prompt text.
+
+```json
+{ "enabled": true,
+  "readings": { "memTotal": 33591689216, "memAvailable": 8095064064, "swapUsedPct": 14.8,
+                "memPsi": 0, "cpuPsi": 9.44,
+                "cgroup": { "current": 5577478144, "high": 11811160064 }, "cgroupPct": 47 },
+  "thresholds": { "minAvailGb": 4, "maxSwapPct": 50, "maxMemPsi": 20, "heavySlots": 2,
+                  "taskUsd": 5, "dayUsd": 40, "cgroupPct": 90 },
+  "headroom": { "ok": true, "reasons": [] },
+  "heavy": { "used": 0, "total": 2, "waiting": 0 },
+  "queue": [ { "kind": "heavy", "since": "2026-12-16T12:00:00.000Z" } ],
+  "spend": { "day": { "spentUsd": 3.2, "capUsd": 40, "paused": false },
+             "pausedTasks": [ { "taskId": "…", "spentUsd": 5.2, "capUsd": 5 } ] } }
+```
+
+A reading the box cannot give (`null`: no PSI, no cgroup v2, no swap) is ignored, never blocking.
+`headroom.ok` is false when available memory, swap, memory PSI (`some avg10`) or the daemon's
+cgroup (≥ 90% of `memory.high`) is over its limit, or the day budget is reached; `reasons` says
+which. `cpuPsi` is shown, not gating. Thresholds come from env: `VIBE_GOV_MIN_AVAIL_GB` (4),
+`VIBE_GOV_MAX_SWAP_PCT` (50), `VIBE_GOV_MAX_MEM_PSI` (20), `VIBE_GOV_HEAVY_SLOTS` (2),
+`VIBE_BUDGET_TASK_USD` (5), `VIBE_BUDGET_DAY_USD` (40). The day is the box's local calendar day.
+
+`POST /governor/budget` raises a cap: `{scope:"day", usd}` (today only) or
+`{scope:"task", taskId, usd}` (stored on the task). `usd` must be above the current cap, else
+`400`; an unknown task is `404`. Returns `{ok, scope, capUsd, spentUsd, paused}`. A raise that
+clears the cap resolves the `budget_paused` Inbox item and resumes held input / queued starts.
+Audited as `governor.budget_raise`.
+
+Where the governor gates (automatic starts only; the owner's own starts are never blocked):
+scheduled runs wait (`waiting: …` status, retried each tick), continue-after-limit retries next
+tick, `POST /tasks/:id/dispatch` answers `503 {error, reason, retry:true}` with `Retry-After: 30`,
+and the merge queue's test run waits for a heavy slot. `POST /sessions` may add
+`headroom:{ok:false, reasons}` to its `201` body when the box is short; the session still starts.
+Audit kinds: `governor.low_headroom`, `governor.start_queued`, `governor.reap`,
+`governor.pause_task`, `governor.pause_day`, `governor.queue_dropped`, `task.dispatch_refused`.
+
 ## GET /presets
 
 Agent CLIs (ADR 0016) installed on the server, ids + labels only:
