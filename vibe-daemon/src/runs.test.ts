@@ -380,7 +380,7 @@ test("REST: orchestrator flag is bearer-gated and audited; GET /runs and /runs/:
         return;
       }
       yield { type: "system", subtype: "init", session_id: "c1", model: "m" };
-      for await (const m of params.prompt) void m;
+      for await (const m of params.prompt) { void m; yield { type: "result", subtype: "success", total_cost_usd: 0 }; } // turns end, so the worker goes idle and can be stopped for verification
     })();
   const app = await buildApp(db, tmux, registry, sdk as any);
   const { token } = (await app.inject({ method: "POST", url: "/pair", payload: { code: createPairingCode(db), device_name: "t" } })).json();

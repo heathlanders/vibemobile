@@ -57,7 +57,9 @@ export type VerifyInput = {
 export type VerifyOutcome =
   | { kind: "pass"; costUsd: number }
   | { kind: "fail"; costUsd: number; testTail: string; findings: Finding[]; reason: string }
-  | { kind: "incomplete"; costUsd: number; reason: string; budget: boolean };
+  | { kind: "incomplete"; costUsd: number; reason: string; budget: boolean }
+  /** The branch moved while it was being verified: the result says nothing about the new commit. */
+  | { kind: "moved"; costUsd: number };
 
 // ---- config (env) ----------------------------------------------------------------------------
 
@@ -126,29 +128,64 @@ function recordSpend(db: DB, sessionId: string, msg: any): number {
 
 const READ_TOOLS = ["Read", "Grep", "Glob"];
 
-/** canUseTool for a reviewer: Read, Grep and Glob inside the worktree, nothing else. */
-export function readOnlyGuard(cwd: string) {
-  const root = realpathSync(cwd);
-  const deny = (message: string) => ({ behavior: "deny" as const, message });
-  const inside = (p: string): boolean => {
-    const abs = resolve(root, p);
-    let real = abs;
-    try {
-      real = realpathSync(abs); // a symlink out of the checkout is out
-    } catch {
-      /* does not exist: the lexical path is all there is */
-    }
-    const rel = relative(root, real);
+/** Why a reviewer's tool call is refused, or null when it may run: Read/Grep/Glob inside the allowed roots, never under .git. */
+function denyReason(roots: string[], tool: string, input: Record<string, unknown>): string | null {
+  if (tool === "StructuredOutput") return null; // the SDK's own tool for the json_schema answer: touches no file
+  if (!READ_TOOLS.includes(tool)) return `${tool} is not available: this review is read-only`;
+  const p = tool === "Read" ? input.file_path : input.path;
+  if (p !== undefined && (typeof p !== "string" || p.includes("\0"))) return "bad path";
+  const abs = resolve(roots[0], typeof p === "string" ? p : ".");
+  let real = abs;
+  try {
+    real = realpathSync(abs); // a symlink out of the checkout is out
+  } catch {
+    /* does not exist: the lexical path is all there is */
+  }
+  for (const candidate of [abs, real]) {
+    if (candidate.split(/[\\/]/).includes(".git")) return "the .git directory is not readable";
+  }
+  const inRoot = roots.some((r) => {
+    const rel = relative(r, real);
     return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-  };
-  return async (tool: string, input: Record<string, unknown>) => {
-    if (!READ_TOOLS.includes(tool)) return deny(`${tool} is not available: this review is read-only`);
-    const p = tool === "Read" ? input.file_path : input.path;
-    if (p !== undefined && (typeof p !== "string" || !inside(p))) return deny("path is outside the repository checkout");
-    if (tool === "Glob" && typeof input.pattern === "string" && (isAbsolute(input.pattern) || input.pattern.split(/[\\/]/).includes(".."))) {
-      return deny("glob pattern must stay inside the repository checkout");
+  });
+  if (!inRoot) return "path is outside the repository checkout";
+  if (tool === "Glob" && typeof input.pattern === "string" && (isAbsolute(input.pattern) || input.pattern.split(/[\\/]/).includes(".."))) {
+    return "glob pattern must stay inside the repository checkout";
+  }
+  return null;
+}
+
+function allowedRoots(cwd: string, projectPath?: string): string[] {
+  const roots = [realpathSync(cwd)];
+  if (projectPath) {
+    try {
+      roots.push(realpathSync(resolve(projectPath, "docs"))); // the project's docs, which the standards reviewer is routed to
+    } catch {
+      /* no docs dir */
     }
-    return { behavior: "allow" as const, updatedInput: input };
+  }
+  return roots;
+}
+
+/** canUseTool for a reviewer: the second layer. */
+export function readOnlyGuard(cwd: string, projectPath?: string) {
+  const roots = allowedRoots(cwd, projectPath);
+  return async (tool: string, input: Record<string, unknown>) => {
+    const why = denyReason(roots, tool, input);
+    return why ? { behavior: "deny" as const, message: why } : { behavior: "allow" as const, updatedInput: input };
+  };
+}
+
+/**
+ * PreToolUse hook for a reviewer: the first layer, which runs before the CLI's allow rules (the ticketPlanHook
+ * pattern in claude.ts). Returns {} or a deny, never an allow.
+ */
+export function readOnlyHook(cwd: string, projectPath?: string) {
+  const roots = allowedRoots(cwd, projectPath);
+  return async (input: { tool_name?: unknown; tool_input?: unknown }): Promise<Record<string, unknown>> => {
+    const ti = input?.tool_input && typeof input.tool_input === "object" ? (input.tool_input as Record<string, unknown>) : {};
+    const why = typeof input?.tool_name === "string" ? denyReason(roots, input.tool_name, ti) : "unknown tool";
+    return why ? { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: why } } : {};
   };
 }
 
@@ -217,19 +254,50 @@ function parseVerdicts(v: any): Verdicts | null {
   return { results };
 }
 
-type Asked<T> = { ok: true; value: T } | { ok: false; why: "budget" | "unreadable" };
+/** The locked-down SDK options of every reviewer and disprover query (exported so the real-SDK check uses the same ones). */
+export function reviewerOptions(i: Pick<VerifyInput, "worktree" | "projectPath">, system: string, schema: object, budgetUsd: number, ac: AbortController): Record<string, unknown> {
+  return {
+    ...(process.env.VIBE_VERIFY_MODEL ? { model: process.env.VIBE_VERIFY_MODEL } : {}),
+    ...(effort() ? { effort: effort() } : {}),
+    systemPrompt: system, // a plain string replaces the claude_code preset
+    settingSources: [], // no ~/.claude, project settings, CLAUDE.md or hooks
+    tools: READ_TOOLS, // the restriction; the hook and canUseTool below also bound the paths and deny the rest
+    skills: [],
+    plugins: [],
+    mcpServers: {},
+    strictMcpConfig: true,
+    maxTurns: maxTurns(),
+    maxBudgetUsd: budgetUsd,
+    outputFormat: { type: "json_schema", schema },
+    persistSession: false,
+    includePartialMessages: false,
+    permissionMode: "default", // never bypassPermissions (security.md)
+    // Deny-only hook first (it runs before the CLI's allow rules), canUseTool as the second layer.
+    hooks: { PreToolUse: [{ hooks: [readOnlyHook(i.worktree, i.projectPath)] }] },
+    canUseTool: readOnlyGuard(i.worktree, i.projectPath),
+    cwd: i.worktree,
+    env: sessionEnv(),
+    abortController: ac,
+  };
+}
+
+type Asked<T> ={ ok: true; value: T } | { ok: false; why: "budget" | "unreadable" };
 
 class Run {
   cost = 0;
   constructor(readonly env: VerifyEnv, readonly i: VerifyInput) {}
 
+  /** What the task and the day can still pay for. */
   left(): number {
     const t = taskSpend(this.i.db, this.i.taskId);
-    return t.cap - t.spent;
+    return Math.min(t.cap - t.spent, governor.dayCap(this.i.db) - daySpend(this.i.db, Date.now()));
   }
 
-  /** One fresh read-only query, asked at most twice when its output is unreadable. Never reads worker output. */
-  async ask<T>(system: string, prompt: string, schema: object, parse: (v: unknown) => T | null): Promise<Asked<T>> {
+  /**
+   * One fresh read-only query, asked at most twice when its output is unreadable. Never reads worker output.
+   * `share` of what is left may be spent on it: parallel reviewers take half each, the disprover the rest.
+   */
+  async ask<T>(system: string, prompt: string, schema: object, parse: (v: unknown) => T | null, share = 1): Promise<Asked<T>> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const left = this.left();
       if (left <= 0) return { ok: false, why: "budget" };
@@ -240,27 +308,7 @@ class Run {
       try {
         const q = (this.env.queryFn ?? (sdkQuery as unknown as QueryFn))({
           prompt,
-          options: {
-            ...(process.env.VIBE_VERIFY_MODEL ? { model: process.env.VIBE_VERIFY_MODEL } : {}),
-            ...(effort() ? { effort: effort() } : {}),
-            systemPrompt: system, // a plain string replaces the claude_code preset
-            settingSources: [], // no ~/.claude, project settings, CLAUDE.md or hooks
-            tools: READ_TOOLS, // the restriction; canUseTool below also bounds the paths and denies the rest
-            skills: [],
-            plugins: [],
-            mcpServers: {},
-            strictMcpConfig: true,
-            maxTurns: maxTurns(),
-            maxBudgetUsd: left,
-            outputFormat: { type: "json_schema", schema },
-            persistSession: false,
-            includePartialMessages: false,
-            permissionMode: "default", // never bypassPermissions (security.md)
-            canUseTool: readOnlyGuard(this.i.worktree),
-            cwd: this.i.worktree,
-            env: sessionEnv(),
-            abortController: ac,
-          },
+          options: reviewerOptions(this.i, system, schema, left * share, ac),
         });
         for await (const msg of q) if (msg?.type === "result") result = msg;
       } catch {
@@ -339,15 +387,25 @@ export async function verifyWork(env: VerifyEnv, i: VerifyInput): Promise<Verify
 
   // 0. The branch must hold the work: uncommitted changes would be tested but never merged.
   let diff: string;
+  let verified = "";
   try {
     if ((await git(["status", "--porcelain", "--ignore-submodules=all"])).trim()) {
       return failed([fileFinding("gate", "the worktree has uncommitted changes", "commit the work before calling complete_task")], "uncommitted changes");
     }
     if (!i.base || !/^[0-9a-f]{40}$/.test(i.base) || !i.branch.startsWith("vibe/")) return incomplete("the step has no recorded base commit");
-    diff = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", `${i.base}..refs/heads/${i.branch}`, "--"]);
+    // Pin the commit under review: tests and reviewers see exactly this sha, and it is re-checked at the end.
+    verified = (await git(["rev-parse", "--verify", `refs/heads/${i.branch}`])).trim();
+    diff = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", `${i.base}..${verified}`, "--"]);
   } catch (e) {
     return incomplete(`could not read the worktree: ${short((e as Error)?.message, 200)}`);
   }
+  const moved = async (): Promise<boolean> => {
+    try {
+      return (await git(["rev-parse", "--verify", `refs/heads/${i.branch}`])).trim() !== verified;
+    } catch {
+      return true;
+    }
+  };
   if (!diff.trim()) return failed([fileFinding("gate", "the branch has no changes against its base", "nothing was committed")], "empty diff");
 
   // 1. Tests, in the worker's worktree, in a heavy slot.
@@ -378,7 +436,7 @@ export async function verifyWork(env: VerifyEnv, i: VerifyInput): Promise<Verify
     { source: "spec" as const, system: `${RULES}\n\n${SPEC_AXIS}`, prompt: ["Review this change on the SPEC axis.", ...common].join("\n\n") },
     { source: "standards" as const, system: `${RULES}\n\n${STANDARDS_AXIS}`, prompt: ["Review this change on the STANDARDS axis.", ...common, standardsExtra].join("\n\n") },
   ];
-  const asked = await Promise.all(reviewers.map((r) => run.ask(r.system, r.prompt, REVIEW_SCHEMA, parseReview)));
+  const asked = await Promise.all(reviewers.map((r) => run.ask(r.system, r.prompt, REVIEW_SCHEMA, parseReview, 0.5)));
   if (asked.some((a) => !a.ok && a.why === "budget")) return incomplete("the task budget ran out during verification", true);
 
   const findings: Finding[] = [];
@@ -412,8 +470,8 @@ export async function verifyWork(env: VerifyEnv, i: VerifyInput): Promise<Verify
     if (!d.ok && d.why === "budget") return incomplete("the task budget ran out during verification", true);
     toCheck.forEach((f, n) => {
       const r = d.ok ? d.value.results.find((x) => x.index === n) : undefined;
-      // No answer for a finding is not a rejection: it stays in play.
-      f.judgement = r?.judgement ?? "needs_validation";
+      // The disprover can only clear a finding by saying so: no answer, an error or unreadable output leaves it confirmed.
+      f.judgement = r?.judgement ?? "confirmed";
       f.reason = r?.reason ?? (d.ok ? "the disprover gave no answer for this finding" : "the disprover output was unreadable");
     });
   }
@@ -424,5 +482,7 @@ export async function verifyWork(env: VerifyEnv, i: VerifyInput): Promise<Verify
     cycle: i.cycle,
     findings: findings.slice(0, MAX_FINDINGS).map((f) => ({ source: f.source, severity: f.severity, file: f.file, line: f.line, claim: short(f.claim, 300), evidence: short(f.evidence, 300), judgement: f.judgement, reason: short(f.reason, 300) })),
   });
+  // The commit that was verified must be the one that gets queued.
+  if (await moved()) return { kind: "moved", costUsd: run.cost };
   return blocking.length ? failed(blocking, `${blocking.length} confirmed finding(s)`) : { kind: "pass", costUsd: run.cost };
 }

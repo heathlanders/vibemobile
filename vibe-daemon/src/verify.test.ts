@@ -12,13 +12,14 @@ const ROOT = mkdtempSync(join(tmpdir(), "vibe-verify-"));
 process.env.VIBE_PROJECT_ROOTS = ROOT;
 process.env.VIBE_CLAUDE_PROJECTS_DIR = "/nonexistent/vibe-test-claude-projects";
 process.env.VIBE_RUN_START_GAP_MS = "5";
+process.env.VIBE_VERIFY_RETIRE_POLL_MS = "5";
 
 import { openDb } from "./db.js";
 import { createSession } from "./sessions.js";
 import { completeTask, insertTask } from "./tasks.js";
 import { resetPeerLimits } from "./peer-tools.js";
-import { configureRuns, createRun, onStepCompleted, runDetail, sweepRuns, type StepInput } from "./runs.js";
-import { readOnlyGuard, reviewBrief } from "./verify.js";
+import { cancelRun, configureRuns, createRun, onStepCompleted, runDetail, sweepRuns, type StepInput } from "./runs.js";
+import { readOnlyGuard, readOnlyHook, reviewBrief } from "./verify.js";
 import type { TestRun } from "./merge-queue.js";
 
 const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, stdio: "pipe" }).toString();
@@ -53,6 +54,9 @@ async function setup(opts: { tests?: boolean } = {}) {
     tests: { ok: true, code: 0, timedOut: false, output: "all good" } as TestRun,
     testRuns: 0,
     reply: (_kind: string): Reply => ({ structured: clean, cost: 0.01 }),
+    stop: (_id: string) => true, // stopWorker: false while the worker is busy
+    onQuery: (_kind: string) => {}, // runs as a reviewer query starts
+    stopCalls: 0,
   };
   const kindOf = (o: any) => (/axis is SPEC/.test(o.systemPrompt) ? "spec" : /axis is STANDARDS/.test(o.systemPrompt) ? "standards" : "disprover");
   configureRuns({
@@ -60,12 +64,14 @@ async function setup(opts: { tests?: boolean } = {}) {
     start: () => {},
     inject: (id, text) => (injected.push({ id, text }), true),
     admit: () => true,
+    stopWorker: (id) => (ctl.stopCalls++, ctl.stop(id)),
     enqueueMerge: async (id) => (enqueued.push(id), null),
     verify: {
       runTests: async () => (ctl.testRuns++, ctl.tests),
       queryFn: ({ prompt, options }: { prompt: string; options: any }) => {
         const kind = kindOf(options);
         queries.push({ kind, prompt, options });
+        ctl.onQuery(kind);
         const r = ctl.reply(kind);
         return (async function* () {
           if (r === "throw") throw new Error("boom");
@@ -350,4 +356,108 @@ test("identical file + claim findings from both reviewers reach the disprover on
   const list = s.queries.find((q) => q.kind === "disprover")!.prompt;
   assert.equal(list.split('"index"').length - 1, 1);
   assert.equal(s.step().step_state, "completed");
+});
+
+test("a disprover that fails or is unreadable cannot clear a finding: it stays confirmed and the step does not complete", async () => {
+  for (const bad of ["throw", { structured: { nonsense: 1 } }, { structured: { results: [] } }] as Reply[]) {
+    const s = await setup();
+    s.commit();
+    s.ctl.reply = (kind) => (kind === "disprover" ? bad : { structured: { verdict: "fail", findings: [kind === "spec" ? finding("medium", "needs a check") : finding("low", "nit")] } });
+    await s.finish();
+    assert.equal(s.step().step_state, "running", JSON.stringify(bad));
+    assert.equal(s.enqueued.length, 0);
+    assert.equal((runDetail(s.db, s.rid) as any).steps[0].verification.findings.find((f: any) => f.claim === "needs a check").judgement, "confirmed");
+  }
+});
+
+test("reviewer queries carry a deny-only PreToolUse hook as well as canUseTool", async () => {
+  const s = await setup();
+  const wt = s.commit();
+  await s.finish();
+  for (const q of s.queries) {
+    const hook = q.options.hooks.PreToolUse[0].hooks[0];
+    assert.equal(typeof q.options.canUseTool, "function");
+    assert.deepEqual(await hook({ tool_name: "Read", tool_input: { file_path: join(wt, "a.txt") } }), {}, "pass-through, never an allow");
+    const bash = await hook({ tool_name: "Bash", tool_input: { command: "ls" } });
+    assert.equal(bash.hookSpecificOutput.permissionDecision, "deny");
+  }
+});
+
+test("read-only guard: symlinks resolve, .git is denied, the project's docs are allowed", async () => {
+  const dir = repo();
+  const project = repo();
+  mkdirSync(join(project, "docs"));
+  writeFileSync(join(project, "docs", "guide.md"), "g");
+  const out = mkdtempSync(join(tmpdir(), "vibe-outside-"));
+  writeFileSync(join(out, "secret"), "s");
+  symlinkSync(join(out, "secret"), join(dir, "link"));
+  symlinkSync(join(dir, ".git", "config"), join(dir, "gitlink"));
+  const hook = readOnlyHook(dir, project);
+  const decision = async (tool: string, ti: Record<string, unknown>) => ((await hook({ tool_name: tool, tool_input: ti })) as any).hookSpecificOutput?.permissionDecision ?? "pass";
+  assert.equal(await decision("Read", { file_path: join(dir, "link") }), "deny", "symlink to a file outside the repo");
+  assert.equal(await decision("Read", { file_path: join(dir, "gitlink") }), "deny", "symlink into .git");
+  assert.equal(await decision("Read", { file_path: join(dir, ".git", "config") }), "deny");
+  assert.equal(await decision("Grep", { pattern: "x", path: ".git" }), "deny");
+  assert.equal(await decision("Read", { file_path: join(project, "docs", "guide.md") }), "pass", "the project's docs");
+  assert.equal(await decision("Read", { file_path: join(project, "a.txt") }), "deny", "the rest of the project checkout is not the reviewed tree");
+  assert.equal(await decision("Read", { file_path: join(dir, "a.txt") }), "pass");
+  assert.equal(await decision("StructuredOutput", { verdict: "pass" }), "pass", "the SDK's own answer tool must not be denied");
+  const g = readOnlyGuard(dir, project);
+  assert.equal((await g("Read", { file_path: join(dir, ".git", "HEAD") })).behavior, "deny");
+});
+
+test("the branch moving during verification is not a failed cycle: it re-verifies the new commit", async () => {
+  const s = await setup();
+  s.commit();
+  let moved = false;
+  s.ctl.onQuery = () => {
+    if (!moved) {
+      moved = true;
+      s.commit("sneaky.txt", "late\n"); // the branch moves while the reviewers work
+    }
+  };
+  await s.finish();
+  assert.equal(s.step().step_state, "completed");
+  assert.deepEqual(s.events("verify_started").map((e) => e.cycle), [1], "no extra cycle counted");
+  const res = s.events("verify_result");
+  assert.equal(res[0].decision, "moved");
+  assert.equal(res[0].reason, "branch moved during verification");
+  assert.equal(res.at(-1).decision, "pass");
+  assert.ok(s.queries.at(-1)!.prompt.includes("sneaky.txt"), "the last verification saw the new commit");
+});
+
+test("the worker's engine is stopped, and waited for, before the reviewers start", async () => {
+  const s = await setup();
+  s.commit();
+  let busy = 3;
+  s.ctl.stop = () => --busy <= 0;
+  const before = s.ctl.stopCalls;
+  s.ctl.onQuery = () => assert.ok(busy <= 0, "no reviewer while the worker is still running");
+  await s.finish();
+  assert.ok(s.ctl.stopCalls - before >= 3);
+  assert.equal(s.step().step_state, "completed");
+});
+
+test("reviewers each get half of what the task and day can spend; the disprover the remainder", async () => {
+  const s = await setup();
+  s.commit();
+  s.ctl.reply = (kind) => (kind === "spec" ? { structured: { verdict: "fail", findings: [finding("high")] }, cost: 0.5 } : kind === "disprover" ? { structured: { results: [{ index: 0, judgement: "rejected", reason: "r" }] } } : { structured: clean, cost: 0.5 });
+  await s.finish();
+  const cap = 5; // default task budget
+  const budgets = Object.fromEntries(s.queries.map((q) => [q.kind, q.options.maxBudgetUsd]));
+  assert.ok(Math.abs(budgets.spec - cap / 2) < 1e-9 && Math.abs(budgets.standards - cap / 2) < 1e-9, JSON.stringify(budgets));
+  assert.ok(Math.abs(budgets.disprover - (cap - 1)) < 1e-9, "the disprover gets what is left after the reviewers' $1");
+});
+
+test("a run cancelled while verification runs: the result is recorded, nothing is injected or enqueued", async () => {
+  const s = await setup();
+  s.commit();
+  s.ctl.onQuery = () => cancelRun(s.db, s.rid, { selfId: "orch" });
+  s.ctl.reply = () => ({ structured: { verdict: "fail", findings: [] } }); // would be a failed cycle
+  const injectedBefore = s.injected.length;
+  await s.finish();
+  assert.equal(s.injected.length, injectedBefore, "no feedback to the worker");
+  assert.equal(s.enqueued.length, 0);
+  assert.equal(s.step().step_state, "verifying", "state untouched");
+  assert.equal(s.events("verify_result").at(-1).ignored, true);
 });

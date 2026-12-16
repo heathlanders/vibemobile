@@ -436,21 +436,44 @@ async function verifyStep(db: DB, run: RunRow, s: StepRow, summary: string): Pro
   const cycle = (db.prepare("SELECT COUNT(*) AS n FROM run_events WHERE run_id = ? AND task_id = ? AND kind = 'verify_started'").get(run.id, s.id) as { n: number }).n + 1;
   appendEvent(db, run.id, "verify_started", s.id, { key: s.step_key, cycle });
   touch(db, run.id);
-  retireWorker(s.session_id!); // the worker is done working; a retry restarts it
+  // The worker is done working: its engine is stopped (and we wait for that) so it cannot move the branch under the
+  // reviewers. A retry restarts it.
+  const stopped = await waitRetired(s.session_id!);
   const w = db
     .prepare("SELECT s.worktree_path AS wt, s.worktree_branch AS branch, s.base_ref AS base, p.path AS pp, t.body AS body FROM tasks t JOIN sessions s ON s.id = t.session_id JOIN projects p ON p.id = t.project_id WHERE t.id = ?")
     .get(s.id) as { wt: string | null; branch: string | null; base: string | null; pp: string; body: string } | undefined;
-  let out: Awaited<ReturnType<typeof verifyWork>>;
+  let out: Exclude<Awaited<ReturnType<typeof verifyWork>>, { kind: "moved" }>;
+  let spent = 0;
   try {
+    if (!stopped) throw new Error("the worker is still running");
     if (!w?.wt || !w.branch) throw new Error("the worker has no worktree");
-    out = await verifyWork(rt!.verify!, {
-      db, taskId: s.id, sessionId: s.session_id!, projectId: run.project_id, projectPath: w.pp, worktree: w.wt, branch: w.branch, base: w.base,
-      taskBody: w.body, cycle, frame: frameRunData, emit: (kind, data) => appendEvent(db, run.id, kind, s.id, { key: s.step_key, ...data }),
-    });
+    for (let attempt = 1; ; attempt++) {
+      const r = await verifyWork(rt!.verify!, {
+        db, taskId: s.id, sessionId: s.session_id!, projectId: run.project_id, projectPath: w.pp, worktree: w.wt, branch: w.branch, base: w.base,
+        taskBody: w.body, cycle, frame: frameRunData, emit: (kind, data) => appendEvent(db, run.id, kind, s.id, { key: s.step_key, ...data }),
+      });
+      spent += r.costUsd;
+      if (r.kind !== "moved") {
+        out = r;
+        break;
+      }
+      // The branch moved during verification: what was checked is not what would be queued. Not a failed cycle: look again.
+      appendEvent(db, run.id, "verify_result", s.id, { key: s.step_key, cycle, decision: "moved", reason: "branch moved during verification", attempt });
+      if (attempt >= MAX_REVERIFY) {
+        out = { kind: "incomplete", costUsd: 0, reason: "branch moved during verification, repeatedly", budget: false };
+        break;
+      }
+    }
   } catch (e) {
     out = { kind: "incomplete", costUsd: 0, reason: `verification error: ${oneLine(e instanceof Error ? e.message : String(e), 150)}`, budget: false };
   }
-  const cost = Math.round(out.costUsd * 10000) / 10000;
+  const cost = Math.round((spent + out.costUsd) * 10000) / 10000;
+
+  // The run or the step may have been cancelled, failed or rejected while the reviewers worked: record, change nothing.
+  if (getRun(db, run.id)?.state !== "running" || (db.prepare("SELECT step_state FROM tasks WHERE id = ?").get(s.id) as { step_state: string } | undefined)?.step_state !== "verifying") {
+    appendEvent(db, run.id, "verify_result", s.id, { key: s.step_key, cycle, decision: out.kind === "fail" ? "failed" : out.kind, ignored: true, reason: "the run or step changed during verification", cost_usd: cost });
+    return;
+  }
 
   if (out.kind === "pass") {
     appendEvent(db, run.id, "verify_result", s.id, { key: s.step_key, cycle, decision: "pass", cost_usd: cost });
@@ -512,6 +535,22 @@ function feedbackText(s: StepRow, cycle: number, max: number, testTail: string, 
 // A finished worker's engine (the SDK subprocess) is stopped so it no longer counts as a live session; its row
 // (marked stale by the wiring) and worktree stay for review and merge. Its turn after complete_task may still be
 // running, so retry until it is idle.
+const MAX_REVERIFY = 3;
+const retirePollMs = (): number => Number(process.env.VIBE_VERIFY_RETIRE_POLL_MS ?? 1000);
+/** Stop the worker's engine and wait until it is stopped (false after RETIRE_TRIES polls: it is still busy). */
+async function waitRetired(sessionId: string): Promise<boolean> {
+  if (!rt?.stopWorker || !sessionId) return true;
+  for (let n = 0; n < RETIRE_TRIES; n++) {
+    try {
+      if (rt.stopWorker(sessionId)) return true;
+    } catch {
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, retirePollMs()));
+  }
+  return false;
+}
+
 const retiring = new Map<string, NodeJS.Timeout>();
 function retireWorker(sessionId: string, tries = 0): void {
   if (!rt?.stopWorker || !sessionId) return;
