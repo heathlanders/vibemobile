@@ -255,7 +255,7 @@ closes in Discord with its full record in the daemon.
 claude.ai Project stays current from one Google Doc built from the repo. Done when the pilot
 partner's Project passes the ten known-answer questions and one partner ticket has made the
 round trip.
-- [ ] P1 draft: skill prompt (grounding rules, Doc template, Project-instructions template, partner setup guide) + `collect.sh` with fixture-repo tests; pilot `docs/context/config.json` and `business-facts.md` template (in the pilot repo)
+- [x] P1 draft: skill prompt (grounding rules, Doc template, Project-instructions template, partner setup guide) + `collect.sh` with fixture-repo tests; pilot `docs/context/config.json` and `business-facts.md` template (in the pilot repo)
 - [ ] P2 pilot by hand: generate the first pilot `CURRENT.md`; it must list all five known source conflicts as "being confirmed"; owner pastes it into the Doc; partner sets up his Project; run the ten questions
 - [ ] P3 loop: CLAUDE.md rule "regenerate in the same PR when a fact source changes" in the pilot repo; one partner ticket → source updated → next Doc
 - [ ] P4 ship the skill from VibeMobile as a user-level skill (every project's composer); generic defaults for projects without a product guide

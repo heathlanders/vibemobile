@@ -47,16 +47,27 @@ named topic and carry its as-of note on every row it feeds.
    an account, key or switch) / **In progress** / **Planned**. Start from the product guide's
    label. Any lower-ranked source that says it isn't fully live (a PLAN blocker, "needs a model
    key", "not live yet", an open Milestone box for it) lowers it. Nothing raises a label. A
-   guide's "Live" contradicted by PLAN is both demoted *and* listed as a conflict.
+   guide's "Live" contradicted by PLAN is both demoted *and* listed as a conflict. So is a
+   "Live" row qualified by its own source ("being set up", "not live yet", "don't promise"):
+   that is a conflict, not a footnote. A feature whose core works but one part waits (e.g. on
+   a key) is split into two rows.
 3. **No source, no row.** Every price, label, date, rule and change cites its source by short ID:
    `ADR 0014`, `proposal 31`, `PR #212`, `commit abc1234`, `ticket #9`, `guide`, `plan catalog`,
-   `PLAN`, `business facts`. Never a file path. No ID → leave it out.
+   `PLAN`, `business facts`. Sources without a number get a short name: the guide's name
+   (`guide`, `plans sheet`), `spike: <topic>`, `older docs` for stale ones. Never a file
+   path. No ID → leave it out.
 4. **Conflicts are never resolved silently.** If two sources (including stale docs) give
    different values for the same fact, or code still has something a Decision removed, or a
    label is contradicted: the Doc shows a **"being confirmed"** row with all candidates and
    their IDs (`Trial: 7 days (plan catalog, ADR 0014) or 14 days (older docs) — being
-   confirmed`), and the main section points to it
-   instead of picking one. Every conflict also goes on the owner-check list.
+   confirmed`), and the main section points to it instead of picking one. Every conflict
+   also goes on the owner-check list.
+   Sweep systematically, don't sample: (a) every plan, add-on and price key defined in code,
+   including hidden or legacy ones, against the newest Decisions; anything a Decision removed,
+   folded or retired that code still defines is a conflict; (b) trial, annual discount, caps
+   and user counts across every source; (c) every Live label in every guide against PLAN's
+   open boxes and blockers. A disagreement that only stale docs carry is still a row (people
+   hold old numbers); the candidate is cited as `older docs`.
 5. **Recently changed** comes only from collect.sh's commits and merged PRs. Group and reword
    for a business reader; drop pure refactors, tests, CI and docs-only noise; never add a change
    that isn't on that list. Cite PR numbers (commit IDs when there's no PR).
