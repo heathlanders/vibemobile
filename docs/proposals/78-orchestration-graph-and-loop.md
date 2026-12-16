@@ -216,6 +216,6 @@ Runs as a dependency graph of swarm tasks: `runs` and `run_events` tables, run c
 `run_status` / `cancel_run`, a brief template (structured assignment, fixed DATA marker, framed data), a scheduler
 that starts every ready step as a fresh worktree worker in the orchestrator's mode, a completion callback that
 injects a data-framed notice into the orchestrator, failure propagation, and `GET /runs[/:id]`. One function,
-`startStep` in `runs.ts`, starts every step; its `admit` seam is where O1's governor plugs in. The verification
+`startStep` in `runs.ts`, starts every step; its `admit` seam calls O1's `governor.admit` (headroom + day budget); a refused step is deferred and retried every 30 s. The verification
 gate (O3) goes in `onStepCompleted`. Docs: [session-rest.md](../protocols/session-rest.md#orchestration-runs),
 [30](30-session-peer-tools.md#orchestration-run-tools-proposal-78-o2), [security.md](../security.md) #39.

@@ -45,7 +45,7 @@ import { registerProjectFilesRoutes } from "./project-files.js";
 import { getOrStart } from "./session-ws.js";
 import { registerSpendRoutes } from "./spend.js";
 import { registerSystemRoutes } from "./system.js";
-import { registerGovernorRoutes } from "./governor.js";
+import { governor, registerGovernorRoutes } from "./governor.js";
 import { registerPlanUsageRoute } from "./usage.js";
 import type { ClaudeRegistry } from "./claude.js";
 
@@ -285,7 +285,8 @@ export async function buildApp(
       getOrStart(registry, db, row, queryFn, streamTextFn).pushUser(text);
       return true;
     },
-    // admit: the resource governor's admission check goes here (78 O1); the default admits every step.
+    // Resource governor (78 O1): headroom + day budget; a refused step is deferred and retried by the run.
+    admit: (s) => governor.admit("run_step", { id: s.taskId }).ok,
   });
   registerMergeQueueRoutes(app, db, { registry }); // swarm merge queue — /tasks/:id/enqueue, /projects/:id/merge-queue, /merge-queue/:id/* (ADR 0032)
   registerProjectSettingsRoutes(app, db); // GET/PUT /projects/:id/settings — merge-queue test command (ADR 0032 §5)
