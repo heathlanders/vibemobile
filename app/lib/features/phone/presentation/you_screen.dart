@@ -5,6 +5,7 @@ import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../multichat/presentation/multi_chat_screen.dart';
 import '../../prompts/presentation/prompt_list_screen.dart';
+import '../../runs/presentation/runs_screen.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../usage/presentation/plan_usage_meter.dart';
 import '../../usage/presentation/usage_screen.dart';
@@ -20,6 +21,7 @@ class YouScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final items = <(String, IconData, Widget Function())>[
       ('Usage', Icons.insights_outlined, () => UsageScreen(creds: creds)),
+      ('Runs', Icons.account_tree_outlined, () => RunsScreen(creds: creds)),
       ('Prompt library', Icons.bookmarks_outlined, () => PromptListScreen(creds: creds)),
       ('Multi-chat', Icons.grid_view_outlined, () => MultiChatScreen(creds: creds)),
       ('Settings', Icons.settings_outlined, () => SettingsScreen(creds: creds)),

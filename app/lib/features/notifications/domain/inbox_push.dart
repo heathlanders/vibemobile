@@ -29,6 +29,7 @@ NoteChannel channelForKind(String kind) {
     'ticket_awaiting_approval' || 'ticket_still_broken' || 'ticket_urgent' => NoteChannel.tickets,
     'permission' || 'question' || 'cli_permission' || 'cli_question' => NoteChannel.approvals,
     'merge_ready' || 'merge_bounced' => NoteChannel.merges,
+    'budget_paused' || 'verify_failed' => NoteChannel.system,
     _ => NoteChannel.system,
   };
 }
@@ -47,6 +48,8 @@ const pushKinds = {
   'limit_paused',
   'limit_gave_up',
   'system_alert',
+  'budget_paused',
+  'verify_failed',
 };
 
 /// FCM `data` of a push: `{type, inboxId, target, targetId}` plus `sessionId` for old

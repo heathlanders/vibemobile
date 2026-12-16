@@ -9,6 +9,7 @@ import '../../inbox/data/inbox_notifier.dart';
 import '../../inbox/presentation/inbox_screen.dart';
 import '../../multichat/presentation/multi_chat_screen.dart';
 import '../../prompts/presentation/prompt_list_screen.dart';
+import '../../runs/presentation/runs_screen.dart';
 import '../../sessions/domain/session.dart';
 import '../../sessions/presentation/session_search_screen.dart';
 import '../../settings/presentation/settings_screen.dart';
@@ -132,11 +133,12 @@ class _DesktopShellState extends State<DesktopShell> {
   Widget _page(int i) => switch (i) {
         1 => DashboardScreen(creds: widget.creds, showNavActions: false),
         2 => InboxScreen(creds: widget.creds),
-        3 => MultiChatScreen(creds: widget.creds),
-        4 => PromptListScreen(creds: widget.creds),
-        5 => SessionSearchScreen(creds: widget.creds),
-        6 => UsageScreen(creds: widget.creds),
-        7 => SystemScreen(creds: widget.creds),
+        3 => RunsScreen(creds: widget.creds),
+        4 => MultiChatScreen(creds: widget.creds),
+        5 => PromptListScreen(creds: widget.creds),
+        6 => SessionSearchScreen(creds: widget.creds),
+        7 => UsageScreen(creds: widget.creds),
+        8 => SystemScreen(creds: widget.creds),
         _ => SettingsScreen(creds: widget.creds),
       };
 
@@ -160,13 +162,14 @@ class _DesktopShellState extends State<DesktopShell> {
             padding: const EdgeInsets.only(bottom: 12),
             child: SizedBox(
               width: 72,
-              child: PlanUsageMeter(creds: widget.creds, onTap: () => _select(6)),
+              child: PlanUsageMeter(creds: widget.creds, onTap: () => _select(7)),
             ),
           ),
           destinations: [
             const NavigationRailDestination(icon: Icon(Icons.space_dashboard_outlined), label: Text('Workspace')),
             const NavigationRailDestination(icon: Icon(Icons.folder_outlined), label: Text('Projects')),
             NavigationRailDestination(icon: _inboxIcon(Icons.inbox_outlined), label: const Text('Inbox')),
+            const NavigationRailDestination(icon: Icon(Icons.account_tree_outlined), label: Text('Runs')),
             const NavigationRailDestination(icon: Icon(Icons.grid_view_outlined), label: Text('Multi-chat')),
             const NavigationRailDestination(icon: Icon(Icons.bookmarks_outlined), label: Text('Prompts')),
             const NavigationRailDestination(icon: Icon(Icons.search), label: Text('Search')),
