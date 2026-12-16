@@ -1,4 +1,5 @@
-// Per-project settings (ADR 0032 §5). Today: the merge queue's test command.
+// Per-project settings (ADR 0032 §5): the merge queue's test command, and (proposal 78 O1b) the worker
+// environment: port vars, cloned-database env names, heavy-command patterns (worker-env.ts).
 //
 // It is set only from a paired device (these routes sit behind the global bearer gate),
 // is audited, is never read from the repo and is not exposed through any peer tool. It
@@ -13,6 +14,7 @@ import type { DB } from "./db.js";
 import { logEvent, type Device } from "./auth.js";
 import { canonical, inside } from "./file-scope.js";
 import { pathInRoots } from "./paths.js";
+import { getHeavyPatterns, getWorkerDb, getWorkerPorts, validateHeavyPatterns, validateWorkerDb, validateWorkerPorts } from "./worker-env.js";
 
 export const RUNNERS: readonly string[] = ["npm", "pnpm", "yarn", "node", "npx", "dart", "flutter", "cargo", "make", "pytest", "python3", "go"];
 export const MAX_ARGC = 32;
@@ -73,6 +75,13 @@ export function getTestCommand(db: DB, projectId: string): string[] | null {
   }
 }
 
+const view = (db: DB, id: string) => ({
+  test_command: getTestCommand(db, id),
+  worker_ports: getWorkerPorts(db, id),
+  worker_db: getWorkerDb(db, id),
+  heavy_patterns: getHeavyPatterns(db, id),
+});
+
 export function registerProjectSettingsRoutes(app: FastifyInstance, db: DB): void {
   const projectPath = (id: string): string | undefined =>
     (db.prepare("SELECT path FROM projects WHERE id = ?").get(id) as { path: string } | undefined)?.path;
@@ -80,27 +89,47 @@ export function registerProjectSettingsRoutes(app: FastifyInstance, db: DB): voi
   app.get("/projects/:id/settings", async (req, reply) => {
     const { id } = req.params as { id: string };
     if (!projectPath(id)) return reply.code(404).send({ error: "not found" });
-    return { test_command: getTestCommand(db, id) };
+    return view(db, id);
   });
 
+  // Each key present in the body is validated and stored (null clears it); the others are untouched.
   app.put("/projects/:id/settings", async (req, reply) => {
     const { id } = req.params as { id: string };
     const path = projectPath(id);
     if (!path) return reply.code(404).send({ error: "not found" });
     if (!pathInRoots(path)) return reply.code(403).send({ error: "path out of bounds" });
-    const b = (req.body ?? {}) as { test_command?: unknown };
-    if (!("test_command" in b)) return reply.code(400).send({ error: "test_command required (an array of strings, or null)" });
-    let stored: string | null = null;
-    if (b.test_command !== null) {
-      const v = validateTestCommand(b.test_command, path);
-      if (!v.ok) return reply.code(400).send({ error: v.error });
-      stored = JSON.stringify(v.argv);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const keys = ["test_command", "worker_ports", "worker_db", "heavy_patterns"].filter((k) => k in b);
+    if (!keys.length) {
+      return reply.code(400).send({ error: "test_command, worker_ports, worker_db or heavy_patterns required (a value, or null to clear)" });
     }
-    db.prepare(
-      `INSERT INTO project_settings (project_id, test_command, updated_at, updated_by) VALUES (?,?,?,?)
-       ON CONFLICT(project_id) DO UPDATE SET test_command = excluded.test_command, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-    ).run(id, stored, new Date().toISOString(), (req as { device?: Device }).device?.id ?? null);
-    logEvent(db, "project.settings", (req as { device?: Device }).device?.id ?? null, `${id}:test_command=${stored ? stored.slice(0, 200) : "null"}`);
-    return { test_command: getTestCommand(db, id) };
+    const stored: Record<string, string | null> = {};
+    for (const k of keys) {
+      if (b[k] === null) {
+        stored[k] = null;
+        continue;
+      }
+      const v =
+        k === "test_command"
+          ? validateTestCommand(b[k], path)
+          : k === "worker_ports"
+            ? validateWorkerPorts(b[k])
+            : k === "worker_db"
+              ? validateWorkerDb(b[k])
+              : validateHeavyPatterns(b[k]);
+      if (!v.ok) return reply.code(400).send({ error: v.error });
+      stored[k] = JSON.stringify("argv" in v ? v.argv : v.value);
+    }
+    const dev = (req as { device?: Device }).device?.id ?? null;
+    const now = new Date().toISOString();
+    db.transaction(() => {
+      db.prepare("INSERT OR IGNORE INTO project_settings (project_id, updated_at) VALUES (?,?)").run(id, now);
+      for (const k of keys) db.prepare(`UPDATE project_settings SET ${k} = ? WHERE project_id = ?`).run(stored[k], id); // k is from the fixed list above
+      db.prepare("UPDATE project_settings SET updated_at = ?, updated_by = ? WHERE project_id = ?").run(now, dev, id);
+    })();
+    // The stored text holds env var NAMES and regexes only (never a URL or a secret), so it is safe to audit.
+    for (const k of keys) logEvent(db, "project.settings", dev, `${id}:${k}=${stored[k] ? stored[k]!.slice(0, 200) : "null"}`);
+    return view(db, id);
   });
 }
+

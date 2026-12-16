@@ -274,7 +274,7 @@ async function attempt(deps: Deps, item: ItemRow, c: Ctx, scratch: string, made:
     logEvent(db, "merge.test", null, `${item.id}:untested`);
   }
   return () => {
-    db.prepare("UPDATE merge_queue SET state='awaiting_approval', result=?, updated_at=? WHERE id=? AND state='testing'").run(JSON.stringify(result), nowIso(), item.id);
+    db.prepare("UPDATE merge_queue SET state='awaiting_approval', result=?, updated_at=?, ready_at=? WHERE id=? AND state='testing'").run(JSON.stringify(result), nowIso(), nowIso(), item.id);
     notify(db, { kind: "merge_ready", projectId: item.project_id, target: { kind: "merge", id: item.id }, sessionId: item.session_id });
   };
 }
@@ -598,7 +598,7 @@ export async function recoverMergeQueue(deps: Deps): Promise<void> {
       })();
       rmPin(db, item);
     } else {
-      db.prepare("UPDATE merge_queue SET state='awaiting_approval', updated_at=? WHERE id=?").run(nowIso(), item.id);
+      db.prepare("UPDATE merge_queue SET state='awaiting_approval', updated_at=?, ready_at=COALESCE(ready_at, ?) WHERE id=?").run(nowIso(), nowIso(), item.id);
     }
     logEvent(db, "merge.recover", null, `${item.id}:${landed ? "merged" : "awaiting_approval"}`);
   }

@@ -17,6 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { discoverNativeModels, isNativeProvider, splitModelId, cachedPrice, type Price } from "./providers.js";
+import { envNameError } from "./worker-env.js";
 
 export { isNativeProvider };
 
@@ -40,8 +41,12 @@ export function gatewayEnv(): NodeJS.ProcessEnv | undefined {
 // CLI's built-in cross-session messaging (ListAgents/SendMessage and the inbox
 // socket), so a session is neither listed to nor reachable by other local sessions.
 // The daemon's own vibe-peers tools are separate and unaffected (security.md #38).
-export function sessionEnv(): NodeJS.ProcessEnv {
-  return { ...(gatewayEnv() ?? process.env), CLAUDE_CODE_HARBOR_KITE: "0" };
+// `extra` is a worktree worker's own env (ports, its database URLs; worker-env.ts). It may carry
+// credentials, so it only ever goes into this subprocess env, and a name that could redirect the CLI,
+// the loader or git (PATH, LD_*, ANTHROPIC_*, ...) is dropped here even if a setting got past validation.
+export function sessionEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const safe = Object.fromEntries(Object.entries(extra ?? {}).filter(([k]) => k === "VIBE_PORT_BASE" || envNameError(k) === null));
+  return { ...(gatewayEnv() ?? process.env), ...safe, CLAUDE_CODE_HARBOR_KITE: "0" };
 }
 
 // price (USD/1M tokens), context (tokens) and tags ("coding", "fast", "cheap", …)
