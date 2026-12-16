@@ -255,7 +255,7 @@ test("an interrupted createSession keeps working: POST /sessions with a failing 
     const r = await app.inject({ method: "POST", url: "/sessions", headers: auth, payload: { project_id: "p1", kind: "claude", worktree: true } });
     assert.equal(r.statusCode, 201, r.body);
     const id = r.json().id as string;
-    assert.equal((db.prepare("SELECT state FROM worker_dbs WHERE session_id = ?").get(id) as any).state, "failed");
+    assert.equal((db.prepare("SELECT state FROM worker_dbs WHERE session_id = ?").get(id) as any).state, "refused");
     assert.ok(db.prepare("SELECT 1 FROM worker_ports WHERE session_id = ?").get(id), "ports allocated at creation");
     // delete frees the port block and removes the failed record (no admin reachable: failed rows are forgotten)
     delete process.env.VIBE_PG_ADMIN_URL_X;
@@ -575,4 +575,152 @@ test("GET /governor/metrics: bearer-gated, days validated", async () => {
   assert.equal(ok.statusCode, 200);
   assert.ok(Array.isArray(ok.json().days));
   for (const bad of ["0", "91", "x", "1.5"]) assert.equal((await app.inject({ method: "GET", url: `/governor/metrics?days=${bad}`, headers: auth })).statusCode, 400, bad);
+});
+
+// ---- security review fixes -----------------------------------------------------------------
+
+function captureQuery(finish: "end" | "result") {
+  const calls: any[] = [];
+  const fn = (params: any) => {
+    calls.push(params.options);
+    const gen: any = (async function* () {
+      yield { type: "system", subtype: "init", session_id: "claude-t", model: "claude-x" };
+      await params.prompt[Symbol.asyncIterator]().next();
+      if (finish === "result") yield { type: "result", subtype: "success", total_cost_usd: 0 };
+      else await new Promise(() => {});
+    })();
+    gen.setPermissionMode = async () => {};
+    return gen;
+  };
+  return { fn, calls };
+}
+const workerSession = (db: DB, id: string, origin: string | null, mode: string, fn: any) => {
+  db.prepare("INSERT INTO sessions (id, project_id, kind, status, created_at, mode, origin, worktree_path) VALUES (?,?,?,?,?,?,?,?)").run(
+    id, "p1", "claude", "live", new Date().toISOString(), mode, origin, `/tmp/wt/${id}`,
+  );
+  return new ClaudeSession(db, id, "/tmp", fn, undefined, null, mode as any);
+};
+
+test("a denied tool call frees the heavy slot its PreToolUse took (deny path), an allowed one keeps it", async () => {
+  const db = seed();
+  const g = gov(db, 1);
+  _setGovernorForTest(g);
+  try {
+    const q = captureQuery("end");
+    const s = workerSession(db, "s_d1", "ticket", "auto", q.fn);
+    s.start();
+    const pre = q.calls[0].hooks.PreToolUse[0].hooks[0];
+    await pre(bashInput("npm test", "t1"));
+    assert.equal(g.view().heavy.used, 1);
+    (s as any).mode = "plan"; // the ticket lock now denies in canUseTool
+    const r: any = await (s as any).canUseTool("Bash", { command: "npm test" }, { toolUseID: "t1" });
+    assert.equal(r.behavior, "deny");
+    assert.equal(g.view().heavy.used, 0, "denied: slot freed");
+    // an allowed call keeps its slot until PostToolUse
+    (s as any).mode = "auto";
+    await pre(bashInput("npm test", "t2"));
+    await (s as any).canUseTool("Read", {}, { toolUseID: "t2" }); // allow (auto mode)
+    assert.equal(g.view().heavy.used, 1);
+    await q.calls[0].hooks.PostToolUse[0].hooks[0]({ tool_use_id: "t2" });
+    assert.equal(g.view().heavy.used, 0);
+    s.stop();
+  } finally {
+    _setGovernorForTest(realGovernor);
+  }
+});
+
+test("a finished turn (result) frees every slot the session still holds; plan mode never queues for one", async () => {
+  const db = seed();
+  const g = gov(db, 2);
+  _setGovernorForTest(g);
+  try {
+    const q = captureQuery("result");
+    const s = workerSession(db, "s_r1", null, "auto", q.fn);
+    s.start();
+    const pre = q.calls[0].hooks.PreToolUse[0].hooks[0];
+    await pre(bashInput("npm test", "t1"));
+    await pre(bashInput("jest", "t2"));
+    assert.equal(g.view().heavy.used, 2);
+    s.pushUser("go");
+    for (let i = 0; i < 200 && g.view().heavy.used > 0; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(g.view().heavy.used, 0, "result is the backstop");
+    // plan mode: the call will be denied anyway, so no slot, no wait
+    (s as any).mode = "plan";
+    assert.deepEqual(await pre(bashInput("npm test", "t3")), {});
+    assert.equal(g.view().heavy.used, 0);
+    s.stop();
+  } finally {
+    _setGovernorForTest(realGovernor);
+  }
+});
+
+test("clone failures: only a timeout or lost connection leaves a droppable row; 42P04 and the rest are never dropped", async () => {
+  const mk = (err: any) => ({
+    connect: async () => ({ query: async () => { throw err; }, end: async () => {} }) as PgClient,
+  });
+  for (const [err, state] of [
+    [Object.assign(new Error('database "vibe_w_x" already exists'), { code: "42P04" }), "refused"],
+    [new Error("permission denied to create database"), "refused"],
+    [Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" }), "failed"],
+    [new Error("Connection terminated unexpectedly"), "failed"],
+  ] as const) {
+    const db = seed();
+    addSession(db, "s_k1");
+    setWorkerDb(db);
+    assert.equal((await createClone(db, "s_k1", "p1", { ...mk(err), env: ENV }))?.ok, false);
+    assert.equal((db.prepare("SELECT state FROM worker_dbs WHERE session_id = 's_k1'").get() as any).state, state, String(err));
+    const pg = fakePg();
+    assert.equal(await dropClone(db, "s_k1", { connect: pg.connect, env: ENV }), true);
+    assert.equal(pg.sql.length, state === "refused" ? 0 : 1, `${state}: ${String(err)}`);
+  }
+  // the connection itself failing means no CREATE was sent: never droppable
+  const db = seed();
+  addSession(db, "s_k2");
+  setWorkerDb(db);
+  await createClone(db, "s_k2", "p1", { connect: fakePg({ failConnect: true }).connect, env: ENV });
+  const pg = fakePg();
+  await dropClone(db, "s_k2", { connect: pg.connect, env: ENV });
+  assert.equal(pg.sql.length, 0);
+});
+
+test("a session deleted while its CREATE runs: the fresh clone is dropped at once", async () => {
+  const db = seed();
+  addSession(db, "s_g1");
+  setWorkerDb(db);
+  const sql: string[] = [];
+  const connect = async (): Promise<PgClient> => ({
+    query: async (s: string) => {
+      sql.push(s);
+      if (s.startsWith("CREATE")) db.prepare("DELETE FROM worker_dbs WHERE session_id = 's_g1'").run(); // dropClone from DELETE /sessions
+    },
+    end: async () => {},
+  });
+  const r = await createClone(db, "s_g1", "p1", { connect, env: ENV });
+  assert.equal(r?.ok, false);
+  assert.deepEqual(sql, ['CREATE DATABASE "vibe_w_g1" TEMPLATE "tmpl_db"', 'DROP DATABASE IF EXISTS "vibe_w_g1" WITH (FORCE)']);
+});
+
+test("worker_db: a vars source may not be the admin URL var", () => {
+  assert.equal(validateWorkerDb({ ...CFG, vars: { DATABASE_URL: CFG.admin_url_env } }).ok, false);
+});
+
+test("heavy_patterns: nested quantifiers and backreferences are refused; only 512 chars of a command are tested", () => {
+  for (const bad of ["(a+)+$", "(.*)*x", "(a|b*)+", "(x{2,})*", "(a)\\1", "(?<n>a)\\k<n>"]) assert.equal(validateHeavyPatterns([bad]).ok, false, bad);
+  for (const p of DEFAULT_HEAVY_PATTERNS) assert.equal(validateHeavyPatterns([p]).ok, true, p);
+  const res = heavyRegexes(seed(), "p1");
+  assert.equal(isHeavyCommand(res, "x".repeat(600) + " npm test"), false, "past the cap: not tested");
+  assert.equal(isHeavyCommand(res, "x".repeat(400) + " npm test"), true);
+});
+
+test("env deny list: NODE_*, *_PROXY in any case, SSL_CERT_*, PROMPT_COMMAND, BASH_ENV, ENV", () => {
+  for (const bad of ["NODE_PATH", "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "PROMPT_COMMAND", "BASH_ENV", "ENV"]) {
+    assert.notEqual(envNameError(bad), null, bad);
+  }
+  assert.notEqual(envNameError("http_proxy"), null);
+  assert.equal(envNameError("WEB_PORT"), null);
+  assert.equal(sessionEnv({ HTTPS_PROXY: "http://evil", NODE_PATH: "/x", SSL_CERT_FILE: "/x" }).HTTPS_PROXY, process.env.HTTPS_PROXY);
+});
+
+test("swapDatabase drops dbname and options from the query string", () => {
+  assert.equal(swapDatabase("postgres://u:p@h:1/old?dbname=prod&options=-c%20x&sslmode=disable", "vibe_w_x"), "postgres://u:p@h:1/vibe_w_x?sslmode=disable");
 });

@@ -408,7 +408,8 @@ device through `PUT /projects/:id/settings`, never from the repo and never throu
 - `heavy_patterns`: up to 30 regex strings (<= 100 chars each, must compile), matched against a worker's Bash
   command; default `\bnpm (run )?test\b`, `\bnpx vitest\b`, `\bvitest\b`, `\bjest\b`, `\btsc\b`,
   `\bflutter (test|build|analyze)\b`, `\bgradle\b`, `\./gradlew\b`, `\bcargo (build|test)\b`,
-  `\bpnpm (run )?(test|build)\b`, `\bnpm run build\b`. A match waits in the `PreToolUse` hook for one of the
+  `\bpnpm (run )?(test|build)\b`, `\bnpm run build\b`. Patterns with a backreference or a nested quantifier are
+  refused (`400`) and only the first 512 chars of a command are tested. A match waits in the `PreToolUse` hook for one of the
   `VIBE_GOV_HEAVY_SLOTS` governor slots (and box headroom) before the command runs; `PostToolUse`,
   `PostToolUseFailure` and `PermissionDenied` free it, and so do an interrupt, a stop or the end of the SDK loop. A wait
   longer than 25 min runs the command anyway (audit `governor.heavy_wait_timeout`); a slot is freed after 60 min

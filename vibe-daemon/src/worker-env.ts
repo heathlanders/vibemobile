@@ -8,13 +8,13 @@ import type { DB } from "./db.js";
 // ---- env var names a project setting may inject ----------------------------------------------
 
 export const ENV_NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
-const DENY_EXACT = new Set(["PATH", "HOME", "NODE_OPTIONS", "SHELL", "USER", "LOGNAME", "PWD", "TMPDIR", "IFS", "BASH_ENV", "ENV", "PYTHONPATH", "PYTHONSTARTUP", "RUBYOPT", "PERL5OPT"]);
-const DENY_PREFIX = ["LD_", "DYLD_", "CLAUDE_", "ANTHROPIC_", "VIBE_", "GIT_", "NPM_CONFIG_", "SSH_"];
+const DENY_EXACT = new Set(["PATH", "HOME", "NODE_OPTIONS", "SHELL", "USER", "LOGNAME", "PWD", "TMPDIR", "IFS", "BASH_ENV", "ENV", "PROMPT_COMMAND", "SSL_CERT_FILE", "SSL_CERT_DIR", "PYTHONPATH", "PYTHONSTARTUP", "RUBYOPT", "PERL5OPT"]);
+const DENY_PREFIX = ["LD_", "DYLD_", "CLAUDE_", "ANTHROPIC_", "VIBE_", "GIT_", "NPM_CONFIG_", "SSH_", "NODE_"];
 
 /** null when `name` may be injected into a worker, else why not. */
 export function envNameError(name: unknown): string | null {
   if (typeof name !== "string" || !ENV_NAME_RE.test(name)) return `env var name must match ${ENV_NAME_RE}`;
-  if (DENY_EXACT.has(name) || DENY_PREFIX.some((p) => name.startsWith(p))) return `env var '${name}' may not be set for a worker`;
+  if (DENY_EXACT.has(name) || /_PROXY$/i.test(name) || DENY_PREFIX.some((p) => name.startsWith(p))) return `env var '${name}' may not be set for a worker`;
   return null;
 }
 
@@ -96,6 +96,7 @@ export function validateWorkerDb(v: unknown): { ok: true; value: WorkerDbConfig 
     const e = envNameError(name);
     if (e) return bad(e);
     if (typeof src !== "string" || !PG_ENV_RE.test(src)) return bad(`${name}: source must be an env var NAME matching ${PG_ENV_RE}`);
+    if (src === b.admin_url_env) return bad(`${name}: a worker var may not take the admin URL (${src})`);
     vars[name] = src;
   }
   return { ok: true, value: { template: b.template, admin_url_env: b.admin_url_env, vars } };
@@ -108,11 +109,15 @@ export const DEFAULT_HEAVY_PATTERNS: readonly string[] = [
 ];
 export const MAX_HEAVY_PATTERNS = 30;
 export const MAX_PATTERN_LEN = 100;
+export const MAX_TESTED_CMD = 512; // the command text a pattern is run against: bounds regex work
 
 export function validateHeavyPatterns(v: unknown): { ok: true; value: string[] } | { ok: false; error: string } {
   if (!Array.isArray(v) || v.length > MAX_HEAVY_PATTERNS) return { ok: false, error: `heavy_patterns must be an array of at most ${MAX_HEAVY_PATTERNS} regex strings` };
   for (const p of v) {
     if (typeof p !== "string" || !p || p.length > MAX_PATTERN_LEN) return { ok: false, error: `heavy_patterns: each must be a non-empty string of at most ${MAX_PATTERN_LEN} chars` };
+    if (/\\[1-9]|\\k</.test(p) || /\([^()]*[+*}][^()]*\)[+*{]/.test(p)) {
+      return { ok: false, error: `heavy_patterns: '${p.slice(0, 40)}' uses a backreference or a nested quantifier (slow on adversarial input)` };
+    }
     try {
       new RegExp(p);
     } catch {
@@ -166,7 +171,7 @@ export function heavyRegexes(db: DB, projectId: string | null): RegExp[] {
 }
 
 export const isHeavyCommand = (res: RegExp[], command: string): boolean => {
-  const c = command.slice(0, 4000);
+  const c = command.slice(0, MAX_TESTED_CMD);
   return res.some((r) => r.test(c));
 };
 
@@ -177,6 +182,9 @@ export function swapDatabase(url: string, dbName: string): string | null {
   try {
     const u = new URL(url);
     u.pathname = `/${dbName}`;
+    // libpq lets these override the path's database (or inject server options): never carry them over.
+    u.searchParams.delete("dbname");
+    u.searchParams.delete("options");
     return u.toString();
   } catch {
     return null;

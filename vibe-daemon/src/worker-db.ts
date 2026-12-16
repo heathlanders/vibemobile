@@ -64,37 +64,61 @@ export async function createClone(db: DB, sessionId: string, projectId: string, 
   const env = deps.env ?? process.env;
   const now = deps.now ?? Date.now;
   const name = cloneName(sessionId);
-  const fail = (error: string, recorded: boolean): CloneResult => {
-    if (recorded) db.prepare("UPDATE worker_dbs SET state = 'failed', error = ? WHERE session_id = ?").run(error, sessionId);
+  // state 'failed': the CREATE may have succeeded (timeout, connection lost), so the row stays droppable.
+  // state 'refused': it did not run or the server said no (e.g. 42P04, the name already exists), so the
+  // database is not ours: the row is never dropped, only shown.
+  const fail = (error: string, state: "failed" | "refused", recorded: boolean): CloneResult => {
+    if (recorded) db.prepare("UPDATE worker_dbs SET state = ?, error = ? WHERE session_id = ?").run(state, error, sessionId);
     else {
       db.prepare("INSERT OR REPLACE INTO worker_dbs (session_id, project_id, name, state, error, created_at) VALUES (?,?,?,?,?,?)").run(
-        sessionId, projectId, name ?? `${WORKER_DB_PREFIX}invalid_${Date.now().toString(36)}`, "failed", error, new Date().toISOString(),
+        sessionId, projectId, name ?? `${WORKER_DB_PREFIX}invalid_${Date.now().toString(36)}`, state, error, new Date().toISOString(),
       );
     }
     logEvent(db, "worker_db.clone_failed", null, `${sessionId}:${error}`);
     return { ok: false, error };
   };
-  if (!name) return fail("session id does not make a safe database name", false);
+  if (!name) return fail("session id does not make a safe database name", "refused", false);
   const adminUrl = env[cfg.admin_url_env];
-  if (!adminUrl) return fail(`${cfg.admin_url_env} is not set in the daemon environment`, false);
+  if (!adminUrl) return fail(`${cfg.admin_url_env} is not set in the daemon environment`, "refused", false);
   // Recorded BEFORE the statement runs: a crash in between leaves a row the startup sweep can clean up.
   db.prepare("INSERT OR REPLACE INTO worker_dbs (session_id, project_id, name, state, created_at) VALUES (?,?,?,?,?)").run(
     sessionId, projectId, name, "creating", new Date().toISOString(),
   );
   const t0 = now();
   let client: PgClient | null = null;
+  let sent = false;
   try {
     client = await (deps.connect ?? connector)(adminUrl);
+    sent = true;
     await client.query(`CREATE DATABASE ${quote(name)} TEMPLATE ${quote(cfg.template)}`);
   } catch (e) {
     await client?.end().catch(() => {});
-    return fail(safeError(e), true);
+    return fail(safeError(e), sent && mayHaveCreated(e) ? "failed" : "refused", true);
   }
   await client.end().catch(() => {});
   const ms = now() - t0;
-  db.prepare("UPDATE worker_dbs SET state = 'ready', clone_ms = ?, error = NULL WHERE session_id = ?").run(ms, sessionId);
+  const up = db.prepare("UPDATE worker_dbs SET state = 'ready', clone_ms = ?, error = NULL WHERE session_id = ?").run(ms, sessionId);
+  if (up.changes === 0) {
+    // The session was deleted while the CREATE ran: nobody will ever drop this one, so do it now.
+    try {
+      const c = await (deps.connect ?? connector)(adminUrl);
+      await c.query(`DROP DATABASE IF EXISTS ${quote(name)} WITH (FORCE)`);
+      await c.end().catch(() => {});
+      logEvent(db, "worker_db.drop", null, `${sessionId}:${name}:session gone during clone`);
+    } catch (e) {
+      logEvent(db, "worker_db.drop_failed", null, `${sessionId}:${name}:${safeError(e)}`);
+    }
+    return { ok: false, error: "the session was deleted while its database was being cloned" };
+  }
   logEvent(db, "worker_db.create", null, `${sessionId}:${name}:${ms}ms`);
   return { ok: true, name, ms };
+}
+
+/** A failed CREATE we cannot rule out as having happened: a timeout or a lost connection, nothing else. */
+function mayHaveCreated(e: unknown): boolean {
+  const x = e as { code?: string; message?: string };
+  if (x?.code === "57014" || x?.code === "ECONNRESET" || x?.code === "ETIMEDOUT" || x?.code === "EPIPE") return true;
+  return /timeout|timed out|terminated|connection (lost|closed|ended)|ECONNRESET|EPIPE/i.test(x?.message ?? "");
 }
 
 /**
@@ -115,6 +139,10 @@ export async function dropClone(db: DB, sessionId: string, deps: CloneDeps = {})
     return true;
   }
   const cfg = row.project_id ? getWorkerDb(db, row.project_id) : null;
+  if (row.state === "refused") {
+    forget(); // the CREATE did not run or was refused: this name is not ours, never drop it
+    return true;
+  }
   if (row.state === "failed") {
     // The CREATE did not complete, but it may have: try the drop when we can, else just forget the record.
     if (!cfg || !(deps.env ?? process.env)[cfg.admin_url_env]) {
@@ -157,7 +185,7 @@ export async function sweepOrphans(db: DB, deps: CloneDeps = {}): Promise<number
 export function workerDbView(db: DB) {
   const ready = (db.prepare("SELECT COUNT(*) AS n FROM worker_dbs WHERE state = 'ready'").get() as { n: number }).n;
   const failed = db
-    .prepare("SELECT session_id AS sessionId, error, created_at AS at FROM worker_dbs WHERE state = 'failed' ORDER BY created_at DESC LIMIT 10")
+    .prepare("SELECT session_id AS sessionId, error, created_at AS at FROM worker_dbs WHERE state IN ('failed','refused') ORDER BY created_at DESC LIMIT 10")
     .all() as { sessionId: string; error: string | null; at: string }[];
   return { ready, failed };
 }

@@ -629,7 +629,8 @@ export class ClaudeSession implements EngineSession {
         const out = await this.ticketPlanHook(input);
         if ("hookSpecificOutput" in out) return out;
       }
-      return heavy ? heavy.pre(input, toolUseID, opts?.signal) : {};
+      // Plan mode: the call is denied anyway, so it must not queue for a slot.
+      return heavy && this.mode !== "plan" ? heavy.pre(input, toolUseID, opts?.signal) : {};
     };
     if (!heavy) return { PreToolUse: [{ hooks: [pre] }] };
     const post = async (input: any): Promise<Record<string, unknown>> => {
@@ -653,7 +654,14 @@ export class ClaudeSession implements EngineSession {
   // canUseTool fires when the model wants a tool. AskUserQuestion is Claude-specific
   // (Q&A, not a permission) and handled here; every other tool goes through the
   // shared permission gate (permission-gate.ts), same as the native engine.
-  private canUseTool = (toolName: string, input: Record<string, unknown>, opts: any): Promise<unknown> => {
+  // A denied call never reaches PostToolUse, so a slot its PreToolUse took is freed here.
+  private canUseTool = async (toolName: string, input: Record<string, unknown>, opts: any): Promise<unknown> => {
+    const r = (await this.canUseToolInner(toolName, input, opts)) as { behavior?: string } | undefined;
+    if (r?.behavior !== "allow" && typeof opts?.toolUseID === "string") this.heavy?.release(opts.toolUseID);
+    return r;
+  };
+
+  private canUseToolInner = (toolName: string, input: Record<string, unknown>, opts: any): Promise<unknown> => {
     // Ticket-origin lock (security.md #37): ticket text is hostile, so while the session is in plan
     // mode it may only read. Checked first, so no auto-allow, lease or gate path can override a deny,
     // and every caller (subagent tool calls too) goes through this one function. The lock lifts when
@@ -942,6 +950,7 @@ export class ClaudeSession implements EngineSession {
             cost: u?.costUSD,
           });
         }
+        this.heavy?.cancel(); // backstop: a finished turn holds no build/test slot
         governor.afterTurn(this.id); // a crossed budget raises an Inbox item; the turn is never stopped (proposal 78 O1)
         if (captureNextResult) {
           captureNextResult = false;

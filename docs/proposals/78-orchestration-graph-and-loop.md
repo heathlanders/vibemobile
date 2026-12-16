@@ -184,7 +184,8 @@ O0a, O0b and O1 start together.
     connected to it (a busy template fails the clone). Then from the phone `PUT /projects/:id/settings`
     `{"worker_db": {"template": "<template>", "admin_url_env": "VIBE_PG_ADMIN_URL_PROJ", "vars":
     {"DATABASE_URL": "VIBE_PG_URL_PROJ", "DATABASE_POOL_URL": "VIBE_PG_POOL_URL_PROJ"}},
-    "worker_ports": {"PORT": 0, "WEB_PORT": 1}}`. A pooler in front of Postgres must map arbitrary
+    "worker_ports": {"PORT": 0, "WEB_PORT": 1}}`. The app roles in `vars` must not have `CREATEDB` or superuser, and
+    a `vars` source may not be the admin var. A pooler in front of Postgres must map arbitrary
     database names (a wildcard entry), else point the pool var at the direct port.
   - **Pilot (the pilot project, 2026-12-16):** a template
     `vibe_template_<test db>` (212 tables, 24 MB; built by running the project's own test-database
