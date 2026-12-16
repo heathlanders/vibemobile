@@ -476,7 +476,7 @@ test("project settings validation", async () => {
   const { app, auth, db, dir } = await setup(null);
   const put = (payload: unknown) => app.inject({ method: "PUT", url: "/projects/p1/settings", headers: auth, payload: payload as any });
   const get = async () => (await app.inject({ method: "GET", url: "/projects/p1/settings", headers: auth })).json();
-  assert.deepEqual(await get(), { test_command: null });
+  assert.deepEqual(await get(), { test_command: null, worker_ports: null, worker_db: null, heavy_patterns: null });
   for (const bad of [
     "npm test", // a shell string
     ["./node", "x.js"], // relative
@@ -493,11 +493,11 @@ test("project settings validation", async () => {
   ]) assert.equal((await put({ test_command: bad })).statusCode, 400, JSON.stringify(bad).slice(0, 60));
   assert.equal((await put({})).statusCode, 400);
   assert.equal((await put({ test_command: ["node", "--test"] })).statusCode, 200);
-  assert.deepEqual(await get(), { test_command: ["node", "--test"] });
+  assert.deepEqual(await get(), { test_command: ["node", "--test"], worker_ports: null, worker_db: null, heavy_patterns: null });
   assert.ok(db.prepare("SELECT 1 FROM events WHERE kind = 'project.settings'").get());
   assert.equal((await app.inject({ method: "PUT", url: "/projects/nope/settings", headers: auth, payload: { test_command: null } })).statusCode, 404);
   assert.equal((await put({ test_command: null })).statusCode, 200);
-  assert.deepEqual(await get(), { test_command: null });
+  assert.deepEqual(await get(), { test_command: null, worker_ports: null, worker_db: null, heavy_patterns: null });
 
   // A runner that resolves inside the repo is refused, even under an allowed name.
   const bin = join(dir, "node_modules", ".bin");

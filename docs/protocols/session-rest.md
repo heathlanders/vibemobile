@@ -115,7 +115,7 @@ fixed PATH test runners are found on, default `/usr/local/bin:/usr/bin:/bin`).
 | `POST` | `/merge-queue/:id/approve` | `{sha}` = the full `tested_sha` shown to the user. `400` if not 40 hex, `409` if it differs from `tested_sha`, the item isn't `awaiting_approval`, the main checkout isn't on the target or has tracked changes, or the merge would add a path that already exists on disk / under `.vibe-worktrees/` / under `.git`. If the target moved since the test the item goes back to `queued` and the response is `409 … requeued`. Success: `merge --ff-only`, author branch moved to the merged sha, `sessions.base_ref` set, task `done`, change broadcast for `<target_sha>..<tested_sha>` -> the item (state `merged`) |
 | `POST` | `/merge-queue/:id/reject` | From `queued` or `awaiting_approval` -> bounced ("rejected from the phone") |
 | `POST` | `/merge-queue/:id/requeue` | From `bounced`, while the task is still `review` for that session and `attempt < 3` (else `409`: reset the task). Increments `attempt` |
-| `GET`/`PUT` | `/projects/:id/settings` | `{test_command: string[] \| null}`. An argv array (no shell string): 1-32 args of <= 256 chars, `argv[0]` a bare name from `npm pnpm yarn node npx dart flutter cargo make pytest python3 go` that resolves on the fixed PATH to a path outside the project; `400` otherwise. Audited `project.settings`. With none set, items reach approval marked `untested` |
+| `GET`/`PUT` | `/projects/:id/settings` | `{test_command, worker_ports, worker_db, heavy_patterns}`, each `null` when unset. `PUT` takes any of the four keys (a value, or `null` to clear); keys not in the body stay. `test_command`: `string[]`, an argv array (no shell string): 1-32 args of <= 256 chars, `argv[0]` a bare name from `npm pnpm yarn node npx dart flutter cargo make pytest python3 go` that resolves on the fixed PATH to a path outside the project; `400` otherwise. With none set, items reach approval marked `untested`. The worker keys are in [Worker environment](#worker-environment). Every key written is audited `project.settings` |
 
 A bounce (conflict, red test, timeout, rejection) tells a live author session with a daemon turn labelled "not
 typed by the user" carrying the capped output as data; otherwise the task goes back to `ready`. Both send
@@ -355,6 +355,67 @@ and the merge queue's test run waits for a heavy slot. `POST /sessions` may add
 `headroom:{ok:false, reasons}` to its `201` body when the box is short; the session still starts.
 Audit kinds: `governor.low_headroom`, `governor.start_queued`, `governor.reap`,
 `governor.pause_task`, `governor.pause_day`, `governor.queue_dropped`, `task.dispatch_refused`.
+
+`GET /governor` also carries `workerDbs: {ready, failed: [{sessionId, error, at}]}` (cloned databases in use, and
+the last 10 clones that failed; `error` is a short message with any URL removed).
+
+## GET /governor/metrics
+
+`?days=7` (1-90, default 7; `400` otherwise). One row per local day, oldest first, empty days included:
+
+```json
+{ "days": [ { "day": "2026-12-16", "stepsMerged": 2, "costPerMergedStepUsd": 3.0,
+              "heavyWaits": 3, "heavyWaitMedianS": 3, "heavyWaitMaxS": 20,
+              "admissionWaits": 1, "admissionWaitMedianS": 60, "admissionWaitMaxS": 60,
+              "reviewMedianS": 9000, "reviewMaxS": 14400 } ] }
+```
+
+`stepsMerged` counts merge-queue items that reached `merged` that day; `costPerMergedStepUsd` is their tasks'
+spend (all sessions of the task, see below) averaged, `null` on a day with no merge. `heavyWaits` is every
+heavy-slot acquisition (merge test runs and worker build/test commands; a wait of 0 counts, so the median is
+honest); `admissionWaits` is each queued start the governor released after waiting for headroom. Owner review
+time is `merged - ready_at`, where `merge_queue.ready_at` is set on entering `awaiting_approval`. Waits live in
+the `governor_waits` table; a wait of 1 s or more is also audited `governor.heavy_wait` (`<session or item>:<s>s`).
+Medians and maxima are `null` when the day has none. Per-task spend is summed over `sessions.task_id`
+(set at dispatch/claim; backfilled from the merge queue, then `tasks.session_id`) plus the task's current
+session, so a re-dispatched task keeps what its earlier sessions cost; a deleted session's cost is gone with its row.
+
+## Worker environment
+
+[Proposal 78](../proposals/78-orchestration-graph-and-loop.md) O1b. A **worktree** session (`worktree:true`) is a
+worker and gets its own execution environment; every other session is unchanged. Set per project by a paired
+device through `PUT /projects/:id/settings`, never from the repo and never through a peer tool:
+
+- `worker_ports`: `{ENV_NAME: offset}`, <= 16 entries. Each worker has its own block of
+  `VIBE_WORKER_PORT_BLOCK` (10) ports starting at `VIBE_WORKER_PORT_BASE` (20000), stored in `worker_ports`,
+  never shared by two live sessions, freed when the session row goes. The daemon sets each named var to
+  `block base + offset` and always `VIBE_PORT_BASE`. Env names match `^[A-Z][A-Z0-9_]{0,63}$`, offsets are
+  `0..block-1`, and `PATH HOME SHELL USER NODE_OPTIONS`, `LD_*`, `DYLD_*`, `CLAUDE_*`, `ANTHROPIC_*`, `VIBE_*`,
+  `GIT_*`, `NPM_CONFIG_*`, `SSH_*` are refused (also dropped again in `sessionEnv()`).
+- `worker_db`: `{template, admin_url_env, vars: {WORKER_VAR: DAEMON_ENV_NAME}}`. `template` is a database name
+  (`^[a-z][a-z0-9_]{0,40}$`, not `vibe_w_*`); `admin_url_env` and every `vars` value are env var **names**
+  matching `^VIBE_PG_[A-Z0-9_]{1,40}$`, whose values live only in the daemon's environment. On creating a
+  worktree session the daemon runs `CREATE DATABASE "vibe_w_<id>" TEMPLATE "<template>"` with the admin URL
+  (before the `201`; it is a file copy, see the proposal for timings) and sets each `WORKER_VAR` to the URL in
+  its source env var with the database swapped for the clone. A failed clone (template busy, server down, env
+  var missing) never blocks the session: it starts without the DB vars, audits `worker_db.clone_failed` and
+  shows on `GET /governor` `workerDbs.failed`. The clone is dropped (`DROP DATABASE ... WITH (FORCE)`) when the
+  session is deleted or pruned, and a startup sweep drops clones whose session is gone. The daemon only ever
+  drops a database that starts with `vibe_w_` **and** is recorded in its `worker_dbs` table as created by it.
+  Audit: `worker_db.create` (`<session>:<name>:<ms>ms`), `worker_db.clone_failed`, `worker_db.drop`,
+  `worker_db.drop_failed`, `worker_db.drop_refused`, `worker_db.sweep`. Sessions created before the setting
+  existed are not back-filled.
+- `heavy_patterns`: up to 30 regex strings (<= 100 chars each, must compile), matched against a worker's Bash
+  command; default `\bnpm (run )?test\b`, `\bnpx vitest\b`, `\bvitest\b`, `\bjest\b`, `\btsc\b`,
+  `\bflutter (test|build|analyze)\b`, `\bgradle\b`, `\./gradlew\b`, `\bcargo (build|test)\b`,
+  `\bpnpm (run )?(test|build)\b`, `\bnpm run build\b`. Patterns with a backreference or a nested quantifier are
+  refused (`400`) and only the first 512 chars of a command are tested. A match waits in the `PreToolUse` hook for one of the
+  `VIBE_GOV_HEAVY_SLOTS` governor slots (and box headroom) before the command runs; `PostToolUse`,
+  `PostToolUseFailure` and `PermissionDenied` free it, and so do an interrupt, a stop or the end of the SDK loop. A wait
+  longer than 25 min runs the command anyway (audit `governor.heavy_wait_timeout`); a slot is freed after 60 min
+  whatever happens. Ticket-origin sessions keep one composed hook: its plan-mode denial runs first and wins.
+  Known limits: a backgrounded command frees its slot when the tool call returns; in Ask mode the slot is
+  taken before the permission prompt.
 
 ## GET /presets
 

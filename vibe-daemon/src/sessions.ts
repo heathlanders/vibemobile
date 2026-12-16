@@ -23,6 +23,8 @@ import { createWorktree, removeWorktree, WorktreeError } from "./worktree.js";
 import { diskGuard } from "./settings.js";
 import { sessionInQueue } from "./merge-queue.js";
 import { cancelRunsOf, onWorkerEnded } from "./runs.js";
+import { allocatePorts } from "./worker-env.js";
+import { createClone, dropClone } from "./worker-db.js";
 
 const nowIso = () => new Date().toISOString();
 // Raw row plus the camelCase limit fields the app reads (proposal 67).
@@ -147,6 +149,12 @@ export async function createSession(db: DB, tmux: Tmux, input: CreateSessionInpu
     "INSERT INTO sessions (id, project_id, kind, title, status, created_at, initial_prompt, model, mode, worktree_path, worktree_branch, base_ref, target_branch, origin) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
   ).run(id, project_id, kind, sessionTitle, "live", created_at, initial, sessionModel, mode ? parseMode(mode) : null, wt?.path ?? null, wt?.branch ?? null, wt?.baseRef ?? null, wt?.targetBranch ?? null, origin ?? null);
   logEvent(db, "session.create", deviceId, agent ? `${id} preset:${preset}` : id);
+  if (wt) {
+    // The worker's own environment (proposal 78 O1b): a port block, and a cloned database when the project
+    // has one configured. A clone that fails never blocks the session: it starts without the DB vars.
+    allocatePorts(db, id);
+    await createClone(db, id, project_id).catch((e) => console.error("[worker-db] clone failed", (e as Error)?.message ?? e));
+  }
 
   return {
     ok: true,
@@ -402,9 +410,10 @@ export function registerSessionRoutes(app: FastifyInstance, db: DB, tmux: Tmux, 
     db.transaction(() => {
       for (const r of rows) {
         if (r.claude_session_id) dismiss.run(r.claude_session_id, nowIso());
-        del.run(r.id);
+        del.run(r.id); // its port block goes with the row (ON DELETE CASCADE)
       }
     })();
+    for (const r of rows) if (r.worktree_path) void dropClone(db, r.id).catch(() => {}); // off the request path; a failure keeps the row for the startup sweep
     logEvent(db, "session.prune", (req as { device?: Device }).device?.id ?? null, project_id);
     return worktreesKept ? { deleted: rows.length, worktreesKept } : { deleted: rows.length };
   });
@@ -458,7 +467,8 @@ export function registerSessionRoutes(app: FastifyInstance, db: DB, tmux: Tmux, 
         nowIso(),
       );
     }
-    db.prepare("DELETE FROM sessions WHERE id = ?").run(id);
+    db.prepare("DELETE FROM sessions WHERE id = ?").run(id); // its port block goes with the row (ON DELETE CASCADE)
+    if (row?.worktree_path) void dropClone(db, id).catch(() => {}); // off the request path; a failure keeps the row for the startup sweep
     logEvent(db, "session.delete", (req as { device?: Device }).device?.id ?? null, id);
     if (kept) return reply.code(200).send({ kept: true, ...kept });
     return reply.code(204).send();

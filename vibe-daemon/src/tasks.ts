@@ -132,6 +132,7 @@ export function reserveTask(db: DB, taskId: string, sessionId: string | null, op
       .prepare("UPDATE tasks SET state='running', session_id=?, updated_at=? WHERE id=? AND state='ready'")
       .run(sessionId, new Date().toISOString(), t.id);
     if (r.changes !== 1) return { ok: false, error: "task is no longer ready" };
+    if (sessionId) db.prepare("UPDATE sessions SET task_id = COALESCE(task_id, ?) WHERE id = ?").run(t.id, sessionId);
     return { ok: true, task: { ...t, state: "running", session_id: sessionId } };
   })();
 }
@@ -147,6 +148,7 @@ export function insertTask(db: DB, projectId: string, title: string, body: strin
 }
 
 export const bindSession = (db: DB, taskId: string, sessionId: string): void => {
+  db.prepare("UPDATE sessions SET task_id = COALESCE(task_id, ?) WHERE id = ?").run(taskId, sessionId); // governor: spend per task
   db.prepare("UPDATE tasks SET session_id=?, updated_at=? WHERE id=?").run(sessionId, new Date().toISOString(), taskId);
 };
 

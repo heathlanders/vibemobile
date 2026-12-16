@@ -140,6 +140,67 @@ O0a, O0b and O1 start together.
 - **O1b parallel execution environment:** per-worker isolation (worktree, cloned database,
   port range, shared caches), the heavy-job queue (slots from the governor), CI offload for
   tests, throughput metrics. Pilot the database cloning on construction-platform's Postgres.
+  **What shipped (O1b):** a worker (a worktree session) gets its own execution environment; other
+  sessions are unchanged. Reference: [session-rest.md](../protocols/session-rest.md#worker-environment),
+  [security.md](../security.md) #40.
+  - **Env injection:** `sessionEnv(extra)` merges per-session extras (`claude.ts` `start()` passes
+    `workerEnv()` for worktree sessions only); names that could redirect the CLI, loader or git are
+    dropped there too. Values are never logged, audited or framed.
+  - **Ports:** a block of `VIBE_WORKER_PORT_BLOCK` (10) ports from `VIBE_WORKER_PORT_BASE` (20000) per
+    worktree session (`worker_ports` table, freed with the session row, reused after). Project setting
+    `worker_ports` maps env names to offsets; `VIBE_PORT_BASE` is always injected.
+  - **Cloned database:** project setting `worker_db` `{template, admin_url_env, vars}` (paired device
+    only, audited). `CREATE DATABASE "vibe_w_<id>" TEMPLATE "<template>"` with the new `pg` client
+    when the worktree session is created (awaited: it is the worker's first need; a failure never
+    blocks the session), dropped (`WITH (FORCE)`) on delete/prune and by a startup sweep. The daemon
+    drops only names that start with `vibe_w_` and are in its own `worker_dbs` table. `pg` is a new
+    runtime dependency (the daemon had no Postgres client; `@types/pg` is dev-only).
+  - **Heavy slots for workers:** one composed `PreToolUse` hook (ticket plan-mode denial first, then
+    the slot) delays a Bash command matching the project's `heavy_patterns` until
+    `governor.acquireHeavy()` grants a slot; `PostToolUse` / `PostToolUseFailure` /
+    `PermissionDenied`, an interrupt, a stop or the end of the loop free it. The wait happens in the
+    hook (matcher timeout 26 min), not in any turn timer; the daemon has none. A cancelled wait is
+    denied, not run.
+  - **Task spend:** `sessions.task_id` (set at dispatch/claim, backfilled) and spend summed over all a
+    task's sessions, so a re-dispatch no longer restarts at $0.
+  - **Metrics:** `GET /governor/metrics?days=7` (steps merged, cost per merged step, heavy and
+    admission waits, owner review time via `merge_queue.ready_at`); every heavy-slot wait is stored in
+    `governor_waits` and (when >= 1 s) audited `governor.heavy_wait`.
+  - **Caches:** nothing to build. Worktrees already share the user-level npm/pnpm/pub/Gradle
+    caches (they live under the user's home or `/data/cache`, outside any checkout). The daemon's
+    systemd unit does not load the shared tool-path env file, so a worker only gets the cache locations that
+    are the tools' defaults; point the unit's env file at them if a cache should move.
+  - **CI offload moves to O3**, where the gate runs the tests (a local slot, or CI checks).
+  - **Not done:** per-worker Redis or other shared services (the pilot's tests use one Redis index;
+    set its test-URL var per worker through `worker_ports`-style env if runs collide), clones for
+    sessions created before the setting, a "waiting for a slot" frame on the phone (the chat shows
+    the tool as running), concurrency tuned from the metrics (they are collected, not yet used).
+  - **Owner setup for the cloned database** (placeholder values; the real ones stay in the daemon's
+    env file, mode 600). Add to that file, then restart the daemon:
+    `VIBE_PG_ADMIN_URL_PROJ=postgres://<admin>:<pw>@127.0.0.1:<pg-port>/postgres`,
+    `VIBE_PG_URL_PROJ=postgres://<app-owner>:<pw>@127.0.0.1:<pg-port>/<template>`,
+    `VIBE_PG_POOL_URL_PROJ=postgres://<app-user>:<pw>@127.0.0.1:<pg-port>/<template>`. Create the
+    template once: an empty database, the project's provisioning SQL, its migrations, nothing else
+    connected to it (a busy template fails the clone). Then from the phone `PUT /projects/:id/settings`
+    `{"worker_db": {"template": "<template>", "admin_url_env": "VIBE_PG_ADMIN_URL_PROJ", "vars":
+    {"DATABASE_URL": "VIBE_PG_URL_PROJ", "DATABASE_POOL_URL": "VIBE_PG_POOL_URL_PROJ"}},
+    "worker_ports": {"PORT": 0, "WEB_PORT": 1}}`. The app roles in `vars` must not have `CREATEDB` or superuser, and
+    a `vars` source may not be the admin var. A pooler in front of Postgres must map arbitrary
+    database names (a wildcard entry), else point the pool var at the direct port.
+  - **Pilot (the pilot project, 2026-12-16):** a template
+    `vibe_template_<test db>` (212 tables, 24 MB; built by running the project's own test-database
+    steps on a new empty database, so no existing database was touched). Through the daemon's real
+    `createClone` / `workerEnv` / `dropClone` code on the real server: clone in **170-520 ms** (five runs,
+    box busy), so it stays in the request path; drop leaves 0 `vibe_w_` databases. The project's API suite
+    (`vitest run`, 372 files) ran in a scratch worktree against the clone: **4875 of 4875 tests passed in
+    804 s** (single worker, another suite running on the box). Four files need the project's own
+    "live database" override (an env flag its own CI script also sets, because its guard
+    does not know a `vibe_w_*` name); with it three pass, and one (34 tests pass) errors
+    on a foreign key in its fixture cleanup, a test-file issue not tied to the clone. **Pooler finding:** the
+    pilot's PgBouncer maps only the live database (no wildcard), so a clone is not reachable through it: the
+    `DATABASE_POOL_URL` var points at the server's direct port as the app role (what its local CI script does for
+    its tests). Redis is shared (tests use one index): two workers running the API suite at once would
+    collide there until each gets its own `REDIS_TEST_URL`.
 - **O2 runs: spawn + callback + event log:** a daemon `run` (owner or orchestrator session →
   worker tasks, run as a dependency graph: ready steps start in parallel), peer tools `create_task` / `dispatch_task` with a brief template (objective,
   acceptance check, files, test seam, output, boundaries; plus a data marker line: everything
@@ -218,7 +279,7 @@ that starts every ready step as a fresh worktree worker in the orchestrator's mo
 injects a data-framed notice into the orchestrator, failure propagation, and `GET /runs[/:id]`. One function,
 `startStep` in `runs.ts`, starts every step; its `admit` seam calls O1's `governor.admit` (headroom + day budget); a refused step is deferred and retried every 30 s. The verification
 gate (O3) goes in `onStepCompleted`. Docs: [session-rest.md](../protocols/session-rest.md#orchestration-runs),
-[30](30-session-peer-tools.md#orchestration-run-tools-proposal-78-o2), [security.md](../security.md) #39.
+[30](30-session-peer-tools.md#orchestration-run-tools-proposal-78-o2), [security.md](../security.md) #40.
 
 **O2 review round 1.** A dependent step builds on its dependencies' unmerged work with **stacked branches**: its
 worktree branches from the first dependency's worker branch tip and merges the others in (conflict = step failed,

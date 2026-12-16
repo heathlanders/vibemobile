@@ -17,6 +17,7 @@ import { sweepRuns } from "./runs.js";
 import { stopDaemon } from "./shutdown.js";
 import { governor, reapOneIdle } from "./governor.js";
 import { startMaintenance } from "./maintenance.js";
+import { sweepOrphans } from "./worker-db.js";
 import { startInboxMaintenance, resolveStaleOnStartup } from "./inbox.js";
 
 const HOST = "127.0.0.1";
@@ -41,6 +42,7 @@ await recoverMergeQueue({ db, registry }); // abort/clean items a restart left m
 sweepRuns(db, (id) => registry.has(id)); // runs a restart interrupted are marked failed (proposal 78 O2)
 startIdleReaper(registry, db); // evict detached, idle claude SDK subprocesses
 governor.start(db, () => reapOneIdle(registry, db)); // admission control + budgets; gates schedules, continuer, dispatch, test runs (proposal 78 O1)
+void sweepOrphans(db).catch((e) => console.error("[worker-db] sweep failed", e?.message ?? e)); // drop clones whose session is gone (only ones recorded in worker_dbs; proposal 78 O1b)
 startSystemMonitor(db); // low memory/disk → phone push (ADR 0019)
 startUsageNudger(db); // plan window resetting with capacity unused → phone push (ADR 0020)
 startScheduler(db, registry); // scheduled prompts (proposal 44)

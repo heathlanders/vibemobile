@@ -168,6 +168,32 @@ CREATE TABLE IF NOT EXISTS project_settings ( -- per-project, phone-set only (AD
   updated_by   TEXT
 );
 
+CREATE TABLE IF NOT EXISTS worker_ports ( -- one port block per live worktree session (worker-env.ts, proposal 78 O1b)
+  session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, -- deleting the session frees its block
+  base       INTEGER NOT NULL UNIQUE,
+  size       INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS worker_dbs ( -- databases the daemon created for workers; the ONLY ones it may drop (worker-db.ts)
+  session_id TEXT PRIMARY KEY,        -- no FK: the row must outlive the session until the drop succeeds
+  project_id TEXT,
+  name       TEXT NOT NULL UNIQUE,    -- always 'vibe_w_...'
+  state      TEXT NOT NULL,           -- creating | ready | failed
+  error      TEXT,
+  clone_ms   INTEGER,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS governor_waits ( -- how long work waited for a slot or headroom (governor.ts, metrics)
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts      TEXT NOT NULL,
+  kind    TEXT NOT NULL,              -- heavy | admission
+  ref     TEXT,
+  wait_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_governor_waits_ts ON governor_waits(ts);
+
 CREATE TABLE IF NOT EXISTS merge_queue ( -- swarm merge queue (merge-queue.ts, ADR 0032)
   id          TEXT PRIMARY KEY,
   project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -483,6 +509,19 @@ function migrate(db: DB): void {
   // Raised per-task spend cap (governor.ts, proposal 78 O1); null = the default VIBE_BUDGET_TASK_USD.
   if (!has("tasks", "budget_usd")) db.exec("ALTER TABLE tasks ADD COLUMN budget_usd REAL");
   if (!has("sessions", "continue_count")) db.exec("ALTER TABLE sessions ADD COLUMN continue_count INTEGER NOT NULL DEFAULT 0");
+  // Which task a session works on (set at dispatch/claim), so a re-dispatched task's spend is the sum over
+  // all its sessions (governor.ts, proposal 78 O1b). Backfilled once from the merge queue, then tasks.session_id.
+  if (!has("sessions", "task_id")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN task_id TEXT");
+    db.exec("UPDATE sessions SET task_id = (SELECT m.task_id FROM merge_queue m WHERE m.session_id = sessions.id ORDER BY m.created_at DESC LIMIT 1) WHERE task_id IS NULL");
+    db.exec("UPDATE sessions SET task_id = (SELECT t.id FROM tasks t WHERE t.session_id = sessions.id ORDER BY t.updated_at DESC LIMIT 1) WHERE task_id IS NULL");
+  }
+  // When an item entered awaiting_approval: the owner's review time is merged - ready_at (GET /governor/metrics).
+  if (!has("merge_queue", "ready_at")) db.exec("ALTER TABLE merge_queue ADD COLUMN ready_at TEXT");
+  // Worker environment per project (worker-env.ts), set only from a paired device like the test command.
+  for (const c of ["worker_ports", "worker_db", "heavy_patterns"]) {
+    if (!has("project_settings", c)) db.exec(`ALTER TABLE project_settings ADD COLUMN ${c} TEXT`);
+  }
   // Prompt library usage (ADR 0018): "most used" sort.
   if (!has("prompts", "use_count")) db.exec("ALTER TABLE prompts ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0");
   if (!has("prompts", "last_used_at")) db.exec("ALTER TABLE prompts ADD COLUMN last_used_at TEXT");

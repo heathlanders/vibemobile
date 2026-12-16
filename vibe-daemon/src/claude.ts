@@ -42,6 +42,8 @@ import { TurnStatus } from "./turn-status.js";
 import { createPeerServer, PEER_SERVER } from "./peer-tools.js";
 import { sendFrame } from "./backpressure.js";
 import { governor } from "./governor.js";
+import { HeavyHolds, HOOK_TIMEOUT_S } from "./heavy-hook.js";
+import { workerEnv } from "./worker-env.js";
 
 // Loose SDK shapes — the SDK's types are large; the spike already casts (any).
 type SdkMsg = any;
@@ -151,6 +153,8 @@ export class ClaudeSession implements EngineSession {
   private prePlanMode: SessionMode = DEFAULT_MODE; // where an approved plan returns to
   // Started by Build in chat (sessions.origin = 'ticket'): while in plan mode only TICKET_PLAN_TOOLS run.
   private readonly ticketOrigin: boolean;
+  // Worktree workers only: heavy Bash commands wait for a governor slot (heavy-hook.ts, proposal 78 O1b).
+  private heavy: HeavyHolds | null = null;
   // Tool-permission round-trips run through the shared gate (permission-gate.ts,
   // ADR 0008). AskUserQuestion / other dialogs stay here (Claude-specific).
   private readonly gate: PermissionGate;
@@ -192,6 +196,8 @@ export class ClaudeSession implements EngineSession {
     );
     this.mode = initialMode;
     this.ticketOrigin = (this.db.prepare("SELECT origin FROM sessions WHERE id = ?").get(this.id) as { origin: string | null } | undefined)?.origin === "ticket";
+    const own = this.db.prepare("SELECT project_id, worktree_path FROM sessions WHERE id = ?").get(this.id) as { project_id: string; worktree_path: string | null } | undefined;
+    if (own?.worktree_path) this.heavy = new HeavyHolds(this.db, this.id, own.project_id, () => governor);
     this.gate.setAutoAllow(initialMode !== "ask");
     // Persisted effort (proposal 39): a resumed or restarted session keeps its level.
     // Read here, not in start(), so attach() reports it whichever runs first.
@@ -220,7 +226,8 @@ export class ClaudeSession implements EngineSession {
         canUseTool: this.canUseTool,
         // Ticket-origin sessions only: a hook runs before the CLI's allow rules, read-only-Bash and
         // preapproved-host shortcuts, none of which reach canUseTool (security.md #37).
-        hooks: this.ticketOrigin ? { PreToolUse: [{ hooks: [this.ticketPlanHook] }] } : undefined,
+        // Worktree workers also queue heavy Bash commands for a governor slot (heavy-hook.ts).
+        hooks: this.sdkHooks(),
         onUserDialog: this.onUserDialog,
         resume: resumeId ?? undefined,
         abortController: this.abort,
@@ -229,7 +236,8 @@ export class ClaudeSession implements EngineSession {
         // default (undefined model → CLI default; env = a copy of process.env,
         // i.e. real Claude via CLI login), plus the cross-session switch (security.md #38).
         model: this.model ?? undefined,
-        env: sessionEnv(),
+        // A worktree worker also gets its own ports and database URLs (worker-env.ts); they are never logged.
+        env: sessionEnv(workerEnv(this.db, this.id)),
         mcpServers: this.peerRegistry
           ? {
               [PEER_SERVER]: createPeerServer({
@@ -256,6 +264,7 @@ export class ClaudeSession implements EngineSession {
   interrupt(): void {
     if (this.stopped) return;
     logEvent(this.db, "turn.interrupted", null, this.id);
+    this.heavy?.cancel(); // a turn waiting for a build/test slot gives up its place
     void this.query?.interrupt?.();
   }
 
@@ -407,6 +416,7 @@ export class ClaudeSession implements EngineSession {
     this.inputClosed = true;
     this.wake?.();
     this.abort.abort();
+    this.heavy?.cancel(); // waiting for / holding a build/test slot (heavy-hook.ts)
     this.gate.resolveAllDenied();
     for (const [, p] of this.pendingDialogs) p.resolve({ behavior: "cancelled" });
     this.pendingDialogs.clear();
@@ -609,6 +619,32 @@ export class ClaudeSession implements EngineSession {
     return true;
   }
 
+  // One PreToolUse callback, so the order is fixed: the ticket plan-mode denial runs first and wins;
+  // only a call it lets through can wait for a heavy slot.
+  private sdkHooks() {
+    const heavy = this.heavy;
+    if (!this.ticketOrigin && !heavy) return undefined;
+    const pre = async (input: any, toolUseID: string | undefined, opts?: { signal?: AbortSignal }): Promise<Record<string, unknown>> => {
+      if (this.ticketOrigin) {
+        const out = await this.ticketPlanHook(input);
+        if ("hookSpecificOutput" in out) return out;
+      }
+      // Plan mode: the call is denied anyway, so it must not queue for a slot.
+      return heavy && this.mode !== "plan" ? heavy.pre(input, toolUseID, opts?.signal) : {};
+    };
+    if (!heavy) return { PreToolUse: [{ hooks: [pre] }] };
+    const post = async (input: any): Promise<Record<string, unknown>> => {
+      if (typeof input?.tool_use_id === "string") heavy.release(input.tool_use_id);
+      return {};
+    };
+    return {
+      PreToolUse: [{ hooks: [pre], timeout: HOOK_TIMEOUT_S }],
+      PostToolUse: [{ hooks: [post] }],
+      PostToolUseFailure: [{ hooks: [post] }],
+      PermissionDenied: [{ hooks: [post] }],
+    };
+  }
+
   private ticketPlanHook = async (input: { tool_name?: unknown }): Promise<Record<string, unknown>> => {
     const out = ticketPlanHookOutput(this.mode, input?.tool_name);
     if ("hookSpecificOutput" in out) logEvent(this.db, "ticket.plan_deny", null, `${this.id}:${String(input?.tool_name).slice(0, 80)}`);
@@ -618,7 +654,14 @@ export class ClaudeSession implements EngineSession {
   // canUseTool fires when the model wants a tool. AskUserQuestion is Claude-specific
   // (Q&A, not a permission) and handled here; every other tool goes through the
   // shared permission gate (permission-gate.ts), same as the native engine.
-  private canUseTool = (toolName: string, input: Record<string, unknown>, opts: any): Promise<unknown> => {
+  // A denied call never reaches PostToolUse, so a slot its PreToolUse took is freed here.
+  private canUseTool = async (toolName: string, input: Record<string, unknown>, opts: any): Promise<unknown> => {
+    const r = (await this.canUseToolInner(toolName, input, opts)) as { behavior?: string } | undefined;
+    if (r?.behavior !== "allow" && typeof opts?.toolUseID === "string") this.heavy?.release(opts.toolUseID);
+    return r;
+  };
+
+  private canUseToolInner = (toolName: string, input: Record<string, unknown>, opts: any): Promise<unknown> => {
     // Ticket-origin lock (security.md #37): ticket text is hostile, so while the session is in plan
     // mode it may only read. Checked first, so no auto-allow, lease or gate path can override a deny,
     // and every caller (subagent tool calls too) goes through this one function. The lock lifts when
@@ -789,6 +832,7 @@ export class ClaudeSession implements EngineSession {
       crashed = !this.stopped;
     }
     this.status.end(); // the loop is over — no turn can still be running
+    this.heavy?.cancel(); // no tool can still hold a build/test slot
     // The SDK loop threw: nothing would ever read pushUser again. Tell clients to
     // reconnect (1012) and leave the registry so the next attach starts a fresh
     // session that resumes the transcript (proposal 69 R3).
@@ -906,6 +950,7 @@ export class ClaudeSession implements EngineSession {
             cost: u?.costUSD,
           });
         }
+        this.heavy?.cancel(); // backstop: a finished turn holds no build/test slot
         governor.afterTurn(this.id); // a crossed budget raises an Inbox item; the turn is never stopped (proposal 78 O1)
         if (captureNextResult) {
           captureNextResult = false;

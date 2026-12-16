@@ -15,6 +15,7 @@ import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { notify, resolve as resolveInbox } from "./inbox.js";
 import { realSources, type Sources } from "./system.js";
+import { workerDbView } from "./worker-db.js";
 
 const GIB = 1024 ** 3;
 const CGROUP_PCT = 90; // daemon cgroup memory.current vs memory.high
@@ -139,8 +140,15 @@ export const daySpend = (db: DB, ms: number): number =>
 const DAY_KEY = "gov.day_cap"; // {day:"YYYY-MM-DD", usd} -- a raise applies to that day only
 
 type TaskSpend = { id: string; project_id: string; session_id: string; cap: number; spent: number };
-const TASK_SPEND_SQL = `SELECT t.id, t.project_id, t.session_id, COALESCE(t.budget_usd, ?) AS cap, s.total_cost_usd AS spent
-  FROM tasks t JOIN sessions s ON s.id = t.session_id WHERE t.state IN ('running','review')`;
+// A task's spend is the sum over every session that worked on it (sessions.task_id, set at dispatch/claim),
+// plus its current session: a re-dispatched task keeps what earlier sessions cost.
+const SPENT_SQL = "(SELECT COALESCE(SUM(s.total_cost_usd), 0) FROM sessions s WHERE s.task_id = t.id OR s.id = t.session_id)";
+const TASK_SPEND_SQL = `SELECT t.id, t.project_id, t.session_id, COALESCE(t.budget_usd, ?) AS cap, ${SPENT_SQL} AS spent
+  FROM tasks t WHERE t.state IN ('running','review')`;
+
+/** What a task has cost so far, across all its sessions. */
+export const taskSpend = (db: DB, taskId: string): number =>
+  (db.prepare(`SELECT ${SPENT_SQL} AS c FROM tasks t WHERE t.id = ?`).get(taskId) as { c: number } | undefined)?.c ?? 0;
 
 const openRow = (db: DB, targetKind: string, targetId: string): boolean =>
   !!db
@@ -165,7 +173,7 @@ export class Governor {
   private cached: { at: number; r: Readings } | null = null;
   private queue: Queued[] = [];
   private heavyUsed = 0;
-  private heavyWaiters: (() => void)[] = [];
+  private heavyWaiters: { go: () => void; onAbort: () => void }[] = [];
   private pressureSince: number | null = null;
   private waitNoted = false;
   private lastWarn = -Infinity;
@@ -260,22 +268,101 @@ export class Governor {
 
   // ---- heavy jobs (builds/tests) ----
 
+  /**
+   * Take one of VIBE_GOV_HEAVY_SLOTS global slots, then wait for box headroom. The wait is recorded
+   * (governor_waits; audit `governor.heavy_wait` when it was noticeable). `signal` cancels the request:
+   * a queued wait is dropped and the call rejects; a slot already handed over is given back.
+   * The caller MUST call release() (idempotent).
+   */
+  async acquireHeavy(id?: string, signal?: AbortSignal): Promise<{ release: () => void; waitedMs: number }> {
+    if (!this.enabled) return { release() {}, waitedMs: 0 };
+    const t0 = this.now();
+    await this.takeSlot(signal);
+    try {
+      await this.admitted("heavy", id, signal);
+      if (signal?.aborted) throw new Error("cancelled");
+    } catch (e) {
+      this.giveSlot();
+      throw e;
+    }
+    const waitedMs = this.now() - t0;
+    this.recordWait("heavy", id ?? null, waitedMs);
+    let done = false;
+    return {
+      waitedMs,
+      release: () => {
+        if (done) return;
+        done = true;
+        this.giveSlot();
+      },
+    };
+  }
+
   /** Run `fn` in one of VIBE_GOV_HEAVY_SLOTS global slots, after the box has headroom. */
   async heavy<T>(fn: () => Promise<T>, id?: string): Promise<T> {
     if (!this.enabled) return fn();
-    await new Promise<void>((go) => {
-      if (this.heavyUsed < this.th.heavySlots) {
-        this.heavyUsed++;
-        go();
-      } else this.heavyWaiters.push(go); // the slot is handed over, heavyUsed stays
-    });
+    const slot = await this.acquireHeavy(id);
     try {
-      await new Promise<void>((go) => this.whenAdmitted("heavy", { id }, go));
       return await fn();
     } finally {
-      const next = this.heavyWaiters.shift();
-      if (next) next();
-      else this.heavyUsed--;
+      slot.release();
+    }
+  }
+
+  private takeSlot(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(new Error("cancelled"));
+    if (this.heavyUsed < this.th.heavySlots) {
+      this.heavyUsed++;
+      return Promise.resolve();
+    }
+    return new Promise<void>((go, no) => {
+      const w = { go, onAbort: () => {} };
+      w.onAbort = () => {
+        const i = this.heavyWaiters.indexOf(w);
+        if (i >= 0) {
+          this.heavyWaiters.splice(i, 1);
+          no(new Error("cancelled"));
+        }
+      };
+      signal?.addEventListener("abort", w.onAbort, { once: true });
+      this.heavyWaiters.push(w); // when a slot frees it is handed over: heavyUsed stays
+    });
+  }
+
+  private giveSlot(): void {
+    const next = this.heavyWaiters.shift();
+    if (next) next.go();
+    else this.heavyUsed--;
+  }
+
+  /** Like whenAdmitted, but the wait can be cancelled: the queue entry is removed and the promise rejects. */
+  private admitted(kind: string, id: string | undefined, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(new Error("cancelled"));
+    return new Promise<void>((go, no) => {
+      if (!this.queue.length && this.gate().ok) return go();
+      const q: Queued = { kind, id, since: this.now(), start: go };
+      this.queue.push(q);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          const i = this.queue.indexOf(q);
+          if (i >= 0) {
+            this.queue.splice(i, 1);
+            no(new Error("cancelled"));
+          }
+        },
+        { once: true },
+      );
+    });
+  }
+
+  private recordWait(kind: "heavy" | "admission", ref: string | null, ms: number): void {
+    if (!this.db) return;
+    try {
+      this.db.prepare("INSERT INTO governor_waits (ts, kind, ref, wait_ms) VALUES (?,?,?,?)").run(new Date(this.now()).toISOString(), kind, ref, Math.round(ms));
+      if (kind === "heavy" && ms >= 1000) logEvent(this.db, "governor.heavy_wait", null, `${ref ?? "-"}:${Math.round(ms / 1000)}s`);
+    } catch (e) {
+      console.error("[governor] recordWait failed", (e as Error)?.message ?? e);
     }
   }
 
@@ -291,6 +378,7 @@ export class Governor {
           const q = this.queue.shift()!;
           this.cached = null;
           logEvent(this.db, "governor.start_queued", null, `${q.kind}${q.id ? ":" + q.id : ""}:${Math.round((this.now() - q.since) / 1000)}s`);
+          this.recordWait("admission", `${q.kind}${q.id ? ":" + q.id : ""}`, this.now() - q.since);
           q.start();
         }
         if (this.queue.length && this.now() - this.queue[0].since >= WAIT_NOTE_MS && !this.waitNoted) {
@@ -417,9 +505,7 @@ export class Governor {
     if (q.usd <= row.cap) return { ok: false, status: 400, error: `usd must be above the task's cap ($${row.cap})` };
     db.prepare("UPDATE tasks SET budget_usd = ?, updated_at = ? WHERE id = ?").run(q.usd, new Date().toISOString(), row.id);
     logEvent(db, "governor.budget_raise", deviceId, `task:${row.id}:${q.usd}`);
-    const spent = row.session_id
-      ? ((db.prepare("SELECT total_cost_usd AS c FROM sessions WHERE id = ?").get(row.session_id) as { c: number } | undefined)?.c ?? 0)
-      : 0;
+    const spent = taskSpend(db, row.id);
     const paused = spent >= q.usd;
     if (!paused) {
       resolveInbox(db, { targetKind: "task", targetId: row.id, kind: "budget_paused" });
@@ -440,6 +526,10 @@ export class Governor {
     }
   }
 
+  metricsView(days: number): { days: DayMetrics[] } {
+    return this.db ? metrics(this.db, days, this.now()) : { days: [] };
+  }
+
   // ---- read model for GET /governor ----
 
   view() {
@@ -455,12 +545,85 @@ export class Governor {
       headroom: { ok: h.ok, reasons: h.reasons },
       heavy: { used: this.heavyUsed, total: this.th.heavySlots, waiting: this.heavyWaiters.length },
       queue: this.queue.map((q) => ({ kind: q.kind, since: new Date(q.since).toISOString() })),
+      workerDbs: db ? workerDbView(db) : { ready: 0, failed: [] },
       spend: {
         day: db ? { spentUsd: daySpend(db, now), capUsd: this.dayCap(db), paused: h.dayCapped } : null,
         pausedTasks: tasks.filter((t) => t.spent >= t.cap).map((t) => ({ taskId: t.id, spentUsd: t.spent, capUsd: t.cap })),
       },
     };
   }
+}
+
+// ---- throughput metrics (GET /governor/metrics) ---------------------------------------------
+
+const median = (xs: number[]): number | null => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+const secs = (ms: number | null): number | null => (ms === null ? null : Math.round(ms / 100) / 10);
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+export type DayMetrics = {
+  day: string;
+  stepsMerged: number;
+  costPerMergedStepUsd: number | null; // sum of the merged steps' task spend / steps merged
+  heavyWaits: number;
+  heavyWaitMedianS: number | null;
+  heavyWaitMaxS: number | null;
+  admissionWaits: number;
+  admissionWaitMedianS: number | null;
+  admissionWaitMaxS: number | null;
+  reviewMedianS: number | null; // owner review time: awaiting_approval -> merged
+  reviewMaxS: number | null;
+};
+
+/** One row per local day, oldest first, `days` days ending today (empty days included). */
+export function metrics(db: DB, days: number, nowMs: number = Date.now()): { days: DayMetrics[] } {
+  const n = Math.min(90, Math.max(1, Math.floor(days)));
+  const keys: string[] = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const d = new Date(nowMs);
+    keys.push(localDay(new Date(d.getFullYear(), d.getMonth(), d.getDate() - i, 12).getTime()));
+  }
+  const since = new Date(new Date(`${keys[0]}T00:00:00`).getTime()).toISOString();
+  const by = <T>(rows: T[], tsOf: (r: T) => string): Map<string, T[]> => {
+    const m = new Map<string, T[]>();
+    for (const r of rows) {
+      const k = localDay(Date.parse(tsOf(r)));
+      (m.get(k) ?? m.set(k, []).get(k)!).push(r);
+    }
+    return m;
+  };
+  const waits = db.prepare("SELECT ts, kind, wait_ms FROM governor_waits WHERE ts >= ?").all(since) as { ts: string; kind: string; wait_ms: number }[];
+  const merged = db
+    .prepare("SELECT m.updated_at AS ts, m.ready_at, (SELECT COALESCE(SUM(s.total_cost_usd), 0) FROM sessions s WHERE s.task_id = m.task_id OR s.id = m.session_id) AS cost FROM merge_queue m WHERE m.state = 'merged' AND m.updated_at >= ?")
+    .all(since) as { ts: string; ready_at: string | null; cost: number }[];
+  const w = by(waits, (r) => r.ts);
+  const g = by(merged, (r) => r.ts);
+  return {
+    days: keys.map((day) => {
+      const ws = w.get(day) ?? [];
+      const heavy = ws.filter((x) => x.kind === "heavy").map((x) => x.wait_ms);
+      const adm = ws.filter((x) => x.kind === "admission").map((x) => x.wait_ms);
+      const ms = g.get(day) ?? [];
+      const review = ms.filter((x) => x.ready_at).map((x) => Math.max(0, Date.parse(x.ts) - Date.parse(x.ready_at!)));
+      return {
+        day,
+        stepsMerged: ms.length,
+        costPerMergedStepUsd: ms.length ? round2(ms.reduce((a, x) => a + x.cost, 0) / ms.length) : null,
+        heavyWaits: heavy.length,
+        heavyWaitMedianS: secs(median(heavy)),
+        heavyWaitMaxS: secs(heavy.length ? Math.max(...heavy) : null),
+        admissionWaits: adm.length,
+        admissionWaitMedianS: secs(median(adm)),
+        admissionWaitMaxS: secs(adm.length ? Math.max(...adm) : null),
+        reviewMedianS: secs(median(review)),
+        reviewMaxS: secs(review.length ? Math.max(...review) : null),
+      };
+    }),
+  };
 }
 
 /** Stop one idle detached session (the idle reaper's path: it resumes on the next attach). */
@@ -489,6 +652,13 @@ export function _setGovernorForTest(g: Governor): void {
 
 export function registerGovernorRoutes(app: FastifyInstance): void {
   app.get("/governor", async () => governor.view());
+
+  app.get("/governor/metrics", async (req, reply) => {
+    const raw = (req.query as { days?: string }).days;
+    const days = raw === undefined ? 7 : Number(raw);
+    if (!Number.isInteger(days) || days < 1 || days > 90) return reply.code(400).send({ error: "days must be an integer from 1 to 90" });
+    return governor.metricsView(days);
+  });
 
   app.post("/governor/budget", async (req, reply) => {
     const b = (req.body ?? {}) as { scope?: unknown; usd?: unknown; taskId?: unknown };
