@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { gatewayEnv, listModels, providerFor, type ModelInfo } from "./gateway.js";
+import { gatewayEnv, sessionEnv, listModels, providerFor, type ModelInfo } from "./gateway.js";
 
 function withEnv(vars: Record<string, string | undefined>, fn: () => void) {
   const saved: Record<string, string | undefined> = {};
@@ -66,6 +66,19 @@ test("gatewayEnv sets base URL + token and spreads process.env (keeps PATH)", ()
 test("gatewayEnv falls back to a default token when VIBE_GATEWAY_TOKEN is unset", () => {
   withEnv({ VIBE_GATEWAY_URL: "http://127.0.0.1:4000", VIBE_GATEWAY_TOKEN: undefined }, () => {
     assert.equal(gatewayEnv()!.ANTHROPIC_AUTH_TOKEN, "vibe-gateway");
+  });
+});
+
+test("sessionEnv switches off cross-session messaging, with or without a gateway", () => {
+  withEnv({ VIBE_GATEWAY_URL: undefined }, () => {
+    const env = sessionEnv();
+    assert.equal(env.CLAUDE_CODE_HARBOR_KITE, "0");
+    assert.equal(env.PATH, process.env.PATH);
+  });
+  withEnv({ VIBE_GATEWAY_URL: "http://127.0.0.1:4000" }, () => {
+    const env = sessionEnv();
+    assert.equal(env.CLAUDE_CODE_HARBOR_KITE, "0");
+    assert.equal(env.ANTHROPIC_BASE_URL, "http://127.0.0.1:4000");
   });
 });
 

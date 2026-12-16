@@ -622,7 +622,8 @@ test("model + gateway env: options.model set; env applied only when a gateway is
     assert.equal(captured.env.ANTHROPIC_BASE_URL, "http://127.0.0.1:4000");
     assert.equal(captured.env.ANTHROPIC_AUTH_TOKEN, "tok");
 
-    // Default (no gateway, no model): env stays undefined (real Claude via CLI login).
+    // Default (no gateway, no model): no gateway vars (real Claude via CLI login); env is the
+    // inherited process.env plus the messaging switch (security.md #38).
     captured = null;
     delete process.env.VIBE_GATEWAY_URL;
     delete process.env.VIBE_GATEWAY_TOKEN;
@@ -630,7 +631,8 @@ test("model + gateway env: options.model set; env applied only when a gateway is
     plain.start();
     await waitFor(() => captured !== null);
     assert.equal(captured.model, undefined);
-    assert.equal(captured.env, undefined);
+    assert.equal(captured.env.ANTHROPIC_BASE_URL, undefined);
+    assert.equal(captured.env.PATH, process.env.PATH);
   } finally {
     if (savedUrl === undefined) delete process.env.VIBE_GATEWAY_URL;
     else process.env.VIBE_GATEWAY_URL = savedUrl;

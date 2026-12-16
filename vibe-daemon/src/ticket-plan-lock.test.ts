@@ -127,6 +127,19 @@ test("start() passes the PreToolUse hook only for ticket-origin sessions", () =>
   n.stop();
 });
 
+// security.md #38: built-in cross-session messaging is off for every daemon session.
+test("start() turns off the CLI's cross-session messaging for normal and ticket-origin sessions", () => {
+  for (const origin of [null, "ticket"] as const) {
+    const a = capture();
+    const s = new ClaudeSession(seed(origin), "s1", "/tmp", a.fn as any, undefined, null, "plan");
+    s.start();
+    const env = a.calls[0].options.env;
+    assert.equal(env.CLAUDE_CODE_HARBOR_KITE, "0", String(origin));
+    assert.equal(env.PATH, process.env.PATH); // env replaces the subprocess env, so it must inherit
+    s.stop();
+  }
+});
+
 test("the hook denies in plan, passes through (never allow) for the read-only set, and reads the live mode", async () => {
   const db = seed("ticket");
   const a = capture();

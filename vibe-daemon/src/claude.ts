@@ -21,7 +21,7 @@ import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { WebSocket } from "ws";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
-import { gatewayEnv, isNativeProvider, providerFor } from "./gateway.js";
+import { sessionEnv, isNativeProvider, providerFor } from "./gateway.js";
 import { rulesForPrompt } from "./settings.js";
 import { compactNotice, summarizeContext, type ContextFrame } from "./context.js";
 import { publicCommands, skillNamesFrom, type CommandInfo } from "./commands.js";
@@ -228,7 +228,7 @@ export class ClaudeSession implements EngineSession {
         // default (undefined model → CLI default; undefined env → inherit
         // process.env, i.e. real Claude via CLI login).
         model: this.model ?? undefined,
-        env: gatewayEnv(),
+        env: sessionEnv(),
         mcpServers: this.peerRegistry
           ? {
               [PEER_SERVER]: createPeerServer({

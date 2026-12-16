@@ -35,6 +35,15 @@ export function gatewayEnv(): NodeJS.ProcessEnv | undefined {
   };
 }
 
+// Env for every daemon-started Claude subprocess: gatewayEnv() (or a copy of
+// process.env when no gateway) plus CLAUDE_CODE_HARBOR_KITE=0, which turns off the
+// CLI's built-in cross-session messaging (ListAgents/SendMessage and the inbox
+// socket), so a session is neither listed to nor reachable by other local sessions.
+// The daemon's own vibe-peers tools are separate and unaffected (security.md #38).
+export function sessionEnv(): NodeJS.ProcessEnv {
+  return { ...(gatewayEnv() ?? process.env), CLAUDE_CODE_HARBOR_KITE: "0" };
+}
+
 // price (USD/1M tokens), context (tokens) and tags ("coding", "fast", "cheap", …)
 // are optional, non-secret hints for the picker and the cost meter (ADR 0016).
 export type ModelInfo = { id: string; label: string; provider?: string; price?: Price; context?: number; tags?: string[] };
