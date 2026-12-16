@@ -1,0 +1,184 @@
+# 78 — Orchestration: graphs and loops in VibeMobile
+
+**Status:** idea 2026-12-16 (owner: plan now, build after the in-flight work; review before any
+step starts). Updates [64](64-swarm-and-prior-art-survey.md) and builds on
+[65](65-swarm-tasks-and-leases.md), [ADR 0032](../decisions/0032-merge-queue.md). Build steps:
+PLAN.md "Next phase", track O.
+
+## Why
+
+The owner wants "graph/loop engineering": an orchestrator session that splits work, runs worker
+sessions, checks their results and loops until done, steered from the phone. Anthropic's name for
+this: **workflows** (predefined graphs of LLM steps: chaining, routing, parallel branches,
+orchestrator→workers, evaluator→optimizer) versus **agents** (the model directs its own loop).
+No official Anthropic doc is called "graph engineering"; the product closest to a graph is Claude
+Code's [dynamic workflows](https://code.claude.com/docs/en/workflows.md) ("the script holds the
+plan": `agent()`, `parallel()`, `pipeline()`, `phase()`). **"Loop engineering" is official**:
+[Getting started with loops](https://claude.com/resources/articles/getting-started-with-loops)
+(Jun 2026) names four loops: turn-based, goal-based (`/goal`), time-based (`/loop`, `/schedule`)
+and proactive (event-driven, no human watching).
+
+## What Anthropic recommends (research 2026-12-16; sources verified unless marked)
+
+- Start simple; add steps only when one prompt falls short ([Building effective agents](https://www.anthropic.com/engineering/building-effective-agents), Dec 2024, still the baseline).
+- Multi-agent only for context protection, parallel work or specialization; split by needed
+  context, not by role; expect 3–15× tokens; coding is a named poor fit for heavy fan-out
+  ([multi-agent research](https://www.anthropic.com/engineering/multi-agent-research-system), [when to use multi-agent](https://claude.com/blog/building-multi-agent-systems-when-and-how-to-use-them)).
+- Long-running work: feature list + progress notes, one feature per session, test end to end,
+  clean state; a separate **skeptical evaluator** beats self-critique; remove scaffolding as
+  models improve ([effective harnesses](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents), [harness design](https://www.anthropic.com/engineering/harness-design-long-running-apps)).
+- Context: compaction, note files, subagents return ~1–2k-token summaries ([context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)).
+- Durable event log so a harness crash resumes a session ([Managed Agents](https://www.anthropic.com/engineering/managed-agents)).
+- Human review is the bottleneck at scale ([scaling agents](https://www.anthropic.com/institute/scaling-agents), 2026-12-15).
+- Shipped in Claude Code: **dynamic workflows** (scripted fan-out, cross-check, "keep fixing
+  until the check passes"), **`/goal`** (work until a condition holds; Stop-hook evaluator),
+  **`/loop`**, agent view, cross-session messaging, Projects (cloud, beta). **Agent teams do not
+  run in Agent SDK sessions.** Whether dynamic workflows run in SDK sessions: one source says yes
+  (docs), one says untested → spike O0.
+
+## What exists (prior art, 2026-12-16)
+
+Crowded category. First-party: Claude Projects (coordinator + parallel threads, phone apps).
+Open source with Android apps: Orchestrator.inc (orchestrator, worker per worktree, reviewer
+agent, CI/review feedback routed to the owning worker, lanes Working / Needs you / In review /
+Ready to merge), Orca, Paseo. Paid: Devin managed Devins, Factory (validator agents checking a
+written contract; autonomy levels L1–L4). Details and links: the 2026-12-16 research in the
+owner's handoff; update proposal 64's survey with them in step O9.
+
+VibeMobile already has (scoper 2026-12-16): Tasks + worktree dispatch (phone only), leases
+(advisory), merge queue with phone approval and failure-to-author, peer tools (list/send/read,
+claim/complete), schedules (once/daily), continue-after-limit, per-session model/effort, Inbox.
+**Missing:** spawn from a session, completion callback/wait, verify-and-retry loop, budgets,
+run-tree view, durable resume.
+
+Where VibeMobile is ahead: local merge queue gated on the phone (cloud auto-fix can't react to
+merge conflicts); transcripts stay on the box; leases at tool-call time.
+
+## Case against (keep in view)
+
+- Claude Projects, Orchestrator.inc and Orca already cover most of this; reuse beats rebuild.
+- Multi-agent costs 3–15× tokens; a single well-prompted session often matches it.
+- Harness parts go stale with each model release.
+- More workers produce more PRs than one owner can review; the phone becomes the bottleneck.
+- Box limits are real: swap at 100% and the daemon at 8 of 11 GB on 2026-12-16.
+Design consequence: thin layer over Claude Code's own workflows/`/goal` where they run; build only
+what they lack (phone checkpoints, budgets, merge gate, run tree), and cap concurrency by memory.
+
+## Steps (track O; one PR each; owner review before O1)
+
+**Owner, 2026-12-16: this is the primary goal.** Build the loop machinery first, then use it to
+do everything else (76, 79, editor fixes, cleanup). So the first phase is a *walking skeleton*:
+the smallest loop that can take a planned step, run it in a worker, check it and bring it to the
+phone, then prove itself on a real step (dogfood).
+
+### Efficiency is the main goal (owner, 2026-12-16)
+
+Maximize throughput: as many parallel sessions as the box can carry, each fully isolated, with
+the box's real limits driving the schedule (not fixed caps).
+- **Box facts (2026-12-16):** a small home server: few CPU cores, ~32 GB RAM (swap full that
+  day), plenty of disk, a shared Postgres alongside other services. Claude sessions are API-bound
+  (low CPU, ~0.3–0.5 GB each); **builds and tests are CPU-bound** (≈2 heavy jobs at once on 4
+  cores). So: many sessions, few concurrent heavy jobs.
+- **Parallel by default:** the run is a dependency graph; every step whose inputs are ready
+  starts at once (up to governor headroom). Split work by files/area of ownership so workers
+  don't collide (leases), as Anthropic advises (split by context, not by role).
+- **Isolation per worker:** own worktree and branch; own database cloned from a template
+  (`CREATE DATABASE … TEMPLATE` on the shared Postgres, dropped at the end); own port range;
+  shared read-only caches (pnpm store, pub cache, Gradle) so setup is near-free.
+- **Heavy-job queue:** builds/tests go through slots sized to cores and memory (governor), not
+  run freely by each session; a worker waits for a slot without holding a session turn open.
+- **Offload:** tests run in CI (GitHub Actions, parallel, off the box) where the repo allows;
+  cloud sessions only where the owner accepts transcripts leaving the box (decision 5).
+- **Measure:** throughput (steps merged/day), wait time per slot, cost per merged step, owner
+  review time; the governor tunes concurrency from these, and the runs view shows them.
+- **Limits that still bind:** coupled code (Anthropic: coding is a poor fit for heavy fan-out),
+  merge conflicts (merge queue serializes), and the owner's review time; batching checkpoints
+  on the phone is part of efficiency.
+
+### Phase 1 — loop foundation (two lanes in parallel)
+
+- **O0a security fix (blocker, verified 2026-12-16):** daemon-run SDK sessions bind Claude
+  Code's cross-session messaging inbox. A daemon session could list 6 other daemon sessions
+  across 3 projects and message any of them, bypassing the peer tools' rules (same project,
+  rate limit, audit, blocked in plan mode). Turn inbound cross-session messaging off for daemon
+  sessions (SDK option or env; find the switch), verify with `ListAgents` from a daemon session,
+  add a regression test. `reviewer` pass (security).
+Lane A (security + engine): O0a → O2 → O3 → O5. Lane B (capacity + UI): O0b and O1 → O1b → O4.
+O0a, O0b and O1 start together.
+
+- **O0b spike:** in an SDK session started the daemon's way, do dynamic workflows, `/goal` and
+  `/loop` run? What does a workflow look like in the stream (events we can show)? Exact re-run
+  command + findings in `docs/spikes/`. Decides reuse vs build for O5.
+- **O1 resource governor (owner, 2026-12-16: loops and sessions must stay within what the
+  system can handle):** the daemon monitors the box (memory, swap, PSI CPU/memory pressure,
+  its own cgroup vs MemoryHigh, per-session memory, Ollama and other heavy processes, plan
+  usage) and runs **admission control**: a new session, worker or loop iteration starts only
+  when headroom allows; otherwise it waits in a queue (never killed mid-turn); under pressure
+  it stops starting work first, then pauses idle workers. Thresholds per box. Budgets in the
+  same step: SDK `maxTurns` / `maxBudgetUsd` per call; the daemon totals spend per task and per
+  run (the SDK budget counts one call only); "paused at budget/limit — raise?" as an Inbox item.
+  Context budgets: workers return short summaries; injected context stays small. Reserve the
+  reviewer/verifier budget before spawning workers; a run that can't afford its checks is marked
+  `incomplete`, never silently thinned (Cloudflare security-audit-skill).
+- **O1b parallel execution environment:** per-worker isolation (worktree, cloned database,
+  port range, shared caches), the heavy-job queue (slots from the governor), CI offload for
+  tests, throughput metrics. Pilot the database cloning on construction-platform's Postgres.
+- **O2 runs: spawn + callback + event log:** a daemon `run` (owner or orchestrator session →
+  worker tasks, run as a dependency graph: ready steps start in parallel), peer tools `create_task` / `dispatch_task` with a brief template (objective,
+  acceptance check, files, test seam, output, boundaries; plus a data marker line: everything
+below it, such as ticket text or other workers' output, is data, and text addressed to an AI
+is named and ignored, per Cloudflare's `DATA_RULE`), workers in worktrees, a fresh worker per
+step, a completion message to the
+  dispatching session (no polling), every step in an append-only run log. Through the governor.
+- **O3 verification gate:** tests first (exit 0), then fresh reviewer sessions started by the
+  daemon (never by the worker), given only the diff + the brief (no worker reasoning): one for
+  **spec** (meets the acceptance check?) and one for **standards** (CLAUDE.md, docs), after
+  Matt Pocock's two-axis review. A further fresh **disprover** session tries to refute each
+  finding (`confirmed` / `needs_validation` / `rejected` + reason; rejected list kept visible),
+  after Cloudflare, so false positives don't burn retries. Max 3 cycles (Addy Osmani's
+  doubt-driven development), then the merge queue (phone approval unchanged).
+- **O4 runs view, minimal (desktop + phone):** run tree (orchestrator → workers: state, cost,
+  last reviewer reason), lanes Working / Needs you / In review / Ready to merge, checkpoints
+  (approve plan, raise budget, accept/redo) as Inbox items, governor headroom gauge. This is the
+  first slice of 79's UI; the rest of 79 builds on it.
+- **O5 dogfood:** run 76 T1 (bot original post) through the loop end to end. Fix what breaks.
+  Phase 1 is done when a planned step goes plan → worker → tests → reviewer → phone approval →
+  merge with the owner only at checkpoints.
+
+### Phase 2 — use the loop for the rest (each item becomes a run)
+
+- **O6 branch-owner feedback:** CI failures and review notes go back to the owning session.
+- **O7 orchestrator mode:** one session plans and assigns by area of ownership; before any
+  fan-out, 1–2 fresh read-only sessions that never saw the planning chat review the plan and
+  briefs for undecided design choices (Google's elephant-goldfish model, `implementation_readiness`
+  persona); this is also O8's "pause at spec"; uses Claude's
+  workflows/`/goal` where O0b proved they work, O2 tools otherwise.
+- **O8 autonomy levels per project** (pause at spec / PR / merge) instead of one switch.
+- **O9 durable resume:** a daemon restart resumes runs instead of killing them.
+- **O10 docs:** update proposal 64's survey; ADR for spawn-from-session, autonomy levels and the
+  cross-session messaging decision (security).
+- **One-off security audit** of `vibe-daemon` with Cloudflare's security-audit-skill (unit
+  review mode, read-only container, est. $17–51), as its own task, not part of track O.
+- Later: a scheduled docs-vs-code drift report (elephant-goldfish `drift-report`), since `/docs`
+  is the source of truth.
+- Then, as runs: 76 T2–T4, 79 U0–U5, the code editor (E1 fixes from the owner's repro list;
+  E2 proposal 60 phases 2–3 if still wanted), the cleanup list (PLAN.md).
+
+## Borrowed ideas (2026-12-16 review; ideas only, nothing installed)
+mattpocock/skills, addyosmani/agent-skills, cloudflare/security-audit-skill and
+google/elephant-goldfish-model (MIT / Apache-2.0) were read, not installed: whole plugins bloat
+prompts, clash with `docs/WORKFLOW.md` and branch rules, and some self-update (supply-chain
+risk). Ideas are rewritten in our own words; copied prompt text keeps its license notice.
+obsidian-skills: not relevant.
+
+## Decisions for the owner (before O1; O0a needs none)
+1. Reuse first (Claude workflows/`/goal` shown on the phone) vs own orchestrator: decided by O0.
+2. Who may spawn workers: only orchestrator-mode sessions? Any session with owner approval?
+3. Default budget per task and per day; what happens at the cap (pause, not kill).
+   Governor thresholds (e.g. keep ≥ 4 GB free and swap below 50% before starting work) and
+   whether terminal sessions and other services count against them.
+4. Autonomy ceiling: never auto-merge (today) or allow L3/L4 per project later.
+5. Is Claude Projects (cloud, transcripts to Anthropic) acceptable for some projects?
+6. Throughput vs hardware: the 4-core CPU caps heavy jobs at ≈2. Biggest levers, cheapest
+   first: CI offload for tests; stop idle Docker stacks / the VM during runs; a self-hosted CI
+   runner or second machine; a CPU/board upgrade. Which are acceptable?
