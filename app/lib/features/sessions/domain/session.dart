@@ -109,6 +109,7 @@ class Session {
     this.externalStatus,
     this.worktreeBranch,
     this.continueAfterLimit = false,
+    this.orchestrator = false,
   });
 
   final String id;
@@ -143,6 +144,9 @@ class Session {
   /// Opt-in (proposal 67): resume automatically when the 5-hour usage limit resets.
   final bool continueAfterLimit;
 
+  /// Orchestrator mode (proposal 78, O2): the session plans runs. Set only by PUT /sessions/:id/orchestrator.
+  final bool orchestrator;
+
   factory Session.fromJson(Map<String, dynamic> j) => Session(
         id: j['id'] as String,
         projectId: j['project_id'] as String,
@@ -157,6 +161,7 @@ class Session {
         externalStatus: (j['external'] as Map<String, dynamic>?)?['status'] as String?,
         worktreeBranch: j['worktree_branch'] as String?,
         continueAfterLimit: j['continueAfterLimit'] == true,
+        orchestrator: j['orchestrator'] == true || j['orchestrator'] == 1,
       );
 
   bool get isLive => status == 'live';

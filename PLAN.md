@@ -276,11 +276,11 @@ Owner reviews the plan before any step starts. One PR per step; owner approves m
 - [x] P0 ship in-flight: merge PR #84 (77), then commit these planning docs (76, 78, 79, this section)
 - [x] O0a security: turn off inbound cross-session messaging for daemon sessions (verified reachable 2026-12-16); `reviewer`
 - [x] O0b spike: Claude workflows, `/goal`, `/loop` in SDK sessions; what they emit
-- [ ] O1 resource governor: system monitoring + admission control + budgets (loops and sessions stay within what the box can handle)
-- [ ] O1b parallel execution: per-worker worktree + cloned database + ports + shared caches, heavy-job queue sized to cores, CI offload for tests, throughput metrics
-- [ ] O2 runs: dependency graph (ready steps start in parallel), spawn with a brief, completion callback, run event log
-- [ ] O3 verification gate: tests, then a fresh reviewer session; capped retries; then the merge queue
-- [ ] O4 runs view (desktop + phone): run tree, lanes, checkpoints in the Inbox, headroom gauge (first slice of 79)
+- [x] O1 resource governor: system monitoring + admission control + budgets (loops and sessions stay within what the box can handle)
+- [x] O1b parallel execution: per-worker worktree + cloned database + ports + shared caches, heavy-job queue sized to cores, CI offload for tests, throughput metrics
+- [x] O2 runs: dependency graph (ready steps start in parallel), spawn with a brief, completion callback, run event log
+- [x] O3 verification gate: tests, then a fresh reviewer session; capped retries; then the merge queue
+- [x] O4 runs view (desktop + phone): run tree, lanes, checkpoints in the Inbox, headroom gauge (first slice of 79)
 - [ ] O5 dogfood: 76 T1 through the loop end to end → Phase 1 done
 - [ ] Phase 2, each as a run: O6–O10 (78); 79 U0–U5 (lag readout, IA, design pass, ticket view = 76 T4, performance); code editor: E1 owner repro list → fixes (suspects: re-open doesn't jump to line, silent "not paired" on open, window may not come to front; phone perf check never done), E2 proposal 60 phases 2–3 (format/lint, git gutter/blame) only if still wanted; 76 T2–T3; C3 + paperwork (B0/B3/C3, ADR 0034, 74/75 shipped); cleanup (close 05, ADR 0011, B0 scratch steps, 64 header, 27/28 README rows); owner-only ops (68 A4 raw TCP forward, 69 R7 backup dir, 72 Q1 required checks, 72 Q6 license, PLAN.md:51 placeholder, A4 Windows checks → ADR 0033)
 

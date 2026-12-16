@@ -23,7 +23,7 @@ class InboxItem {
   final String kind;
   final String? projectId;
 
-  /// `session` | `ticket` | `task` | `merge` | `system`.
+  /// `session` | `ticket` | `task` | `merge` | `run` | `system`.
   final String targetKind;
   final String targetId;
   final int count;
@@ -117,6 +117,10 @@ String inboxKindText(String kind) => switch (kind) {
       'merge_ready' => 'Merge ready to approve',
       'merge_bounced' => 'Merge bounced',
       'task_review' => 'Task ready for review',
+      'budget_paused' => 'Budget paused — raise?',
+      'headroom_wait' => 'Waiting for headroom',
+      'run_stalled' => 'Run step stalled',
+      'verify_failed' => 'Verification failed',
       'system_alert' => 'System alert',
       'usage_reset' => 'Usage window resets soon',
       'ticket_awaiting_approval' => 'Ticket awaiting approval',
@@ -141,6 +145,10 @@ IconData inboxKindIcon(InboxItem i) => switch (i.kind) {
       'limit_paused' || 'limit_continued' || 'limit_gave_up' || 'usage_reset' => Icons.timer_outlined,
       'merge_ready' || 'merge_bounced' => Icons.call_merge,
       'task_review' => Icons.task_alt,
+      'budget_paused' => Icons.savings_outlined,
+      'headroom_wait' => Icons.memory,
+      'run_stalled' => Icons.hourglass_bottom,
+      'verify_failed' => Icons.rule,
       'system_alert' => Icons.warning_amber_outlined,
       _ => switch (i.targetKind) {
           'ticket' => Icons.confirmation_number_outlined,

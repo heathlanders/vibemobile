@@ -61,6 +61,7 @@ import 'branch_sheet.dart';
 import 'ci_sheet.dart';
 import 'effort_sheet.dart';
 import '../../editor/presentation/editor_opener.dart';
+import '../../runs/data/runs_api.dart';
 import '../../files/data/project_files_api.dart';
 import '../../files/presentation/upload_to_root.dart';
 import 'file_browser_screen.dart';
@@ -136,6 +137,7 @@ class _PendingImage {
 class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObserver {
   late final ChatSessionController _controller;
   late bool _continueAfterLimit = widget.session.continueAfterLimit; // proposal 67
+  late bool _orchestrator = widget.session.orchestrator; // proposal 78 O2
   late final ChatControllerPool _pool; // read in initState: ref is unsafe in dispose
   late final AttachmentApi _attachments;
   final _picker = ImagePicker();
@@ -663,6 +665,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     try {
       final s = await SessionApi(dioFor(widget.creds)).setContinueAfterLimit(widget.session.id, on);
       if (mounted) setState(() => _continueAfterLimit = s.continueAfterLimit);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not update: $e')));
+    }
+  }
+
+  /// Orchestrator mode (proposal 78, O2/O4): the daemon allows it on Claude sessions only.
+  Future<void> _toggleOrchestrator() async {
+    try {
+      final on = await RunsApi(dioFor(widget.creds)).setOrchestrator(widget.session.id, !_orchestrator);
+      if (mounted) setState(() => _orchestrator = on);
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not update: $e')));
     }
@@ -1213,6 +1225,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
               if (v == 'switch') _switchModel();
               if (v == 'effort') _pickEffort();
               if (v == 'continue') _toggleContinue();
+              if (v == 'orchestrator') _toggleOrchestrator();
               if (v == 'mcp') showMcpSheet(context, _controller);
               if (v == 'ci') showCiSheet(context, creds: widget.creds, sessionId: widget.session.id);
               if (v == 'files') _browseFiles();
@@ -1239,6 +1252,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                   checked: _continueAfterLimit,
                   child: const _ContinueItem(),
                 ),
+              if (_controller.isClaudeEngine)
+                CheckedPopupMenuItem(value: 'orchestrator', checked: _orchestrator, child: const Text('Orchestrator')),
               const PopupMenuItem(value: 'handoff', child: Text('Hand off to another model…')),
               const PopupMenuItem(value: 'tokens', child: Text('Token usage')),
             ],

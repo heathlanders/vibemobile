@@ -326,3 +326,38 @@ Env: `VIBE_VERIFY_MODEL`, `VIBE_VERIFY_EFFORT`, `VIBE_VERIFY_MAX_TURNS`, `VIBE_V
 
 **Later step, not in O3: CI offload.** The daemon never pushes (ADR 0024) and `GIT_HARDEN_ARGS` disables hooks, so a daemon push
 would bypass the repo's leak-scan pre-push hook and publish worker branches. Offloading tests to CI needs its own ADR first.
+
+## What shipped (O4)
+
+The Runs view, app only (the daemon already served everything; no daemon change). `GET /runs`, `GET /runs/:id` and
+`GET /governor` are polled every 5 s while the screen is the visible route, and on pull-to-refresh or the refresh button.
+
+- **Runs screen** (`features/runs/presentation/runs_screen.dart`): the headroom gauge (`governor_gauge.dart`: memory,
+  swap, daemon cgroup, heavy slots with waiting, day spend, headroom ok or the reasons; a reading the box cannot give
+  is left out; "Raise day budget" when the day is paused or at 80% of its cap), a project picker (all projects by
+  default; `project` is optional on `GET /runs`), then four lanes over the steps of the newest 30 running, failed and done runs (the daemon marks a
+  run `done` when every step is completed, before its merges are approved):
+  **Working** (waiting, running), **In review** (verifying), **Needs you** (failed, incomplete, or a live step whose task is
+  in `spend.pausedTasks`, with a "Raise budget" button) and **Ready to merge** (completed with an `awaiting_approval`
+  merge-queue item; a tap opens `showMergeApproval`). Lanes sit side by side from 760 dp, stacked (empty ones hidden)
+  below. The run list under them opens the run detail. Lane rules live in `domain/run.dart` `laneOf` / `assignLanes`.
+- **Run detail** (`run_detail_screen.dart`): steps in dependency order, indented by depth and naming the steps they wait
+  for, each with state, cost, verification cycle, test result, the reviewer's reason, expandable findings (rejected
+  ones stay, muted and struck through), "Open chat" for a step with a session, and a collapsible event log.
+- **Budget raise** (`budget_dialog.dart`): number field prefilled with cap + 5, `POST /governor/budget`; the daemon's
+  400 text shows under the field.
+- **Orchestrator toggle**: a checked "Orchestrator" item in the chat menu (Claude sessions), `PUT /sessions/:id/orchestrator`.
+  `Session.orchestrator` is read from the session row the daemon already returns.
+- **Entry points**: "Runs" in the desktop rail right after Inbox (later rail indexes moved by one; the plan meter now
+  opens index 7), a "Runs" row on the phone's You tab.
+- **Inbox**: labels and icons for `budget_paused`, `headroom_wait`, `run_stalled`, `verify_failed`; target `run` opens the
+  run detail; system targets `governor` and `budget-day` open the Runs screen; `budget_paused` and `verify_failed` are
+  push kinds on the System channel (matching the daemon's `PUSH_KINDS`).
+
+Tests: `app/test/runs_test.dart` (parsing, lanes, run detail, gauge, budget POST and 400, orchestrator PUT, inbox labels,
+nav and push kinds, the rail), `phone_and_mouse_nav_test.dart` (indexes shifted).
+
+Not done: the orchestrator toggle is tested at the API and `Session` level, not through `ChatScreen`; no cancel-run button
+(`POST /runs/:id/cancel` exists); no resume after a budget raise (O9); no WS push, so a change shows within 5 s; the
+Needs-you lane lists the failed steps of the newest 30 lane runs, with no "dismiss"; a task-scoped `budget_paused` item
+opens the Tasks panel, which has no raise button (run steps raise from their Needs-you card).
