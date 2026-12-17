@@ -63,8 +63,8 @@ export interface RunsRuntime {
   start(row: Record<string, unknown>): void;
   /** Deliver a turn to a session (starting it if it is not live); false when it no longer exists. */
   inject(sessionId: string, text: string): boolean;
-  /** Admission seam: false = do not start this step now (it stays waiting). */
-  admit?: (s: StepInfo) => boolean | Promise<boolean>;
+  /** Admission seam: false (or {ok:false, reason}) = do not start this step now (it stays waiting); the reason is shown to the owner. */
+  admit?: (s: StepInfo) => boolean | { ok: boolean; reason?: string } | Promise<boolean | { ok: boolean; reason?: string }>;
   /**
    * Free a finished worker's engine (not its row or worktree). False while it is still busy (its turn
    * after complete_task is not over); true once it is stopped or gone.
@@ -361,8 +361,9 @@ async function startStep(db: DB, run: RunRow, s: StepRow, mode: SessionMode): Pr
   if (starting.has(s.id)) return false;
   starting.add(s.id);
   try {
-    const admitted = rt!.admit ? await rt!.admit({ runId: run.id, taskId: s.id, projectId: run.project_id }) : true;
-    if (!admitted) return deferStep(db, run, s, "waiting for capacity"), false;
+    const a = rt!.admit ? await rt!.admit({ runId: run.id, taskId: s.id, projectId: run.project_id }) : true;
+    const admitted = typeof a === "boolean" ? a : a.ok;
+    if (!admitted) return deferStep(db, run, s, (typeof a === "object" && a.reason) || "waiting for capacity"), false;
     // Stacked branches: build on what the dependencies' workers committed (not merged yet: the owner approves merges).
     const stack: string[] = [];
     for (const d of s.deps) {

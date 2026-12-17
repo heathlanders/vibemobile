@@ -1,6 +1,6 @@
 // Resource governor (proposal 78, step O1). Keeps automatic work inside what the box can carry:
 // admission control from whole-box /proc readings, a FIFO wait queue, a heavy-job semaphore,
-// and spend budgets (per task, per day) that pause, never kill.
+// the plan's own usage limits (5-hour and weekly windows), and a per-task spend budget that pauses, never kills.
 //
 // Gates AUTOMATIC starts only (schedules, continue-after-limit, task dispatch, O2 workers).
 // A start the owner makes themselves is never blocked; it gets a warning when headroom is low.
@@ -15,6 +15,7 @@ import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { notify, resolve as resolveInbox } from "./inbox.js";
 import { realSources, type Sources } from "./system.js";
+import { cachedUsage, type Usage } from "./usage.js";
 import { workerDbView } from "./worker-db.js";
 
 const GIB = 1024 ** 3;
@@ -33,7 +34,7 @@ export type Thresholds = {
   maxMemPsi: number;
   heavySlots: number;
   taskUsd: number;
-  dayUsd: number;
+  maxPlanPct: number;
 };
 
 export function thresholds(env: NodeJS.ProcessEnv = process.env): Thresholds {
@@ -47,7 +48,7 @@ export function thresholds(env: NodeJS.ProcessEnv = process.env): Thresholds {
     maxMemPsi: num("VIBE_GOV_MAX_MEM_PSI", 20),
     heavySlots: Math.floor(num("VIBE_GOV_HEAVY_SLOTS", 2, 1)),
     taskUsd: num("VIBE_BUDGET_TASK_USD", 5),
-    dayUsd: num("VIBE_BUDGET_DAY_USD", 40),
+    maxPlanPct: num("VIBE_GOV_MAX_PLAN_PCT", 90),
   };
 }
 
@@ -124,20 +125,45 @@ export function memoryReasons(r: Readings, t: Thresholds): string[] {
 // ---- budgets ------------------------------------------------------------------------------
 
 const pad = (n: number) => String(n).padStart(2, "0");
+
+// ---- the plan's own limits (Max subscription) ------------------------------------------------
+
+export type PlanWindow = { pct: number; resetsAt: string | null };
+export type PlanState = { fiveHour: PlanWindow | null; weekly: PlanWindow | null };
+
+/** The cached meter (usage.ts): the 5-hour session and the all-models weekly window. A window whose reset time has passed is stale, so it reads as unknown. */
+export function planState(u: Usage | null, nowMs: number): PlanState {
+  const live = (l: { pct: number; resetsAt: string | null } | null | undefined): PlanWindow | null => {
+    if (!l || !Number.isFinite(l.pct)) return null;
+    if (l.resetsAt && Date.parse(l.resetsAt) <= nowMs) return null;
+    return { pct: l.pct, resetsAt: l.resetsAt };
+  };
+  return { fiveHour: live(u?.session), weekly: live(u?.weekly.find((l) => l.label === "All models")) };
+}
+
+const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const utcHm = (d: Date) => `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+
+/** Which plan window says "no room". Unknown usage never blocks. */
+export function planReasons(p: PlanState, t: Thresholds): string[] {
+  const out: string[] = [];
+  const one = (w: PlanWindow | null, name: string, weekly: boolean) => {
+    if (!w || w.pct < t.maxPlanPct) return;
+    const d = w.resetsAt ? new Date(w.resetsAt) : null;
+    const at = d && Number.isFinite(d.getTime()) ? ` (resets ${weekly ? DOW[d.getUTCDay()] + " " : ""}${utcHm(d)})` : "";
+    out.push(`plan ${name} window ${Math.round(w.pct)}%${at}`);
+  };
+  one(p.fiveHour, "5-hour", false);
+  one(p.weekly, "weekly", true);
+  return out;
+}
+
+
 /** The box's local calendar day, "YYYY-MM-DD". */
 export const localDay = (ms: number): string => {
   const d = new Date(ms);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
-const dayStartIso = (ms: number): string => {
-  const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).toISOString();
-};
-
-export const daySpend = (db: DB, ms: number): number =>
-  (db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM usage_events WHERE ts >= ?").get(dayStartIso(ms)) as { c: number }).c;
-
-const DAY_KEY = "gov.day_cap"; // {day:"YYYY-MM-DD", usd} -- a raise applies to that day only
 
 type TaskSpend = { id: string; project_id: string; session_id: string; cap: number; spent: number };
 // A task's spend is the sum over every session that worked on it (sessions.task_id, set at dispatch/claim),
@@ -161,12 +187,13 @@ export type Admit = { ok: true } | { ok: false; reason: string };
 type Reap = () => string | null;
 type Queued = { kind: string; id?: string; since: number; start: () => void };
 
-export type GovernorOpts = { src?: Sources; now?: () => number; env?: NodeJS.ProcessEnv };
+export type GovernorOpts = { src?: Sources; now?: () => number; env?: NodeJS.ProcessEnv; usage?: () => Usage | null };
 
 export class Governor {
   readonly th: Thresholds;
   private readonly src: Sources;
   private readonly now: () => number;
+  private readonly usage: () => Usage | null;
   private db: DB | null = null;
   private reap: Reap | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -178,11 +205,11 @@ export class Governor {
   private waitNoted = false;
   private lastWarn = -Infinity;
   private held = new Map<string, (() => void)[]>(); // sessionId -> input to replay after a raise
-  private dayNoted = false;
 
   constructor(o: GovernorOpts = {}) {
     this.src = o.src ?? realSources;
     this.now = o.now ?? Date.now;
+    this.usage = o.usage ?? cachedUsage;
     this.th = thresholds(o.env);
   }
 
@@ -194,6 +221,12 @@ export class Governor {
   enable(db: DB, reap: Reap | null = null): void {
     this.db = db;
     this.reap = reap;
+    // The old day-budget item can no longer be cleared by a raise (the day cap is gone): close it.
+    try {
+      resolveInbox(db, { targetKind: "system", targetId: "budget-day", kind: "budget_paused" });
+    } catch (e) {
+      console.error("[governor] closing the old day-budget item failed", (e as Error)?.message ?? e);
+    }
   }
 
   /** Enable and run the 10 s tick. Returns stop(). */
@@ -222,19 +255,23 @@ export class Governor {
     return this.cached.r;
   }
 
-  /** Box headroom, plus the day budget. Pure read: no side effects. */
-  headroom(): { ok: boolean; reasons: string[]; memoryOk: boolean; dayCapped: boolean } {
+  /** The plan's 5-hour and weekly usage, from the cached meter (no network). */
+  plan(): PlanState & { reasons: string[] } {
+    const p = planState(this.usage(), this.now());
+    return { ...p, reasons: planReasons(p, this.th) };
+  }
+
+  /** Box headroom, plus the plan's limits. Pure read: no side effects. */
+  headroom(): { ok: boolean; reasons: string[]; memoryOk: boolean } {
     const reasons = memoryReasons(this.readings(), this.th);
     const memoryOk = reasons.length === 0;
-    const dayCapped = this.db ? daySpend(this.db, this.now()) >= this.dayCap(this.db) : false;
-    if (dayCapped) reasons.push(`day budget reached ($${this.dayCap(this.db!)})`);
-    return { ok: reasons.length === 0, reasons, memoryOk, dayCapped };
+    reasons.push(...this.plan().reasons);
+    return { ok: reasons.length === 0, reasons, memoryOk };
   }
 
   private gate(): Admit {
     if (!this.enabled) return { ok: true };
     const h = this.headroom();
-    if (h.dayCapped) this.pauseDay();
     return h.ok ? { ok: true } : { ok: false, reason: h.reasons.join("; ") };
   }
 
@@ -402,35 +439,12 @@ export class Governor {
           }
         }
       }
-      // 3. A new day (or a raise) lifts the day pause.
-      if (this.dayNoted && !h.dayCapped) {
-        this.dayNoted = false;
-        resolveInbox(this.db, { targetKind: "system", targetId: "budget-day", kind: "budget_paused" });
-      }
     } catch (e) {
       console.error("[governor] tick failed", (e as Error)?.message ?? e);
     }
   }
 
   // ---- budgets ----
-
-  dayCap(db: DB): number {
-    const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(DAY_KEY) as { value: string } | undefined;
-    try {
-      const v = row ? JSON.parse(row.value) : null;
-      if (v && v.day === localDay(this.now()) && Number.isFinite(v.usd)) return v.usd;
-    } catch {
-      /* fall through to the default */
-    }
-    return this.th.dayUsd;
-  }
-
-  private pauseDay(): void {
-    if (!this.db || openRow(this.db, "system", "budget-day")) return;
-    this.dayNoted = true;
-    logEvent(this.db, "governor.pause_day", null, `cap=${this.dayCap(this.db)}`);
-    notify(this.db, { kind: "budget_paused", projectId: null, target: { kind: "system", id: "budget-day" } });
-  }
 
   private taskOf(sessionId: string): TaskSpend | undefined {
     if (!this.db) return undefined;
@@ -449,7 +463,6 @@ export class Governor {
     try {
       const t = this.taskOf(sessionId);
       if (t && t.spent >= t.cap) this.pauseTask(t);
-      if (daySpend(this.db, this.now()) >= this.dayCap(this.db)) this.pauseDay();
     } catch (e) {
       console.error("[governor] afterTurn failed", (e as Error)?.message ?? e);
     }
@@ -476,28 +489,12 @@ export class Governor {
 
   /** A paired device raises a cap. Returns the new state, or an error for the route. */
   raise(
-    q: { scope: "day" | "task"; usd: number; taskId?: string },
+    q: { usd: number; taskId?: string },
     deviceId: string | null,
   ): { ok: true; scope: string; capUsd: number; spentUsd: number; paused: boolean } | { ok: false; status: number; error: string } {
     const db = this.db;
     if (!db) return { ok: false, status: 503, error: "the governor is not running" };
     if (!Number.isFinite(q.usd) || q.usd <= 0 || q.usd > 100_000) return { ok: false, status: 400, error: "usd must be a positive number" };
-    if (q.scope === "day") {
-      const cap = this.dayCap(db);
-      if (q.usd <= cap) return { ok: false, status: 400, error: `usd must be above today's cap ($${cap})` };
-      db.prepare(
-        "INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by",
-      ).run(DAY_KEY, JSON.stringify({ day: localDay(this.now()), usd: q.usd }), new Date().toISOString(), deviceId);
-      logEvent(db, "governor.budget_raise", deviceId, `day:${q.usd}`);
-      const spent = daySpend(db, this.now());
-      const paused = spent >= q.usd;
-      if (!paused) {
-        this.dayNoted = false;
-        resolveInbox(db, { targetKind: "system", targetId: "budget-day", kind: "budget_paused" });
-        this.tick(); // queued starts resume now, not at the next timer
-      }
-      return { ok: true, scope: "day", capUsd: q.usd, spentUsd: spent, paused };
-    }
     const row = db.prepare("SELECT id, session_id, COALESCE(budget_usd, ?) AS cap FROM tasks WHERE id = ?").get(this.th.taskUsd, q.taskId ?? "") as
       | { id: string; session_id: string | null; cap: number }
       | undefined;
@@ -535,19 +532,28 @@ export class Governor {
   view() {
     const r = this.readings();
     const h = this.headroom();
+    const p = this.plan();
     const db = this.db;
-    const now = this.now();
     const tasks = db ? (db.prepare(TASK_SPEND_SQL).all(this.th.taskUsd) as TaskSpend[]) : [];
     return {
       enabled: this.enabled,
       readings: { ...r, cgroupPct: r.cgroup?.high ? Math.round((r.cgroup.current / r.cgroup.high) * 100) : null },
       thresholds: { ...this.th, cgroupPct: CGROUP_PCT },
       headroom: { ok: h.ok, reasons: h.reasons },
+      plan: {
+        fiveHourPct: p.fiveHour?.pct ?? null,
+        fiveHourResetsAt: p.fiveHour?.resetsAt ?? null,
+        weeklyPct: p.weekly?.pct ?? null,
+        weeklyResetsAt: p.weekly?.resetsAt ?? null,
+        maxPct: this.th.maxPlanPct,
+        paused: p.reasons.length > 0,
+        reasons: p.reasons,
+      },
       heavy: { used: this.heavyUsed, total: this.th.heavySlots, waiting: this.heavyWaiters.length },
       queue: this.queue.map((q) => ({ kind: q.kind, since: new Date(q.since).toISOString() })),
       workerDbs: db ? workerDbView(db) : { ready: 0, failed: [] },
       spend: {
-        day: db ? { spentUsd: daySpend(db, now), capUsd: this.dayCap(db), paused: h.dayCapped } : null,
+        day: null, // the dollar day budget is gone (the plan's own limits gate instead); kept null for the released app
         pausedTasks: tasks.filter((t) => t.spent >= t.cap).map((t) => ({ taskId: t.id, spentUsd: t.spent, capUsd: t.cap })),
       },
     };
@@ -662,11 +668,12 @@ export function registerGovernorRoutes(app: FastifyInstance): void {
 
   app.post("/governor/budget", async (req, reply) => {
     const b = (req.body ?? {}) as { scope?: unknown; usd?: unknown; taskId?: unknown };
-    if (b.scope !== "day" && b.scope !== "task") return reply.code(400).send({ error: "scope must be 'day' or 'task'" });
+    if (b.scope === "day") return reply.code(400).send({ error: "the day budget was replaced by the plan's own limits; only scope 'task' can be raised" });
+    if (b.scope !== "task") return reply.code(400).send({ error: "scope must be 'task'" });
     if (typeof b.usd !== "number") return reply.code(400).send({ error: "usd must be a number" });
-    if (b.scope === "task" && typeof b.taskId !== "string") return reply.code(400).send({ error: "taskId required" });
+    if (typeof b.taskId !== "string") return reply.code(400).send({ error: "taskId required" });
     const dev = (req as { device?: { id: string } }).device?.id ?? null;
-    const r = governor.raise({ scope: b.scope, usd: b.usd, taskId: b.taskId as string | undefined }, dev);
+    const r = governor.raise({ usd: b.usd, taskId: b.taskId as string | undefined }, dev);
     if (!r.ok) return reply.code(r.status).send({ error: r.error });
     return r;
   });

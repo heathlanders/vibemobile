@@ -297,8 +297,8 @@ export async function buildApp(
       logEvent(db, "session.reap", null, id);
       return true;
     },
-    // Resource governor (78 O1): headroom + day budget; a refused step is deferred and retried by the run.
-    admit: (s) => governor.admit("run_step", { id: s.taskId }).ok,
+    // Resource governor (78 O1): headroom + plan limits; a refused step is deferred and retried by the run.
+    admit: (s) => governor.admit("run_step", { id: s.taskId }),
     // Verification gate (78 O3): fresh read-only reviewers, then the same enqueue as POST /tasks/:id/enqueue (approval stays on the phone).
     verify: { queryFn: queryFn as any },
     enqueueMerge: async (taskId) => {

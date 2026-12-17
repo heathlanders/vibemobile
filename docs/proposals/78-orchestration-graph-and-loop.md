@@ -129,12 +129,12 @@ O0a, O0b and O1 start together.
   ready for O2 workers; it is memory-only, a restart drops it and logs that. The owner's own starts
   are never blocked: they audit `governor.low_headroom` and `POST /sessions` adds an optional
   `headroom` field. After 60 s without headroom, idle detached sessions are reaped one per tick
-  (the idle reaper's path, audited). Budgets read the spend ledger: the day total and the task's
-  session `total_cost_usd`; a crossed cap raises a `budget_paused` Inbox item (push), holds
+  (the idle reaper's path, audited). Budgets read the task's
+  session `total_cost_usd` (the day $ cap was replaced by the plan-limit gate, see Decided 2026-12-17); a crossed cap raises a `budget_paused` Inbox item (push), holds
   automatic input for that task's session and blocks automatic starts; the owner's own input
   still goes through. `POST /governor/budget` raises a cap (audited), `GET /governor` is the
   read model for the O4 gauge ([session-rest.md](../protocols/session-rest.md#get-governor)).
-  Not done: gating the merge-conflict broadcast and peer messages on the day cap (only the task
+  Not done: gating the merge-conflict broadcast and peer messages on the plan gate (only the task
   cap holds them), per-run totals (O2), per-session memory and Ollama readings (the box-wide
   readings already include them), durable queue (O9).
 - **O1b parallel execution environment:** per-worker isolation (worktree, cloned database,
@@ -262,6 +262,8 @@ obsidian-skills: not relevant.
    $5 per task, $40 per day; at a cap, pause and raise an Inbox item ("raise?"), never kill a
    running turn. The whole box counts (system-wide /proc readings), so terminals, Docker, VMs
    and Ollama reduce headroom. Every threshold is per box via env (`VIBE_GOV_*`, `VIBE_BUDGET_*`).
+   **2026-12-17 (O5):** day $ cap replaced by plan-limit gate (owner on Max; cost_usd is API-equivalent, not billed); swap gate requires swap activity.
+   Automatic starts now wait while the plan's 5-hour or weekly window is at or above `VIBE_GOV_MAX_PLAN_PCT` (90); the per-task $ cap stays as the runaway guard.
 4. Autonomy ceiling: never auto-merge (today) or allow L3/L4 per project later.
    **Decided 2026-12-16:** never auto-merge today; design so a project can later opt in to auto-merge after tests and reviewers pass (O8); default off. Nothing is built for it in O2.
 5. Is Claude Projects (cloud, transcripts to Anthropic) acceptable for some projects?
@@ -277,7 +279,7 @@ Runs as a dependency graph of swarm tasks: `runs` and `run_events` tables, run c
 `run_status` / `cancel_run`, a brief template (structured assignment, fixed DATA marker, framed data), a scheduler
 that starts every ready step as a fresh worktree worker in the orchestrator's mode, a completion callback that
 injects a data-framed notice into the orchestrator, failure propagation, and `GET /runs[/:id]`. One function,
-`startStep` in `runs.ts`, starts every step; its `admit` seam calls O1's `governor.admit` (headroom + day budget); a refused step is deferred and retried every 30 s. The verification
+`startStep` in `runs.ts`, starts every step; its `admit` seam calls O1's `governor.admit` (headroom + plan limits); a refused step is deferred, with the governor's reason, and retried every 30 s. The verification
 gate (O3) goes in `onStepCompleted`. Docs: [session-rest.md](../protocols/session-rest.md#orchestration-runs),
 [30](30-session-peer-tools.md#orchestration-run-tools-proposal-78-o2), [security.md](../security.md) #40.
 
@@ -333,8 +335,8 @@ The Runs view, app only (the daemon already served everything; no daemon change)
 `GET /governor` are polled every 5 s while the screen is the visible route, and on pull-to-refresh or the refresh button.
 
 - **Runs screen** (`features/runs/presentation/runs_screen.dart`): the headroom gauge (`governor_gauge.dart`: memory,
-  swap, daemon cgroup, heavy slots with waiting, day spend, headroom ok or the reasons; a reading the box cannot give
-  is left out; "Raise day budget" when the day is paused or at 80% of its cap), a project picker (all projects by
+  swap, daemon cgroup, heavy slots with waiting, the plan's 5-hour and weekly percent, headroom ok or the reasons; a reading the box cannot give
+  is left out), a project picker (all projects by
   default; `project` is optional on `GET /runs`), then four lanes over the steps of the newest 30 running, failed and done runs (the daemon marks a
   run `done` when every step is completed, before its merges are approved):
   **Working** (waiting, running), **In review** (verifying), **Needs you** (failed, incomplete, or a live step whose task is
@@ -351,7 +353,7 @@ The Runs view, app only (the daemon already served everything; no daemon change)
 - **Entry points**: "Runs" in the desktop rail right after Inbox (later rail indexes moved by one; the plan meter now
   opens index 7), a "Runs" row on the phone's You tab.
 - **Inbox**: labels and icons for `budget_paused`, `headroom_wait`, `run_stalled`, `verify_failed`; target `run` opens the
-  run detail; system targets `governor` and `budget-day` open the Runs screen; `budget_paused` and `verify_failed` are
+  run detail; system targets `governor` and (old, now auto-resolved) `budget-day` open the Runs screen; `budget_paused` and `verify_failed` are
   push kinds on the System channel (matching the daemon's `PUSH_KINDS`).
 
 Tests: `app/test/runs_test.dart` (parsing, lanes, run detail, gauge, budget POST and 400, orchestrator PUT, inbox labels,

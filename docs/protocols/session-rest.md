@@ -328,24 +328,31 @@ Bearer-gated like every route. Byte fields are bytes; nothing here carries promp
                 "memPsi": 0, "cpuPsi": 9.44,
                 "cgroup": { "current": 5577478144, "high": 11811160064 }, "cgroupPct": 47 },
   "thresholds": { "minAvailGb": 4, "maxSwapPct": 50, "maxMemPsi": 20, "heavySlots": 2,
-                  "taskUsd": 5, "dayUsd": 40, "cgroupPct": 90 },
+                  "taskUsd": 5, "maxPlanPct": 90, "cgroupPct": 90 },
   "headroom": { "ok": true, "reasons": [] },
+  "plan": { "fiveHourPct": 42, "fiveHourResetsAt": "2026-12-17T14:00:00.000Z",
+            "weeklyPct": 17, "weeklyResetsAt": "2026-12-21T09:00:00.000Z",
+            "maxPct": 90, "paused": false, "reasons": [] },
   "heavy": { "used": 0, "total": 2, "waiting": 0 },
   "queue": [ { "kind": "heavy", "since": "2026-12-16T12:00:00.000Z" } ],
-  "spend": { "day": { "spentUsd": 3.2, "capUsd": 40, "paused": false },
+  "spend": { "day": null,
              "pausedTasks": [ { "taskId": "…", "spentUsd": 5.2, "capUsd": 5 } ] } }
 ```
 
 A reading the box cannot give (`null`: no PSI, no cgroup v2, no swap) is ignored, never blocking.
 `headroom.ok` is false when available memory, swap, memory PSI (`some avg10`) or the daemon's
-cgroup (≥ 90% of `memory.high`) is over its limit, or the day budget is reached; `reasons` says
-which. `cpuPsi` is shown, not gating. Thresholds come from env: `VIBE_GOV_MIN_AVAIL_GB` (4),
+cgroup (≥ 90% of `memory.high`) is over its limit, or the plan's 5-hour or weekly usage window is
+at or above `maxPlanPct`; `reasons` says which (e.g. `plan 5-hour window 93% (resets 14:00 UTC)`).
+`plan` is the Max meter's cached reading (`GET /usage/plan`; no extra network call): percent and
+reset time per window, `null` when unknown. Unknown usage never blocks, and a window past its
+reset time reads as unknown until the meter refreshes. `spend.day` is always `null` (the dollar
+day budget was replaced by the plan's own limits; the key stays for older apps). `cpuPsi` is shown, not gating. Thresholds come from env: `VIBE_GOV_MIN_AVAIL_GB` (4),
 `VIBE_GOV_MAX_SWAP_PCT` (50), `VIBE_GOV_MAX_MEM_PSI` (20), `VIBE_GOV_HEAVY_SLOTS` (2),
-`VIBE_BUDGET_TASK_USD` (5), `VIBE_BUDGET_DAY_USD` (40). The day is the box's local calendar day.
+`VIBE_GOV_MAX_PLAN_PCT` (90), `VIBE_BUDGET_TASK_USD` (5).
 
-`POST /governor/budget` raises a cap: `{scope:"day", usd}` (today only) or
-`{scope:"task", taskId, usd}` (stored on the task). `usd` must be above the current cap, else
-`400`; an unknown task is `404`. Returns `{ok, scope, capUsd, spentUsd, paused}`. A raise that
+`POST /governor/budget` raises a task's cap: `{scope:"task", taskId, usd}` (stored on the task).
+`scope:"day"` is `400` (the day budget was replaced by the plan's own limits). `usd` must be above
+the current cap, else `400`; an unknown task is `404`. Returns `{ok, scope, capUsd, spentUsd, paused}`. A raise that
 clears the cap resolves the `budget_paused` Inbox item and resumes held input / queued starts.
 Audited as `governor.budget_raise`.
 

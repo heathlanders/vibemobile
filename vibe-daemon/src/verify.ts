@@ -12,7 +12,7 @@ import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { DB } from "./db.js";
 import { sessionEnv } from "./gateway.js";
 import { assertGitLayout, gitRun } from "./git-run.js";
-import { daySpend, governor } from "./governor.js";
+import { governor } from "./governor.js";
 import { getTestCommand, resolveRunner } from "./project-settings.js";
 import { runTestCommand, type TestRun } from "./merge-queue.js";
 import { recordUsage } from "./spend.js";
@@ -89,15 +89,13 @@ function taskSpend(db: DB, taskId: string): Spend {
 }
 
 /**
- * Before a step starts: null when the task and the day can pay for its checks, else why not.
+ * Before a step starts: null when the task can pay for its checks, else why not.
  * (A step's own work may still spend the reserve; running out mid-verification is `incomplete`.)
  */
 export function cantAffordVerification(db: DB, taskId: string): string | null {
   const need = reserveUsd();
   const t = taskSpend(db, taskId);
   if (t.cap - t.spent < need) return `task budget $${(t.cap - t.spent).toFixed(2)} left, checks need $${need.toFixed(2)}`;
-  const day = governor.dayCap(db) - daySpend(db, Date.now());
-  if (day < need) return `day budget $${Math.max(0, day).toFixed(2)} left, checks need $${need.toFixed(2)}`;
   return null;
 }
 
@@ -287,10 +285,10 @@ class Run {
   cost = 0;
   constructor(readonly env: VerifyEnv, readonly i: VerifyInput) {}
 
-  /** What the task and the day can still pay for. */
+  /** What the task can still pay for. */
   left(): number {
     const t = taskSpend(this.i.db, this.i.taskId);
-    return Math.min(t.cap - t.spent, governor.dayCap(this.i.db) - daySpend(this.i.db, Date.now()));
+    return t.cap - t.spent;
   }
 
   /**
