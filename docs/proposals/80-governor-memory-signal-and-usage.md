@@ -55,8 +55,9 @@ Verdict: both changes follow established practice; build, no new dependency.
 - **PSI:** also read the daemon cgroup's own `memory.pressure`; block when system or cgroup
   "some avg10" ≥ the existing threshold. PSI reacts late, so it sits next to the pinned check, not
   instead of it.
-- **Swap:** replace "≥ 50% used" with a backstop at ≥ 85% used (zram costs RAM; earlyoom acts near
-  full). Show the swap-in rate (`pswpin` delta from `/proc/vmstat`) in the view; don't gate on it.
+- **Swap:** replace "≥ 50% used" with earlyoom's both-conditions backstop: block only when swap
+  used ≥ `VIBE_GOV_MAX_SWAP_PCT` (default 90) **and** MemAvailable < `VIBE_GOV_SWAP_MIN_AVAIL_GB`
+  (default 8). Swap used alone never blocks. Show the swap-in rate (`pswpin` delta from `/proc/vmstat`) in the view; don't gate on it.
 - MemAvailable < 4 GB unchanged (already excludes reclaimable memory).
 - Acceptance: tests with recorded `memory.stat` / `memory.pressure` / meminfo for the incident
   (admits) and a real-pressure case (blocks); `npm test && npm run typecheck`. Deploy = daemon restart.
@@ -90,8 +91,11 @@ Verdict: both changes follow established practice; build, no new dependency.
   session.
 
 ## Owner decisions (2026-12-17, recommended taken)
-- Thresholds: pinned ≥ 80% of `memory.high`, swap backstop ≥ 85% used. Interim: the box already
-  runs `VIBE_GOV_MAX_SWAP_PCT=85` (env), since zram refilled past 50% minutes after a swap reset.
+- Thresholds: pinned ≥ 80% of `memory.high`. Swap blocks only with both conditions (above); the
+  box runs `VIBE_GOV_MAX_SWAP_PCT=85`, which keeps meaning the swap-used half of that rule.
+  **Why (live data, 2026-12-17):** swap sat at 95% for hours with MemAvailable 17 GB and memory
+  PSI ~0.4 (cold pages of idle services: mi-*, an emulator, flipstack, whisper); a swap-% gate
+  alone blocked all work with the box idle. Owner: "go with recommended", "keep going".
 - Orphans: Inbox item only, no push, no auto-kill.
 - Spend caps: owner is on the subscription plan; the box runs `VIBE_BUDGET_DAY_USD=4000`,
   `VIBE_BUDGET_TASK_USD=500`. Those env vars leak into sessions and fail 3 daemon budget tests
