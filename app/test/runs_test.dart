@@ -66,7 +66,7 @@ final _verification = {
   'cost_usd': 0.3,
 };
 
-Map<String, dynamic> _gov({Object? day = const {'spentUsd': 3.2, 'capUsd': 40, 'paused': false}, Object? cgroup, List<Map<String, dynamic>> paused = const []}) => {
+Map<String, dynamic> _gov({Object? plan = const {'fiveHourPct': 42.0, 'weeklyPct': 17.0, 'maxPct': 90, 'paused': false}, Object? cgroup, List<Map<String, dynamic>> paused = const []}) => {
       'enabled': true,
       'readings': {
         'memTotal': 32 * 1024 * 1024 * 1024,
@@ -78,7 +78,8 @@ Map<String, dynamic> _gov({Object? day = const {'spentUsd': 3.2, 'capUsd': 40, '
       'headroom': {'ok': true, 'reasons': <String>[]},
       'heavy': {'used': 1, 'total': 2, 'waiting': 1},
       'queue': <Object>[],
-      'spend': {'day': day, 'pausedTasks': paused},
+      'plan': plan,
+      'spend': {'day': null, 'pausedTasks': paused},
     };
 
 MergeItem _merge(String taskId, {String state = 'awaiting_approval'}) =>
@@ -116,7 +117,7 @@ class _FakeRuns extends RunsApi {
   @override
   Future<Governor> governor() async => Governor.fromJson(gov ?? _gov());
   @override
-  Future<void> raiseBudget({String? taskId, required double usd}) async => raised.add((taskId, usd));
+  Future<void> raiseBudget({required String taskId, required double usd}) async => raised.add((taskId, usd));
 }
 
 class _FakeTasks extends TaskApi {
@@ -173,9 +174,9 @@ void main() {
       expect(r.countsLabel, '3 steps · 1 running · 2 completed');
     });
 
-    test('governor tolerates spend.day null and cgroup null', () {
-      final g = Governor.fromJson(_gov(day: null));
-      expect(g.day, isNull);
+    test('governor tolerates plan null, spend.day null and cgroup null', () {
+      final g = Governor.fromJson(_gov(plan: null));
+      expect(g.plan, isNull);
       expect(g.cgroupPct, isNull);
       expect(g.heavyWaiting, 1);
       expect(Governor.fromJson(const {}).headroomOk, isTrue);
@@ -293,24 +294,26 @@ void main() {
       expect(find.text('Memory available'), findsOneWidget);
       expect(find.text('Heavy slots'), findsOneWidget);
       expect(find.text('1/2 · 1 waiting'), findsOneWidget);
-      expect(find.text('Day spend'), findsOneWidget);
+      expect(find.text('5-hour plan window'), findsOneWidget);
+      expect(find.text('Weekly plan window'), findsOneWidget);
+      expect(find.text('42%'), findsOneWidget);
+      expect(find.text('Day spend'), findsNothing);
       expect(find.text('Raise day budget'), findsNothing);
     });
 
-    testWidgets('gauge with no day cap and no cgroup omits those rows; paused day offers a raise', (tester) async {
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: GovernorGauge(governor: Governor.fromJson(_gov(day: null))))));
-      expect(find.text('Day spend'), findsNothing);
+    testWidgets('gauge with no plan reading and no cgroup omits those rows; a blocked plan shows why', (tester) async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: GovernorGauge(governor: Governor.fromJson(_gov(plan: null))))));
+      expect(find.text('5-hour plan window'), findsNothing);
       expect(find.text('Daemon memory'), findsNothing);
 
-      var raised = false;
       final g = Governor.fromJson({
-        ..._gov(day: {'spentUsd': 40, 'capUsd': 40, 'paused': true}),
-        'headroom': {'ok': false, 'reasons': ['day budget reached']},
+        ..._gov(plan: {'fiveHourPct': 93.0, 'weeklyPct': null, 'maxPct': 90, 'paused': true}),
+        'headroom': {'ok': false, 'reasons': ['plan 5-hour window 93%']},
       });
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: GovernorGauge(governor: g, onRaiseDay: () => raised = true))));
-      expect(find.textContaining('day budget reached'), findsOneWidget);
-      await tester.tap(find.text('Raise day budget'));
-      expect(raised, isTrue);
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: GovernorGauge(governor: g))));
+      expect(find.textContaining('plan 5-hour window 93%'), findsOneWidget);
+      expect(find.text('93%'), findsOneWidget);
+      expect(find.text('Weekly plan window'), findsNothing);
     });
 
     testWidgets('Runs screen: lanes, ready-to-merge opens the approval, needs-you raises a task budget', (tester) async {
@@ -378,29 +381,27 @@ void main() {
   });
 
   group('budget and orchestrator', () {
-    test('raiseBudget sends the day scope, then the task scope', () async {
+    test('raiseBudget sends the task scope', () async {
       final (api, rec) = _api({'ok': true});
-      await api.raiseBudget(usd: 45);
       await api.raiseBudget(taskId: 't1', usd: 10);
       expect(rec.calls[0].method, 'POST');
       expect(rec.calls[0].path, '/governor/budget');
-      expect(rec.calls[0].data, {'scope': 'day', 'usd': 45.0});
-      expect(rec.calls[1].data, {'scope': 'task', 'taskId': 't1', 'usd': 10.0});
+      expect(rec.calls[0].data, {'scope': 'task', 'taskId': 't1', 'usd': 10.0});
     });
 
     testWidgets('the dialog prefills cap + 5 and shows the 400 message inline', (tester) async {
       final (api, rec) = _api({'error': 'usd must be above the current cap'}, status: 400);
       await tester.pumpWidget(MaterialApp(
-        home: Builder(builder: (c) => TextButton(onPressed: () => showRaiseBudget(c, api, currentCap: 40), child: const Text('go'))),
+        home: Builder(builder: (c) => TextButton(onPressed: () => showRaiseBudget(c, api, taskId: 't1', currentCap: 40), child: const Text('go'))),
       ));
       await tester.tap(find.text('go'));
       await tester.pumpAndSettle();
       expect(find.widgetWithText(TextField, '45'), findsOneWidget);
       await tester.tap(find.text('Raise'));
       await tester.pumpAndSettle();
-      expect(rec.calls.single.data, {'scope': 'day', 'usd': 45.0});
+      expect(rec.calls.single.data, {'scope': 'task', 'taskId': 't1', 'usd': 45.0});
       expect(find.text('usd must be above the current cap'), findsOneWidget); // dialog stays open
-      expect(find.text('Raise the day budget'), findsOneWidget);
+      expect(find.text('Raise this task\'s budget'), findsOneWidget);
     });
 
     test('setOrchestrator sends PUT {on: true}', () async {

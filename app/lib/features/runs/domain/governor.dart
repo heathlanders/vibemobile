@@ -1,18 +1,20 @@
 // GET /governor (proposal 78, O1): the box's headroom, heavy slots and spend. Tolerant:
-// every reading the box cannot give is null (no cgroup, no PSI), `spend.day` is null when
-// no day cap applies.
+// every reading the box cannot give is null (no cgroup, no PSI, no plan meter). The dollar
+// day budget is gone: `plan` carries the Max plan's 5-hour and weekly percent instead.
 
 double? _n(Object? v) => v is num ? v.toDouble() : null;
 Map<String, dynamic> _m(Object? v) => v is Map ? v.cast<String, dynamic>() : const {};
 
-class DaySpend {
-  const DaySpend({required this.spentUsd, required this.capUsd, required this.paused});
-  final double spentUsd;
-  final double capUsd;
-  final bool paused;
+class PlanLimits {
+  const PlanLimits({this.fiveHourPct, this.fiveHourResetsAt, this.weeklyPct, this.weeklyResetsAt, this.maxPct = 90, this.paused = false});
+  final double? fiveHourPct;
+  final DateTime? fiveHourResetsAt;
+  final double? weeklyPct;
+  final DateTime? weeklyResetsAt;
 
-  /// Spent at or above 80% of the cap.
-  bool get nearCap => capUsd > 0 && spentUsd / capUsd >= 0.8;
+  /// Automatic starts wait while either window is at or above this.
+  final double maxPct;
+  final bool paused;
 }
 
 class PausedTask {
@@ -34,7 +36,7 @@ class Governor {
     this.heavyUsed = 0,
     this.heavyTotal = 0,
     this.heavyWaiting = 0,
-    this.day,
+    this.plan,
     this.pausedTasks = const [],
   });
 
@@ -48,7 +50,7 @@ class Governor {
   final int heavyUsed;
   final int heavyTotal;
   final int heavyWaiting;
-  final DaySpend? day;
+  final PlanLimits? plan;
   final List<PausedTask> pausedTasks;
 
   factory Governor.fromJson(Map<String, dynamic> j) {
@@ -56,7 +58,7 @@ class Governor {
     final h = _m(j['headroom']);
     final heavy = _m(j['heavy']);
     final spend = _m(j['spend']);
-    final day = spend['day'];
+    final plan = j['plan'];
     return Governor(
       enabled: j['enabled'] != false,
       memTotal: _n(r['memTotal']) ?? 0,
@@ -68,7 +70,16 @@ class Governor {
       heavyUsed: _n(heavy['used'])?.toInt() ?? 0,
       heavyTotal: _n(heavy['total'])?.toInt() ?? 0,
       heavyWaiting: _n(heavy['waiting'])?.toInt() ?? 0,
-      day: day is Map ? DaySpend(spentUsd: _n(day['spentUsd']) ?? 0, capUsd: _n(day['capUsd']) ?? 0, paused: day['paused'] == true) : null,
+      plan: plan is Map
+          ? PlanLimits(
+              fiveHourPct: _n(plan['fiveHourPct']),
+              fiveHourResetsAt: DateTime.tryParse('${plan['fiveHourResetsAt']}')?.toLocal(),
+              weeklyPct: _n(plan['weeklyPct']),
+              weeklyResetsAt: DateTime.tryParse('${plan['weeklyResetsAt']}')?.toLocal(),
+              maxPct: _n(plan['maxPct']) ?? 90,
+              paused: plan['paused'] == true,
+            )
+          : null,
       pausedTasks: [
         for (final p in (spend['pausedTasks'] as List? ?? const []))
           if (p is Map && p['taskId'] is String) PausedTask(taskId: p['taskId'] as String, spentUsd: _n(p['spentUsd']) ?? 0, capUsd: _n(p['capUsd']) ?? 0),

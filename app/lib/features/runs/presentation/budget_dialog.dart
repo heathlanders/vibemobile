@@ -3,10 +3,10 @@ import 'package:flutter/material.dart';
 import '../data/runs_api.dart';
 import 'run_widgets.dart';
 
-/// Raise a spend cap (proposal 78, O1): the day's, or a task's when [taskId] is set. The
+/// Raise a task's spend cap (proposal 78, O1). The
 /// field starts at the current cap + 5; the daemon's 400 ("must exceed the current cap")
 /// shows under the field. True when the cap was raised.
-Future<bool> showRaiseBudget(BuildContext context, RunsApi api, {String? taskId, required double currentCap}) async {
+Future<bool> showRaiseBudget(BuildContext context, RunsApi api, {required String taskId, required double currentCap}) async {
   final ok = await showDialog<bool>(
     context: context,
     builder: (_) => _RaiseBudgetDialog(api: api, taskId: taskId, currentCap: currentCap),
@@ -17,7 +17,7 @@ Future<bool> showRaiseBudget(BuildContext context, RunsApi api, {String? taskId,
 class _RaiseBudgetDialog extends StatefulWidget {
   const _RaiseBudgetDialog({required this.api, required this.taskId, required this.currentCap});
   final RunsApi api;
-  final String? taskId;
+  final String taskId;
   final double currentCap;
 
   @override
@@ -63,7 +63,7 @@ class _RaiseBudgetDialogState extends State<_RaiseBudgetDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text(widget.taskId == null ? 'Raise the day budget' : 'Raise this task\'s budget'),
+      title: const Text('Raise this task\'s budget'),
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text('Current cap: \$${_fmt(widget.currentCap)}'),
         TextField(

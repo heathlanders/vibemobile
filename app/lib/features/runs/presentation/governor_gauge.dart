@@ -5,21 +5,18 @@ import '../../system/domain/system_snapshot.dart';
 import '../domain/governor.dart';
 
 /// The headroom gauge (proposal 78, O1) from GET /governor: memory, swap, the daemon's
-/// cgroup, heavy slots and the day's spend as bars (the look of the System page), and
+/// cgroup, heavy slots and the plan's 5-hour and weekly usage as bars (the look of the System page), and
 /// whether the box has headroom or why not. A reading the box can't give is left out.
 class GovernorGauge extends StatelessWidget {
-  const GovernorGauge({super.key, required this.governor, this.onRaiseDay});
+  const GovernorGauge({super.key, required this.governor});
   final Governor governor;
-
-  /// Shown on the day-spend row when the day is paused or at 80% of its cap.
-  final VoidCallback? onRaiseDay;
 
   @override
   Widget build(BuildContext context) {
     final g = governor;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final day = g.day;
+    final plan = g.plan;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(Spacing.md),
@@ -49,19 +46,29 @@ class GovernorGauge extends StatelessWidget {
               frac: g.heavyUsed / g.heavyTotal,
               value: '${g.heavyUsed}/${g.heavyTotal}${g.heavyWaiting > 0 ? ' · ${g.heavyWaiting} waiting' : ''}',
             ),
-          if (day != null)
+          if (plan?.fiveHourPct != null)
             _Bar(
-              label: day.paused ? 'Day spend (paused)' : 'Day spend',
-              frac: day.capUsd <= 0 ? 0 : day.spentUsd / day.capUsd,
-              value: '\$${day.spentUsd.toStringAsFixed(2)} of \$${day.capUsd.toStringAsFixed(0)}',
-              over: day.paused,
+              label: '5-hour plan window',
+              frac: plan!.fiveHourPct! / 100,
+              value: _planValue(plan.fiveHourPct!, plan.fiveHourResetsAt),
+              over: plan.fiveHourPct! >= plan.maxPct,
             ),
-          if (day != null && (day.paused || day.nearCap) && onRaiseDay != null)
-            Align(alignment: Alignment.centerRight, child: TextButton(onPressed: onRaiseDay, child: const Text('Raise day budget'))),
+          if (plan?.weeklyPct != null)
+            _Bar(
+              label: 'Weekly plan window',
+              frac: plan!.weeklyPct! / 100,
+              value: _planValue(plan.weeklyPct!, plan.weeklyResetsAt),
+              over: plan.weeklyPct! >= plan.maxPct,
+            ),
         ]),
       ),
     );
   }
+}
+
+String _planValue(double pct, DateTime? resets) {
+  final at = resets == null ? '' : ' · resets ${resets.hour.toString().padLeft(2, '0')}:${resets.minute.toString().padLeft(2, '0')}';
+  return '${pct.toStringAsFixed(0)}%$at';
 }
 
 class _Bar extends StatelessWidget {
