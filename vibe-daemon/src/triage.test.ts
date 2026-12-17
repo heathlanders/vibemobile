@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { openDb } from "./db.js";
 import { changeState, createTicket, getTicket } from "./tickets.js";
-import { triage, triageCandidates } from "./triage.js";
+import { TRIAGE_TIMEOUT_MS, fallbackSummary, triage, triageCandidates } from "./triage.js";
 
 function setup() {
   const db = openDb(":memory:");
@@ -46,6 +46,7 @@ test("request: chat endpoint, no tools, format schema, short keep_alive, default
   assert.deepEqual(body.format.properties.verdict.enum, ["new", "matches", "done"]);
   assert.equal(typeof body.messages[0].content, "string");
   assert.match(body.messages[0].content, /UNTRUSTED DATA/);
+  for (const t of ["'bug' if", "'feature' if", "'update' if", "never empty"]) assert.ok(body.messages[0].content.includes(t), t);
   const user = JSON.parse(body.messages[1].content);
   assert.match(user.post, /login button/);
   assert.deepEqual(Object.keys(user.candidates[0]).sort(), ["number", "summary", "state", "title"].sort());
@@ -157,4 +158,41 @@ test("matches needs an open ref and done a closed one; a mismatch downgrades to 
   assert.deepEqual(pick(await run("done", closed.number)), ["done", closed.number]);
   assert.deepEqual(pick(await run("matches", closed.number)), ["new", null]); // a closed ticket can't be "matches"
   assert.deepEqual(pick(await run("done", 1)), ["new", null]); // an open ticket can't be "done"
+});
+
+// Raw `message.content` strings recorded from qwen3.5:9b on the box (76 T2), made-up posts.
+const recorded = {
+  bug: '{\n  "verdict": "new",\n  "ref": null,\n  "type": "bug",\n  "title": "Export button on invoices page does nothing",\n  "summary": "The export button located on the invoices page is unresponsive; clicking it results in no file download and displays no error message.",\n  "missing": [\n    "Does this happen for all invoice types or specific ones?"\n  ]\n}',
+  feature: '{\n  "verdict": "new",\n  "ref": null,\n  "type": "feature",\n  "title": "Basic Plan User Cap",\n  "summary": "The poster requests capping the Basic plan at 5 users so that larger teams have a reason to upgrade.",\n  "missing": []\n}',
+  update: '{\n  "verdict": "new",\n  "ref": null,\n  "type": "update",\n  "title": "Rename pricing plan from Starter to Solo and reorder page sections",\n  "summary": "The poster requests changing the name of the \'Starter\' pricing plan to \'Solo\' on the pricing page. Additionally, they want the FAQ section moved so it appears above the testimonials.",\n  "missing": []\n}',
+};
+
+test("recorded model outputs for a bug, a feature and an update keep their type and summary", async () => {
+  const db = setup();
+  for (const [type, content] of Object.entries(recorded)) {
+    const r = await triage(db, "p1", "some post", { fetchFn: answer(content) });
+    assert.equal(r.ok && r.type, type);
+    assert.ok(r.ok && r.summary.length > 20, type);
+    assert.ok(r.ok && !r.summary.includes("\n"));
+  }
+});
+
+test("an empty or markup-only summary falls back to the post's first lines", async () => {
+  const db = setup();
+  const post = "\n  Export button does nothing  \n\nTried Chrome and Firefox.\nNo error shows.\nFourth line is dropped.";
+  for (const summary of ["", "   ", "<b></b>"]) {
+    const r = await triage(db, "p1", post, { fetchFn: answer({ ...good, summary }) });
+    assert.equal(r.ok && r.summary, "Export button does nothing Tried Chrome and Firefox. No error shows.");
+  }
+  assert.equal(fallbackSummary("x".repeat(500)).length, 300);
+  assert.equal(fallbackSummary("see [docs](http://e.example)"), "see docs");
+});
+
+test("malformed model JSON (cut off mid-answer) is triage_unavailable", async () => {
+  const cut = recorded.bug.slice(0, 80);
+  assert.deepEqual(await triage(setup(), "p1", "x", { fetchFn: answer(cut) }), { ok: false, error: "triage_unavailable" });
+});
+
+test("the timeout covers a cold model load (34 s measured on the box)", () => {
+  assert.ok(TRIAGE_TIMEOUT_MS >= 40_000);
 });

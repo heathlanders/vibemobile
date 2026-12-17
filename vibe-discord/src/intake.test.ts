@@ -72,7 +72,14 @@ test("triage_unavailable and busy offer Create untriaged", async () => {
     const { reply } = await posted(v, { content: "Login page is broken\nmore text" });
     assert.deepEqual(labels(reply!.out), ["Create untriaged", "Not a ticket", "[Change type]"]);
     assert.equal(reply!.out.embed!.title, "Login page is broken");
+    assert.equal(reply!.out.embed!.description, "Login page is broken more text");
   }
+});
+
+test("a triage with an empty summary shows the post's first lines instead", async () => {
+  const { reply } = await posted({ summary: "" }, { content: "  Export does nothing\n\nTried two browsers.\nNo error.\nDropped line." });
+  assert.equal(reply!.out.embed!.description, "Export does nothing Tried two browsers. No error.");
+  assert.equal(parseProposal(reply!.out.embed)!.summary, "Export does nothing Tried two browsers. No error.");
 });
 
 test("customIds are restart-safe: the proposal parses back from the stored embed alone", async () => {
