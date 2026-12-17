@@ -5,13 +5,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "./db.js";
 import { createWorktree } from "./worktree.js";
 import { notify } from "./inbox.js";
-import { startTaskMergeWatch, sweepMergedTasks } from "./task-merge-watch.js";
+import { originUrl, startTaskMergeWatch, sweepMergedTasks } from "./task-merge-watch.js";
 
 const ROOT = mkdtempSync(join(tmpdir(), "vibe-mergewatch-"));
 test.after(() => rmSync(ROOT, { recursive: true, force: true }));
@@ -160,4 +160,43 @@ test("startTaskMergeWatch sweeps on its interval and stops", async () => {
     w.stop();
   }
   assert.equal(stateOf(t.id), "done");
+});
+
+test("agent-written remote config cannot make the fetch run a command", async () => {
+  const { dir, origin, db, task, mergeOnOrigin, stateOf } = setup();
+  const t = await task("review");
+  mergeOnOrigin(t.wt.branch);
+  const marker = join(ROOT, `pwned-${n}`);
+  const evil = join(ROOT, `evil-${n}.sh`);
+  writeFileSync(evil, `#!/bin/sh\ntouch ${marker}\nexec git-upload-pack "$@"\n`);
+  chmodSync(evil, 0o755);
+  // remote.origin.* and core.gitProxy are ignored: the fetch goes by URL with a pinned upload-pack.
+  git(dir, "config", "remote.origin.uploadpack", evil);
+  git(dir, "config", "remote.origin.proxy", evil);
+  git(dir, "config", "remote.origin.vcs", "evil");
+  git(dir, "config", "core.gitProxy", evil);
+  assert.deepEqual(await sweepMergedTasks(db), [t.id]);
+  assert.equal(existsSync(marker), false, "the configured upload-pack never ran");
+
+  // A URL rewrite or a non-allowlisted URL refuses the fetch (logged like a fetch failure).
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    git(dir, "config", "url.ext::sh -c touch% /tmp/x.insteadOf", origin);
+    await assert.rejects(originUrl(dir), /insteadOf/);
+    git(dir, "config", "--remove-section", "url.ext::sh -c touch% /tmp/x");
+    for (const bad of ["ext::sh -c id", "fd::3", "evil::x", "-oProxyCommand=x:y", "git://host/r", "file:///tmp/r", "http://host/r", "rel/path"]) {
+      git(dir, "config", "remote.origin.url", bad);
+      await assert.rejects(originUrl(dir), /not https/, bad);
+    }
+    const t2 = await task("review");
+    assert.deepEqual(await sweepMergedTasks(db), []);
+    assert.equal(stateOf(t2.id), "review");
+  } finally {
+    console.error = orig;
+  }
+  for (const good of ["git@github.com:owner/repo.git", "https://github.com/owner/repo.git", "ssh://git@github.com/owner/repo.git", origin]) {
+    git(dir, "remote", "set-url", "origin", good);
+    assert.equal(await originUrl(dir), good);
+  }
 });

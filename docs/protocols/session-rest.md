@@ -80,7 +80,14 @@ GitHub never passes the merge queue, so it would stay `review`/`ready` and keep 
 session its last `step_started` event names), skipping any task with an active merge queue item. Per project
 it runs `git fetch origin +refs/heads/<target>:refs/remotes/origin/<target>` (target = the session's
 `target_branch`, else `main`; fetch only, nothing is pushed) under the project lock; a failed fetch skips that
-project for the sweep and is logged once until a fetch succeeds. The branch sha is the local
+project for the sweep and is logged once until a fetch succeeds. This is the daemon's only network git call,
+and the agent can write `.git/config`, so the fetch never goes by remote name (that would honour
+`remote.origin.uploadpack`/`.proxy`/`.vcs`): it reads `remote.origin.url`, accepts only `https://`, `ssh://`,
+scp-form `user@host:path` or an absolute local path (no `<helper>::`, no host starting with `-`), refuses the
+project if any `url.*.insteadOf`/`pushInsteadOf` is configured, and runs `git fetch --upload-pack=git-upload-pack
+-- <url> <refspec>` with `protocol.allow=never` plus only https/ssh/file allowed, on top of `GIT_HARDEN_ARGS`.
+Residual: the URL is whatever origin says now (not pinned), so an agent can point origin at its own repo and get
+its own task marked `done`, which lifts its scope lease early; it gains no code execution. The branch sha is the local
 `refs/heads/<branch>`, else `refs/remotes/origin/<branch>`; no ref, or a tip equal to the session's
 `base_ref` (no work), is skipped. If `git merge-base --is-ancestor <sha> origin/<target>` holds, the task goes
 `done` (guarded `UPDATE … WHERE state IN ('review','ready')`, so a `running` task is never touched), its open

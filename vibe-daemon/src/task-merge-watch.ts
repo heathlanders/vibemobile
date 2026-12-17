@@ -1,7 +1,8 @@
 // Tasks merged outside the daemon (`gh pr merge`, a merge on GitHub): the merge queue never sees them,
 // so their task would stay in review/ready and keep holding its file scope. Every 2 minutes this fetches
 // each affected project's target branch from origin and marks a task done once its branch tip is an
-// ancestor of origin/<target>. Fetch only: nothing is pushed or written on the remote.
+// ancestor of origin/<target>. Fetch only: nothing is pushed or written on the remote. This is the
+// daemon's only network git call; see originUrl for how it is kept off agent-written config.
 
 import type { DB } from "./db.js";
 import { gitRun } from "./git-run.js";
@@ -37,6 +38,31 @@ const candidates = (db: DB): Candidate[] =>
 
 const failing = new Set<string>(); // project ids whose last fetch failed: logged once until one succeeds
 
+// The agent can write .git/config, and gitRun's hardening does not cover what a fetch runs:
+// remote.<name>.uploadpack / .proxy / .vcs, core.gitProxy, url.*.insteadOf. So the fetch never goes by
+// remote name: it reads origin's URL, accepts only https, ssh (URL or scp form) or an absolute local path,
+// refuses any url.*.insteadOf rewrite, pins --upload-pack and allows only those transports.
+const URL_OK = [
+  /^https:\/\/(?!-)[^\s]+$/,
+  /^ssh:\/\/(?:[A-Za-z0-9._-]+@)?(?!-)[^\s]+$/,
+  /^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*:(?!\/\/)[^\s]+$/, // git@github.com:owner/repo.git
+  /^\/[^\s]*$/,
+];
+const FETCH_ARGS = [
+  "-c", "protocol.allow=never",
+  "-c", "protocol.https.allow=always",
+  "-c", "protocol.ssh.allow=always",
+  "-c", "protocol.file.allow=always",
+];
+
+export async function originUrl(path: string): Promise<string> {
+  const keys = (await gitRun(path, ["config", "-z", "--list"])).stdout.split("\0").map((e) => e.split("\n", 1)[0].toLowerCase());
+  if (keys.some((k) => /^url\..+\.(pushinsteadof|insteadof)$/.test(k))) throw new Error("a url.*.insteadOf rewrite is configured");
+  const url = (await gitRun(path, ["config", "--get", "remote.origin.url"])).stdout.trim();
+  if (url.includes("::") || !URL_OK.some((re) => re.test(url))) throw new Error("origin URL is not https, ssh or a local path");
+  return url;
+}
+
 async function branchSha(path: string, branch: string): Promise<string | null> {
   for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
     const sha = await gitRun(path, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).then((r) => r.stdout.trim(), () => "");
@@ -60,7 +86,12 @@ export async function sweepMergedTasks(db: DB): Promise<string[]> {
       const fetched = new Set<string>();
       for (const target of new Set(list.map((c) => c.target))) {
         try {
-          await gitRun(path, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${target}:refs/remotes/origin/${target}`], { timeout: FETCH_MS });
+          const url = await originUrl(path);
+          await gitRun(
+            path,
+            [...FETCH_ARGS, "fetch", "--quiet", "--no-tags", "--upload-pack=git-upload-pack", "--", url, `+refs/heads/${target}:refs/remotes/origin/${target}`],
+            { timeout: FETCH_MS },
+          );
           fetched.add(target);
         } catch (e) {
           if (!failing.has(projectId)) console.error(`[task-merge-watch] fetch failed for project ${projectId}:`, (e as Error)?.message ?? e);
