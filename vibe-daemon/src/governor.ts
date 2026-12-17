@@ -35,6 +35,7 @@ const WARN_EVERY_MS = 60_000;
 export type Thresholds = {
   minAvailGb: number;
   maxSwapPct: number;
+  swapMinAvailGb: number;
   maxMemPsi: number;
   heavySlots: number;
   taskUsd: number;
@@ -48,7 +49,8 @@ export function thresholds(env: NodeJS.ProcessEnv = process.env): Thresholds {
   };
   return {
     minAvailGb: num("VIBE_GOV_MIN_AVAIL_GB", 4),
-    maxSwapPct: num("VIBE_GOV_MAX_SWAP_PCT", 85),
+    maxSwapPct: num("VIBE_GOV_MAX_SWAP_PCT", 90),
+    swapMinAvailGb: num("VIBE_GOV_SWAP_MIN_AVAIL_GB", 8),
     maxMemPsi: num("VIBE_GOV_MAX_MEM_PSI", 20),
     heavySlots: Math.floor(num("VIBE_GOV_HEAVY_SLOTS", 2, 1)),
     taskUsd: num("VIBE_BUDGET_TASK_USD", 5),
@@ -156,8 +158,11 @@ export function memoryReasons(r: Readings, t: Thresholds): string[] {
   if (r.memAvailable !== null && r.memAvailable < t.minAvailGb * GIB) {
     out.push(`available memory ${(r.memAvailable / GIB).toFixed(1)} GB is under ${t.minAvailGb} GB`);
   }
-  // Swap is a backstop only (pages stay there until touched; zram costs RAM; earlyoom acts near full).
-  if (r.swapUsedPct !== null && r.swapUsedPct >= t.maxSwapPct) out.push(`swap ${r.swapUsedPct}% used (limit ${t.maxSwapPct}%)`);
+  // Swap is a backstop with earlyoom's both-conditions rule: full swap alone is cold pages from idle
+  // services (they stay until touched), so it counts only while available memory is also low.
+  if (r.swapUsedPct !== null && r.swapUsedPct >= t.maxSwapPct && r.memAvailable !== null && r.memAvailable < t.swapMinAvailGb * GIB) {
+    out.push(`swap ${r.swapUsedPct}% used (limit ${t.maxSwapPct}%) with available memory ${(r.memAvailable / GIB).toFixed(1)} GB under ${t.swapMinAvailGb} GB`);
+  }
   if (r.memPsi !== null && r.memPsi >= t.maxMemPsi) out.push(`memory pressure ${r.memPsi} (limit ${t.maxMemPsi})`);
   const cg = r.cgroup;
   if (cg?.psi != null && cg.psi >= t.maxMemPsi) out.push(`daemon memory pressure ${cg.psi} (limit ${t.maxMemPsi})`);
