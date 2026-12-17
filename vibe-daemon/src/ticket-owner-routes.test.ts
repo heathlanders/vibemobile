@@ -16,7 +16,7 @@ import { openDb, type DB } from "./db.js";
 import { buildApp } from "./app.js";
 import { createPairingCode } from "./auth.js";
 import { discordEvents, type DiscordEvent } from "./discord-events.js";
-import { addEvent, changeState, createTicket, mergeTickets, type StateOp } from "./tickets.js";
+import { addEvent, changeState, createTicket, mergeTickets, requestUrgent, setPriority, ticketPush, type StateOp } from "./tickets.js";
 import { listTickets, resolveTicket, type PeerDeps } from "./peer-tools.js";
 import type { SessionMode } from "./engine.js";
 
@@ -51,7 +51,7 @@ const count = (db: DB, t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t}
 
 test("owner routes need a device token", async () => {
   const { app } = await setup();
-  for (const [m, url] of [["POST", "/tickets/1/state"], ["POST", "/tickets/1/build"], ["POST", "/tickets/1/task"], ["POST", "/tickets/1/reply"], ["POST", "/projects/p1/tickets"], ["POST", "/notes/x/promote"]]) {
+  for (const [m, url] of [["POST", "/tickets/1/state"], ["POST", "/tickets/1/build"], ["POST", "/tickets/1/task"], ["POST", "/tickets/1/reply"], ["POST", "/tickets/1/priority"], ["POST", "/projects/p1/tickets"], ["POST", "/notes/x/promote"]]) {
     assert.equal((await app.inject({ method: m as "POST", url })).statusCode, 401, url);
   }
 });
@@ -496,5 +496,98 @@ test("merging a ticket clears its built flag", async () => {
   db.prepare("UPDATE tickets SET built_at = 'x' WHERE id = ?").run(a.id);
   assert.ok(mergeTickets(db, "p1", a.number, b.number, OWN).ok);
   assert.equal(row(db, a.id).built_at, null);
+  stop();
+});
+
+// ---- priority, urgent request, links (proposal 79 U1b) ------------------------------------
+
+test("priority: owner sets it from the app, bad values 400, settles an open urgent request", async () => {
+  const { db, app, auth: h, post, stop } = await setup();
+  const t = mk(db);
+  assert.equal(row(db, t.id).priority, "none", "default");
+  assert.ok(requestUrgent(db, row(db, t.id), "collaborator", COL).ok);
+  const open = () => db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE target_kind = 'ticket' AND target_id = ? AND kind = 'ticket_urgent' AND done_at IS NULL").get(String(t.id)) as { n: number };
+  assert.equal(open().n, 1);
+  assert.equal((await post(`/tickets/${t.id}/priority`, { priority: "low" })).statusCode, 400);
+  assert.equal((await post(`/tickets/${t.id}/priority`, {})).statusCode, 400);
+  assert.equal((await post(`/tickets/999/priority`, { priority: "high" })).statusCode, 404);
+  assert.equal(row(db, t.id).priority, "none");
+  const r = await post(`/tickets/${t.id}/priority`, { priority: "urgent" });
+  assert.equal(r.statusCode, 200);
+  assert.deepEqual(r.json(), { priority: "urgent" });
+  assert.equal(row(db, t.id).priority, "urgent");
+  assert.equal(open().n, 0, "the owner's answer settles the request");
+  assert.ok(db.prepare("SELECT 1 FROM events WHERE kind = 'ticket.priority' AND detail = ?").get(`${t.id}:urgent`), "audited");
+  // Read routes return it.
+  assert.equal((await app.inject({ method: "GET", url: `/tickets/${t.id}`, headers: h })).json().ticket.priority, "urgent");
+  assert.equal((await app.inject({ method: "GET", url: "/projects/p1/tickets", headers: h })).json()[0].priority, "urgent");
+  assert.equal((await app.inject({ method: "GET", url: "/tickets/search?q=button", headers: h })).json()[0].priority, "urgent");
+  stop();
+});
+
+test("priority: no token = 401; a collaborator or Discord owner cannot set it", async () => {
+  const { db, app, stop } = await setup();
+  const t = mk(db);
+  const res = await app.inject({ method: "POST", url: `/tickets/${t.id}/priority`, payload: { priority: "urgent" } });
+  assert.equal(res.statusCode, 401);
+  const bad = await app.inject({ method: "POST", url: `/tickets/${t.id}/priority`, headers: { authorization: "Bearer nope" }, payload: { priority: "urgent" } });
+  assert.equal(bad.statusCode, 401);
+  for (const actor of ["collaborator", "owner", "system"] as const) assert.deepEqual(setPriority(db, row(db, t.id), "urgent", actor), { ok: false, error: "forbidden" }, actor);
+  assert.equal(row(db, t.id).priority, "none");
+  stop();
+});
+
+test("urgent request: a collaborator raises one ticket_urgent row (stacking), priority unchanged", async () => {
+  const { db, stop } = await setup();
+  const t = mk(db);
+  const sent: Record<string, string>[] = [];
+  ticketPush.send = (_db, data) => void sent.push(data);
+  try {
+    assert.deepEqual(requestUrgent(db, row(db, t.id), "collaborator", COL), { ok: true, raised: true });
+    assert.deepEqual(requestUrgent(db, row(db, t.id), "collaborator", COL), { ok: true, raised: true });
+    const rows = db.prepare("SELECT kind, count FROM inbox WHERE target_kind = 'ticket' AND target_id = ? AND kind = 'ticket_urgent'").all(String(t.id)) as any[];
+    assert.deepEqual(rows, [{ kind: "ticket_urgent", count: 2 }], "one row, stacked");
+    assert.equal(sent.filter((d) => d.type === "ticket_urgent").length, 1, "pushed once: repeats stack quietly while the row is open");
+    assert.ok(sent.every((d) => !Object.values(d).some((v) => v.includes("button"))), "push stays content-free");
+    assert.equal(row(db, t.id).priority, "none");
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM ticket_events WHERE ticket_id = ? AND kind = 'note' AND text = 'requested urgent' AND author = ?").get(t.id, COL) as { n: number }).n, 1, "logged once while the row is open");
+    // The owner path is setPriority; a closed or already-urgent ticket raises nothing.
+    assert.deepEqual(requestUrgent(db, row(db, t.id), "owner", OWN), { ok: false, error: "forbidden" });
+    db.prepare("UPDATE tickets SET priority = 'urgent' WHERE id = ?").run(t.id);
+    assert.deepEqual(requestUrgent(db, row(db, t.id), "collaborator", COL), { ok: true, raised: false });
+    to(db, t.id, "rejected");
+    assert.deepEqual(requestUrgent(db, row(db, t.id), "collaborator", COL), { ok: false, error: "bad_transition" });
+  } finally {
+    ticketPush.send = undefined;
+  }
+  stop();
+});
+
+test("links: build sessions, the Task and its merge queue items come back on GET /tickets/:id", async () => {
+  const { db, app, auth, post, stop } = await setup();
+  const t = mk(db);
+  to(db, t.id, "approved");
+  const s1 = (await post(`/tickets/${t.id}/build`)).json().id as string;
+  const s2 = (await post(`/tickets/${t.id}/build`)).json().id as string;
+  assert.deepEqual(db.prepare("SELECT session_id FROM ticket_sessions WHERE ticket_id = ? ORDER BY session_id").all(t.id).map((r: any) => r.session_id), [s1, s2].sort());
+  const task = (await post(`/tickets/${t.id}/task`, { title: "Do it", body: "" })).json().taskId as string;
+  const now = new Date().toISOString();
+  db.prepare("INSERT INTO sessions (id, project_id, kind, status, created_at, title, task_id) VALUES (?,?,?,?,?,?,?)").run("w1", "p1", "claude", "live", now, "worker", task);
+  db.prepare("INSERT INTO merge_queue (id, project_id, task_id, session_id, target, state, tested_sha, result, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+    "mq1", "p1", task, "w1", "main", "merged", "abc123", JSON.stringify({ commits: ["abc123 fix the button"] }), now, now);
+  db.prepare("INSERT INTO merge_queue (id, project_id, task_id, session_id, target, state, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)").run(
+    "mq2", "p1", "other", s1, "main", "queued", now, now);
+  db.prepare("INSERT INTO merge_queue (id, project_id, task_id, session_id, target, state, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)").run(
+    "mq3", "p1", "other", "unrelated", "main", "queued", now, now);
+  db.prepare("DELETE FROM sessions WHERE id = ?").run(s2);
+
+  const links = (await app.inject({ method: "GET", url: `/tickets/${t.id}`, headers: auth })).json().ticket.links;
+  assert.deepEqual(links.task, { id: task, state: "ready" });
+  assert.deepEqual(new Set(links.sessions.map((s: any) => s.id)), new Set([s1, s2, "w1"]));
+  assert.equal(links.sessions.find((s: any) => s.id === s2).status, "deleted", "a deleted session keeps its link");
+  assert.equal(links.sessions.find((s: any) => s.id === "w1").title, "worker");
+  assert.deepEqual(links.merges.map((m: any) => m.id).sort(), ["mq1", "mq2"]);
+  assert.deepEqual(links.merges.find((m: any) => m.id === "mq1"), { id: "mq1", state: "merged", target: "main", sha: "abc123", commits: ["abc123 fix the button"], updatedAt: now });
+  assert.equal(links.related, null);
   stop();
 });

@@ -10,9 +10,10 @@ const stored = (state: string, channelId = "300000000000000005"): StoredMessage 
 const btnLabels = (state: string) => (statusOut({ ...base, state }).rows ?? []).flat().map((c) => (c.kind === "button" ? c.label : ""));
 
 test("status buttons per state", () => {
-  // Only what a collaborator may do: owner actions live in the app.
-  for (const s of ["proposed", "in_review", "needs_info", "approved", "in_progress", "done_confirmed", "rejected"]) assert.deepEqual(btnLabels(s), [], s);
-  assert.deepEqual(btnLabels("ready_for_review"), ["Confirm", "Still broken"]);
+  // Only what a collaborator may do: owner actions live in the app. Every open ticket offers Request urgent.
+  for (const s of ["proposed", "in_review", "needs_info", "approved", "in_progress"]) assert.deepEqual(btnLabels(s), ["Request urgent"], s);
+  for (const s of ["done_confirmed", "done_unconfirmed", "rejected", "merged"]) assert.deepEqual(btnLabels(s), [], s);
+  assert.deepEqual(btnLabels("ready_for_review"), ["Confirm", "Still broken", "Request urgent"]);
   assert.deepEqual(parseStatus(stored("approved")), { ...base, state: "approved" });
 });
 
@@ -33,7 +34,7 @@ test("create: category by type, case-insensitive; the gateway call carries no ov
   await allowGuild(b);
   await b.tickets.ensureChannel({ guild: G, number: 8, slug: "a-b", type: "update", title: "t", summary: "", state: "approved" });
   assert.deepEqual(b.gw.created, [{ guild: G, name: "8-a-b", parentId: "900000000000000003" }]);
-  assert.deepEqual(btnLabels("approved").length, 0);
+  assert.deepEqual(btnLabels("approved"), ["Request urgent"]);
   assert.equal(b.channels.channelFor(G, 8), b.gw.createdIds[0]);
 });
 
@@ -72,6 +73,29 @@ test("app-side state change updates the pinned status and posts a note", async (
   b.gw.pinnedMsgs.set("300000000000000005", [{ ...stored("in_progress") }]);
   await b.tickets.applyRemoteState(G, 5, "in_progress");
   assert.equal(b.gw.sent.length, 1);
+});
+
+test("Request urgent: calls ticket.urgent with the presser as actor; ephemeral reply only, no edit, no post, no mention", async () => {
+  for (const [resp, reply] of [
+    [() => ({ raised: true }), /Asked the owner to make #5 urgent/],
+    [() => ({ raised: false }), /already urgent/],
+    [() => fail("forbidden"), /owner sets priority in the VibeMobile app/],
+    [() => fail("bad_transition"), /closed/],
+  ] as const) {
+    const b = build();
+    await allowGuild(b);
+    b.rpc.handlers["ticket.urgent"] = resp;
+    b.rpc.calls.length = 0;
+    const p = press({ customId: "st:5:urgent", message: stored("in_progress"), userId: POSTER, displayName: "Casey" });
+    await b.router.onPress(p);
+    assert.deepEqual(b.rpc.calls.map((c) => [c.op, c.args]), [["ticket.urgent", { guild: G, number: 5, actor: POSTER }]], "no ticket.state, no priority op");
+    assert.ok(p.deferred);
+    assert.equal(p.followUps.length, 1);
+    assert.match(p.followUps[0], reply);
+    assert.ok(!p.followUps[0].includes("<@"));
+    assert.equal(b.gw.edits.length, 0);
+    assert.equal(b.gw.sent.length, 0);
+  }
 });
 
 // ---- pings, resync ----------------------------------------------------------------------------
@@ -156,12 +180,12 @@ test("resync re-renders open tickets' status in place: old owner buttons go, cur
   await b.tickets.refreshStatus(G, { number: 5, state: "approved", channel: CHAN });
   assert.equal(b.gw.edits.length, 1);
   assert.equal(b.gw.edits[0].id, oldOwner.id);
-  assert.deepEqual(b.gw.edits[0].out.rows, []);
+  assert.deepEqual(b.gw.edits[0].out.rows?.flat().map((c) => c.id), ["st:5:urgent"]);
   // up to date: no edit
   b.gw.edits.length = 0;
-  b.gw.pinnedMsgs.set(CHAN, [{ ...oldOwner, componentIds: [] }]);
+  b.gw.pinnedMsgs.set(CHAN, [{ ...oldOwner, componentIds: ["st:5:urgent"] }]);
   await b.tickets.refreshStatus(G, { number: 5, state: "approved", channel: CHAN });
-  const rfr = { ...stored("ready_for_review"), componentIds: ["st:5:confirmed", "st:5:still_broken"] };
+  const rfr = { ...stored("ready_for_review"), componentIds: ["st:5:confirmed", "st:5:still_broken", "st:5:urgent"] };
   b.gw.pinnedMsgs.set(CHAN, [rfr]);
   await b.tickets.refreshStatus(G, { number: 5, state: "ready_for_review", channel: CHAN });
   assert.equal(b.gw.edits.length, 0);
@@ -175,7 +199,7 @@ test("catch-up on connect refreshes every open ticket's status message", async (
   b.rpc.handlers["outbox.list"] = () => ({ rows: [] });
   await b.stream.catchUpGuild(G);
   assert.equal(b.gw.edits.length, 1);
-  assert.deepEqual(b.gw.edits[0].out.rows, []);
+  assert.deepEqual(b.gw.edits[0].out.rows?.flat().map((c) => c.id), ["st:5:urgent"]);
 });
 
 // ---- close flow -----------------------------------------------------------------------------

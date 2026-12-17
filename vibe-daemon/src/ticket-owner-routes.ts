@@ -16,7 +16,7 @@ import { emitDiscordEvent } from "./discord-events.js";
 import { isNativeProvider, providerFor } from "./gateway.js";
 import { createSession } from "./sessions.js";
 import { MAX_BODY_CHARS, MAX_TITLE_CHARS, insertTask } from "./tasks.js";
-import { addEvent, changeState, cleanText, createTicket, frameTicketData, STATE_OPS, TYPES, type StateOp, type Ticket } from "./tickets.js";
+import { addEvent, changeState, cleanText, createTicket, frameTicketData, linkSession, setPriority, STATE_OPS, TYPES, type StateOp, type Ticket } from "./tickets.js";
 
 const TICKET_ID = /^\d{1,9}$/;
 const MAX_REPLY_CHARS = 8000; // the socket's `post` cap
@@ -126,6 +126,7 @@ export function registerTicketOwnerRoutes(app: FastifyInstance, db: DB, tmux: Tm
     ).catch((e: unknown) => ({ ok: false as const, status: 500, error: e instanceof Error ? e.message : "could not create the session" }));
     if (!res.ok) return reply.code(res.status).send({ error: res.error });
     logEvent(db, "ticket.build", device(req), `${t.id}:${res.body.id}`);
+    linkSession(db, t.id, res.body.id);
     addEvent(db, t.id, { kind: "note", author: WHO, text: `build started: session ${res.body.id}` });
     if (t.state === "approved") {
       const r = changeState(db, t, "in_progress", WHO, WHO);
@@ -160,6 +161,17 @@ export function registerTicketOwnerRoutes(app: FastifyInstance, db: DB, tmux: Tm
       }
     }
     return reply.code(201).send({ taskId, state });
+  });
+
+  // 4. Priority (79 U1b): owner only. Any value settles an open `ticket_urgent` request.
+  app.post("/tickets/:id/priority", async (req, reply) => {
+    const t = load((req.params as { id: string }).id);
+    if (!t) return reply.code(404).send({ error: "ticket not found" });
+    const p = ((req.body ?? {}) as { priority?: unknown }).priority;
+    const r = setPriority(db, t, typeof p === "string" ? p : "", WHO);
+    if (!r.ok) return reply.code(r.error === "forbidden" ? 403 : 400).send({ error: r.error === "forbidden" ? r.error : "priority must be none, urgent, high or normal" });
+    logEvent(db, "ticket.priority", device(req), `${t.id}:${r.priority}`);
+    return { priority: r.priority };
   });
 
   // 6. Reply via the outbox (Q11): text only; the bot posts it and acks.

@@ -16,17 +16,17 @@ const FILE_ID = /^[A-Za-z0-9-]{1,64}$/;
 
 type Row = {
   id: number; project_id: string; number: number; type: string; state: string; title: string; created_at: string;
-  updated_at: string; merged_into: number | null; channel_id: string | null; still_broken: number;
+  updated_at: string; merged_into: number | null; channel_id: string | null; still_broken: number; priority: string;
 };
 
-const LIST_COLS = `t.id, t.project_id, t.number, t.type, t.state, t.title, t.created_at, t.updated_at, t.merged_into, t.channel_id, t.still_broken`;
+const LIST_COLS = `t.id, t.project_id, t.number, t.type, t.state, t.title, t.created_at, t.updated_at, t.merged_into, t.channel_id, t.still_broken, t.priority`;
 
 // Kept on the ticket row (set by the still_broken transition, cleared on leaving in_progress), not
 // derived from events, which a merge moves between tickets.
 const stillBroken = (r: Row) => r.state === "in_progress" && r.still_broken === 1;
 const listRow = (r: Row) => ({
   id: r.id, number: r.number, type: r.type, state: r.state, title: r.title, createdAt: r.created_at, updatedAt: r.updated_at,
-  mergedInto: r.merged_into, hasChannel: r.channel_id !== null, stillBroken: stillBroken(r),
+  mergedInto: r.merged_into, hasChannel: r.channel_id !== null, stillBroken: stillBroken(r), priority: r.priority,
 });
 
 const OPEN = "t.state NOT IN ('rejected','done_confirmed','done_unconfirmed','merged')";
@@ -114,10 +114,40 @@ export function registerTicketRoutes(app: FastifyInstance, db: DB): void {
         id: number; text: string; state: string; error: string | null; created_at: string;
       }[]
     ).reverse().map((o) => ({ id: o.id, text: o.text, state: o.state, error: o.error, createdAt: o.created_at }));
+    // Links the daemon fills (79 U1b): build sessions (ticket_sessions) and the Task's sessions; merge
+    // queue items of the Task or of those sessions, with their commits.
+    const sessions = (
+      db.prepare(
+        `SELECT l.session_id AS id, s.title, s.status FROM (
+             SELECT session_id, created_at FROM ticket_sessions WHERE ticket_id = ?
+             UNION SELECT id, created_at FROM sessions WHERE ? IS NOT NULL AND task_id = ?) l
+           LEFT JOIN sessions s ON s.id = l.session_id GROUP BY l.session_id ORDER BY MIN(l.created_at), l.session_id`,
+      ).all(t.id, t.task_id, t.task_id) as { id: string; title: string | null; status: string | null }[]
+    ).map((s) => ({ id: s.id, title: s.title, status: s.status ?? "deleted" }));
+    const merges = (
+      db.prepare(
+        `SELECT id, state, target, tested_sha, result, updated_at FROM merge_queue
+          WHERE (? IS NOT NULL AND task_id = ?) OR session_id IN (SELECT session_id FROM ticket_sessions WHERE ticket_id = ?)
+          ORDER BY created_at, id`,
+      ).all(t.task_id, t.task_id, t.id) as { id: string; state: string; target: string; tested_sha: string | null; result: string | null; updated_at: string }[]
+    ).map((m) => {
+      let commits: string[] = [];
+      try {
+        const c = (JSON.parse(m.result ?? "{}") as { commits?: unknown }).commits;
+        if (Array.isArray(c)) commits = c.filter((x): x is string => typeof x === "string");
+      } catch {
+        /* no result yet */
+      }
+      return { id: m.id, state: m.state, target: m.target, sha: m.tested_sha, commits, updatedAt: m.updated_at };
+    });
     return {
       ticket: {
         ...listRow(t), projectId: t.project_id, summary: t.summary, text: t.text, author: t.author, stateChangedAt: t.state_changed_at,
-        links: { related: t.related, regressionOf: t.regression_of }, mergedIntoId: t.merged_into_id,
+        links: {
+          related: t.related, regressionOf: t.regression_of, sessions, merges,
+          task: t.task_id ? { id: t.task_id, state: t.task_state } : null,
+        },
+        mergedIntoId: t.merged_into_id,
         builtAt: t.built_at, taskId: t.task_id, taskMerged: t.task_state === "done", discordMapped: t.mapped === 1,
       },
       events, hasMore, attachments, outbox,

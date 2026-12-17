@@ -18,6 +18,7 @@ All routes and the socket need the device bearer token, like the rest of the API
 |-------|------|-------|
 | `id` | string | Stable id; used in push and REST |
 | `kind` | string | See [kinds](#kinds) |
+| `section` | `needs_you`\|`review`\|`fyi` | Computed from `kind`, see [sections](#sections). Also on `/events` frames |
 | `projectId` | string\|null | Groups the "Needs you" section |
 | `targetKind` | `session`\|`ticket`\|`task`\|`merge`\|`system` | What the row points at |
 | `targetId` | string | Id within that kind |
@@ -25,8 +26,61 @@ All routes and the socket need the device bearer token, like the rest of the API
 | `createdAt`, `updatedAt` | ISO | `updatedAt` bumps on every stack |
 | `readAt`, `doneAt`, `snoozedUntil` | ISO\|null | State; see [lifecycle](#lifecycle) |
 
-Rows hold no message text. The client builds display text from `kind`, `targetKind`
-and the target's own REST data (session title, ticket title, and so on).
+Rows hold no message text: the stored row, the `/events` frames and the push carry none.
+`GET /inbox` and `GET /inbox/:id` add two fields joined at read time from the target
+(proposal 79 U1b), so the list is readable without opening each target:
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `title` | string | The target's title (ticket, task, run or session title; for a merge the Task title, else the branch). `""` when the target is gone |
+| `context` | string | One line, kind-specific, parts joined with ` · `. `""` when the target is gone or there is nothing to add |
+
+`context` per target:
+
+| Target / kind | `context` |
+|---------------|-----------|
+| `ticket` (every `ticket_*`) | `#N · type · author · first 100 chars of summary · priority` (priority left out when `none`; `author` is the stored author: a Discord user id, since the daemon keeps no display names, or `owner` for a ticket filed in the app). Ticket text is hostile: display as plain text |
+| `merge` (`merge_*`) | `branch → target · N files +X −Y · tests passed\|tests failed\|untested`, plus the bounce reason for a bounced item |
+| `task` `budget_paused` | `$spent / $cap` (the task's spend over all its sessions; cap = the task's raised cap or `VIBE_BUDGET_TASK_USD`) |
+| `task` `verify_failed` | `step key · reviewer reason` (latest verification result of the step) |
+| `task` other (`task_review`) | the task state |
+| `run` (`run_stalled`) | `run state · step key · deferral reason` |
+| `session` `permission`/`cli_permission` | the tool name of the session's latest tool call |
+| `session` `question`/`cli_question` | the first question text (else the tool name) |
+| `session` other | `""` |
+| `system` | `""`; `title` is fixed per `targetId` (`system`, `ticket_files`, `usage`, `governor`) |
+
+Example rows (`GET /inbox`, other fields as in the table above):
+
+```json
+{ "id": "ib_1", "kind": "ticket_awaiting_approval", "section": "needs_you", "targetKind": "ticket", "targetId": "41", "count": 1,
+  "title": "Login fails on iOS", "context": "#23 · bug · 200000000000000002 · After the 2.1 update the button does nothing · urgent" }
+{ "id": "ib_2", "kind": "merge_ready", "section": "needs_you", "targetKind": "merge", "targetId": "mq_1", "count": 1,
+  "title": "Fix pager", "context": "vibe/s_1 → main · 2 files +84 −3 · tests passed" }
+{ "id": "ib_3", "kind": "verify_failed", "section": "needs_you", "targetKind": "task", "targetId": "k_1", "count": 1,
+  "title": "Fix pager", "context": "T1 · tests still red" }
+{ "id": "ib_4", "kind": "budget_paused", "section": "needs_you", "targetKind": "task", "targetId": "k_1", "count": 1,
+  "title": "Fix pager", "context": "$4.80 / $5.00" }
+{ "id": "ib_5", "kind": "run_stalled", "section": "needs_you", "targetKind": "run", "targetId": "r_1", "count": 1,
+  "title": "Nightly", "context": "running · T1 · waiting for capacity" }
+{ "id": "ib_6", "kind": "permission", "section": "needs_you", "targetKind": "session", "targetId": "s_1", "count": 2,
+  "title": "Release prep", "context": "Bash" }
+{ "id": "ib_7", "kind": "question", "section": "needs_you", "targetKind": "session", "targetId": "s_2", "count": 1,
+  "title": "Asker", "context": "Which branch?" }
+{ "id": "ib_8", "kind": "done", "section": "review", "targetKind": "session", "targetId": "s_3", "count": 4,
+  "title": "Fix pager", "context": "" }
+```
+
+### Sections
+
+Computed server-side from `kind` (`sectionOf` in `inbox.ts`):
+
+- **`review`**: `task_review`, `done`.
+- **`fyi`**: `ticket_reply`, `ticket_confirmed`, `ticket_auto_closed`, `usage_reset`, `headroom_wait`.
+- **`needs_you`**: every other kind (all push kinds, `limit_*`, `cli_*`, `run_stalled`).
+
+"Working" (running sessions and runs) is not an inbox row; the client builds it from the
+session and run lists.
 
 ## Kinds
 
@@ -36,7 +90,7 @@ and the target's own REST data (session title, ticket title, and so on).
 | `question` | yes | Session asked a question |
 | `ticket_awaiting_approval` | yes | A ticket was filed (state `proposed`) |
 | `ticket_still_broken` | yes | A ticket in `ready_for_review` was marked still broken |
-| `ticket_urgent` | yes | No producer yet (the urgent flag is a later idea) |
+| `ticket_urgent` | yes | A collaborator asked for priority `urgent` through the bot's `ticket.urgent` socket op (discord-socket.md; `requestUrgent` in `tickets.ts`; stacks per ticket; only the first request while the row is open pushes). Done when the owner sets any priority (`POST /tickets/:id/priority`) or the ticket closes. Not raised when the ticket is already urgent |
 | `merge_ready` | yes | Merge queue item waits for the owner |
 | `merge_bounced` | yes | Rebase or tests failed |
 | `limit_paused` | yes | Usage limit hit |
@@ -113,8 +167,8 @@ you").
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `GET` | `/inbox?state=&project=&before=&limit=` | List, newest `updatedAt` first (default 100, max 200). `before` is an ISO `updatedAt` cursor. No `state` = every row. `400` for an unknown `state` or a bad `before` |
-| `GET` | `/inbox/:id` | One row. `404` if purged |
+| `GET` | `/inbox?state=&project=&before=&limit=` | List with `title` and `context` joined per row, newest `updatedAt` first (default 100, max 200). `before` is an ISO `updatedAt` cursor. No `state` = every row. `400` for an unknown `state` or a bad `before` |
+| `GET` | `/inbox/:id` | One row, with `title` and `context` like the list. `404` if purged |
 | `POST` | `/inbox/:id/read` | Set `readAt`. `204` |
 | `POST` | `/inbox/:id/done` | Set `doneAt`. `204` |
 | `POST` | `/inbox/:id/snooze` | `{until}` (ISO with a four-digit year, in the future, else `400`). Hides the row until then. `204` |

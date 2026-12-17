@@ -19,6 +19,7 @@ import {
   notify,
   notifySession,
   resolve,
+  sectionOf,
   setFocus,
   type InboxKind,
 } from "./inbox.js";
@@ -155,7 +156,7 @@ test("notify broadcasts inbox.upsert with the row, ids/kinds/counts only", () =>
   addEventsClient(db, c);
   const n = notify(db, { kind: "done", projectId: "p1", target: sess() }, send)!;
   assert.deepEqual(c.frames, [{ t: "inbox.upsert", item: n }]);
-  assert.deepEqual(Object.keys(n).sort(), ["count", "createdAt", "doneAt", "id", "kind", "projectId", "readAt", "snoozedUntil", "targetId", "targetKind", "updatedAt"]);
+  assert.deepEqual(Object.keys(n).sort(), ["count", "createdAt", "doneAt", "id", "kind", "projectId", "readAt", "section", "snoozedUntil", "targetId", "targetKind", "updatedAt"]);
 });
 
 test("resolve marks open rows done and broadcasts inbox.remove; kind narrows it", () => {
@@ -408,4 +409,121 @@ test("GET /events over plain HTTP is still the audit log", async () => {
   const res = await app.inject({ method: "GET", url: "/events", headers: auth });
   assert.equal(res.statusCode, 200);
   assert.ok(Array.isArray(res.json()));
+});
+
+// ---- sections + title/context join (proposal 79 U1b) -----------------------------------------
+
+test("sectionOf: every kind maps to needs_you, review or fyi; done stays in review", () => {
+  const review: InboxKind[] = ["task_review", "done"];
+  const fyi: InboxKind[] = ["ticket_reply", "ticket_confirmed", "ticket_auto_closed", "usage_reset", "headroom_wait", "limit_continued"];
+  const needs: InboxKind[] = [
+    "permission", "question", "cli_permission", "cli_question", "cli_waiting", "merge_ready", "merge_bounced", "budget_paused",
+    "verify_failed", "limit_paused", "limit_gave_up", "ticket_awaiting_approval", "ticket_still_broken",
+    "ticket_urgent", "system_alert", "run_stalled",
+  ];
+  for (const k of review) assert.equal(sectionOf(k), "review", k);
+  for (const k of fyi) assert.equal(sectionOf(k), "fyi", k);
+  for (const k of needs) assert.equal(sectionOf(k), "needs_you", k);
+  assert.equal(review.length + fyi.length + needs.length, 24, "every InboxKind listed once");
+  for (const k of PUSH_KINDS) assert.equal(sectionOf(k), "needs_you", `push kind ${k} is blocking`);
+});
+
+test("GET /inbox joins the target's title and one-line context per kind; the row itself stays text-free", async () => {
+  const { db, app, auth, send } = await setup();
+  const now = new Date().toISOString();
+  db.prepare("UPDATE sessions SET title = ?, worktree_branch = ? WHERE id = 's1'").run("Release prep", "vibe/s1");
+  db.prepare("INSERT INTO sessions (id, project_id, kind, status, created_at, title) VALUES (?,?,?,?,?,?)").run("s2", "p1", "claude", "live", now, "Asker");
+  db.prepare("INSERT INTO messages (id, session_id, role, tool_json, ts) VALUES (?,?,?,?,?)").run("m1", "s1", "tool", JSON.stringify({ id: "tu1", name: "Bash", input: { command: "npm publish" } }), now);
+  db.prepare("INSERT INTO messages (id, session_id, role, tool_json, ts) VALUES (?,?,?,?,?)").run(
+    "m2", "s2", "tool", JSON.stringify({ id: "tu2", name: "AskUserQuestion", input: { questions: [{ question: "Which\n  branch?" }] } }), now);
+  const tk = db.prepare(
+    "INSERT INTO tickets (project_id, number, type, state, title, summary, text, slug, author, priority, created_at, updated_at, state_changed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+  ).run("p1", 23, "bug", "proposed", "Login fails on iOS", "After the 2.1 update the button does nothing", "t", "login", "Sam", "urgent", now, now, now);
+  db.prepare("INSERT INTO tasks (id, project_id, title, state, session_id, created_at, updated_at, budget_usd, step_key, run_id) VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+    "k1", "p1", "Fix pager", "running", "s1", now, now, 5, "T1", "r1");
+  db.prepare("UPDATE sessions SET total_cost_usd = 4.8, task_id = 'k1' WHERE id = 's1'").run();
+  db.prepare("INSERT INTO runs (id, project_id, orchestrator_session_id, title, state, created_at, updated_at) VALUES (?,?,?,?,?,?,?)").run("r1", "p1", "s2", "Nightly", "running", now, now);
+  db.prepare("INSERT INTO run_events (run_id, ts, kind, task_id, data) VALUES (?,?,?,?,?)").run("r1", now, "verify_result", "k1", JSON.stringify({ key: "T1", decision: "failed", reason: "tests still red" }));
+  db.prepare("INSERT INTO run_events (run_id, ts, kind, task_id, data) VALUES (?,?,?,?,?)").run("r1", now, "step_deferred", "k1", JSON.stringify({ key: "T1", reason: "waiting for capacity" }));
+  db.prepare("INSERT INTO merge_queue (id, project_id, task_id, session_id, target, state, result, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)").run(
+    "mq1", "p1", "k1", "s1", "main", "awaiting_approval",
+    JSON.stringify({ diffstat: " a.ts | 80 +++\n 2 files changed, 84 insertions(+), 3 deletions(-)\n", test_ok: true, untested: false }), now, now);
+
+  const n = (kind: InboxKind, target: { kind: any; id: string }) => notify(db, { kind, projectId: "p1", target }, send)!;
+  const rows = {
+    ticket: n("ticket_awaiting_approval", { kind: "ticket", id: String(tk.lastInsertRowid) }),
+    merge: n("merge_ready", { kind: "merge", id: "mq1" }),
+    budget: n("budget_paused", { kind: "task", id: "k1" }),
+    verify: n("verify_failed", { kind: "task", id: "k1" }),
+    run: n("run_stalled", { kind: "run", id: "r1" }),
+    perm: n("permission", sess("s1")),
+    question: n("question", sess("s2")),
+    system: notify(db, { kind: "system_alert", projectId: null, target: { kind: "system", id: "system" } }, send)!,
+  };
+  n("permission", sess("s1")); // stacks
+
+  const list = (await app.inject({ method: "GET", url: "/inbox", headers: auth })).json() as any[];
+  const by = (id: string) => list.find((r) => r.id === id);
+  const pick = (id: string) => ({ title: by(id).title, context: by(id).context, section: by(id).section });
+  assert.deepEqual(pick(rows.ticket.id), { title: "Login fails on iOS", context: "#23 · bug · Sam · After the 2.1 update the button does nothing · urgent", section: "needs_you" });
+  assert.deepEqual(pick(rows.merge.id), { title: "Fix pager", context: "vibe/s1 → main · 2 files +84 −3 · tests passed", section: "needs_you" });
+  assert.deepEqual(pick(rows.budget.id), { title: "Fix pager", context: "$4.80 / $5.00", section: "needs_you" });
+  assert.deepEqual(pick(rows.verify.id), { title: "Fix pager", context: "T1 · tests still red", section: "needs_you" });
+  assert.deepEqual(pick(rows.run.id), { title: "Nightly", context: "running · T1 · waiting for capacity", section: "needs_you" });
+  assert.deepEqual(pick(rows.perm.id), { title: "Release prep", context: "Bash", section: "needs_you" });
+  assert.equal(by(rows.perm.id).count, 2, "the stack count rides along");
+  assert.deepEqual(pick(rows.question.id), { title: "Asker", context: "Which branch?", section: "needs_you" });
+  assert.deepEqual(pick(rows.system.id), { title: "System alert", context: "", section: "needs_you" });
+
+  const one = (await app.inject({ method: "GET", url: `/inbox/${rows.ticket.id}`, headers: auth })).json();
+  assert.equal(one.title, "Login fails on iOS", "GET /inbox/:id joins too");
+
+  // Stored row and /events frames carry no text (ADR 0033).
+  const stored = db.prepare("SELECT * FROM inbox WHERE id = ?").get(rows.ticket.id) as Record<string, unknown>;
+  assert.ok(!JSON.stringify(stored).includes("Login"));
+  const c = stub();
+  addEventsClient(db, c);
+  n("ticket_awaiting_approval", { kind: "ticket", id: String(tk.lastInsertRowid) });
+  assert.equal(c.frames[0].item.section, "needs_you");
+  assert.ok(!("title" in c.frames[0].item) && !("context" in c.frames[0].item), "frames stay text-free");
+});
+
+test("GET /inbox: a permission row names a tool only when exactly one call waits (parallel calls never show the wrong name)", async () => {
+  const { db, app, auth, send } = await setup();
+  const now = new Date().toISOString();
+  const tool = (id: string, j: object) => db.prepare("INSERT INTO messages (id, session_id, role, tool_json, ts) VALUES (?,?,?,?,?)").run(id, "s1", "tool", JSON.stringify(j), now);
+  // One assistant turn, two parallel calls: Read already ran, Bash waits for approval (stored after Read).
+  tool("m1", { id: "tu1", name: "Bash", input: { command: "rm -rf build" } });
+  tool("m2", { id: "tu2", name: "Read", input: { file_path: "x" }, result: "ok", isError: false });
+  const row = notify(db, { kind: "permission", projectId: "p1", target: sess("s1") }, send)!;
+  const ctx = async () => ((await app.inject({ method: "GET", url: "/inbox", headers: auth })).json() as any[]).find((r) => r.id === row.id).context;
+  assert.equal(await ctx(), "Bash", "the waiting call, not the newest row");
+  tool("m3", { id: "tu3", name: "Write", input: { file_path: "y" } });
+  assert.equal(await ctx(), "2 tools waiting", "two waiting: no single name");
+  // Invisible/bidi characters never reach a row.
+  db.prepare("UPDATE sessions SET title = ? WHERE id = 's1'").run("Rel\u202eease\u200b prep");
+  const t = ((await app.inject({ method: "GET", url: "/inbox", headers: auth })).json() as any[]).find((r) => r.id === row.id).title;
+  assert.equal(t, "Release prep");
+});
+
+test("GET /inbox: a row whose target is gone still lists with an empty title", async () => {
+  const { db, app, auth, send } = await setup();
+  const ids = [
+    notify(db, { kind: "ticket_reply", projectId: "p1", target: { kind: "ticket", id: "999" } }, send)!.id,
+    notify(db, { kind: "merge_bounced", projectId: "p1", target: { kind: "merge", id: "gone" } }, send)!.id,
+    notify(db, { kind: "task_review", projectId: "p1", target: { kind: "task", id: "gone" } }, send)!.id,
+    notify(db, { kind: "run_stalled", projectId: "p1", target: { kind: "run", id: "gone" } }, send)!.id,
+    notify(db, { kind: "done", projectId: "p1", target: sess("gone") }, send)!.id,
+    notify(db, { kind: "system_alert", projectId: null, target: { kind: "system", id: "unknown" } }, send)!.id,
+  ];
+  const res = await app.inject({ method: "GET", url: "/inbox", headers: auth });
+  assert.equal(res.statusCode, 200);
+  const list = res.json() as any[];
+  for (const id of ids) {
+    const r = list.find((x) => x.id === id);
+    assert.ok(r, id);
+    assert.equal(r.title, "");
+    assert.equal(r.context, "");
+  }
+  assert.equal(list.find((x) => x.id === ids[0]).section, "fyi");
 });

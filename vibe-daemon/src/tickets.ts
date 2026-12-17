@@ -100,7 +100,7 @@ const memberRole = (db: DB, guild: string | null, user: string): string | null =
 // Cleaning hostile text
 
 // Zero-width, bidi, invisible formatting, tag characters, C0/C1 controls.
-const INVISIBLE = new RegExp(
+export const INVISIBLE = new RegExp(
   "[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff9-\\ufffb]|[\\u{e0000}-\\u{e0fff}]",
   "gu",
 );
@@ -159,6 +159,7 @@ export type Ticket = {
   task_id: string | null;
   built_at: string | null;
   approved_event_id: number | null;
+  priority: Priority;
   state_changed_at: string;
 };
 
@@ -290,6 +291,45 @@ export function frameTicketData(body: string, what = "ticket data"): string {
 
 export const KEEP_NL_INVISIBLE = new RegExp(INVISIBLE.source.replace("\\u0000-\\u001f", "\\u0000-\\u0008\\u000b-\\u001f"), "gu");
 
+// ---------------------------------------------------------------------------
+// Priority and links (proposal 79 U1b)
+
+export const PRIORITIES = ["none", "urgent", "high", "normal"] as const;
+export type Priority = (typeof PRIORITIES)[number];
+
+export type PriorityResult = { ok: true; priority: Priority } | { ok: false; error: "forbidden" | "bad_request" };
+
+/** Only the owner in the app sets priority (Discord shows it read-only). Settles an open urgent request. */
+export function setPriority(db: DB, ticket: Ticket, priority: string, actor: Actor, at = nowIso()): PriorityResult {
+  if (actor !== "owner-app") return { ok: false, error: "forbidden" };
+  if (!(PRIORITIES as readonly string[]).includes(priority)) return { ok: false, error: "bad_request" };
+  db.prepare("UPDATE tickets SET priority = ?, updated_at = ? WHERE id = ?").run(priority, at, ticket.id);
+  settle(db, ticket, "ticket_urgent");
+  return { ok: true, priority: priority as Priority };
+}
+
+export type UrgentResult = { ok: true; raised: boolean } | { ok: false; error: "forbidden" | "bad_transition" };
+
+/**
+ * A collaborator asks for urgent: a `ticket_urgent` row (stacks per ticket) for the owner to
+ * confirm with setPriority. The priority itself does not change. No row when it is already urgent.
+ * Only the first request while the row is open pushes.
+ */
+export function requestUrgent(db: DB, ticket: Ticket, actor: Actor, who: string, at = nowIso()): UrgentResult {
+  if (actor !== "collaborator") return { ok: false, error: "forbidden" };
+  if (TERMINAL.has(ticket.state)) return { ok: false, error: "bad_transition" };
+  if (ticket.priority === "urgent") return { ok: true, raised: false };
+  // Only the first request pushes and logs; repeats stack on the open row quietly (no push or timeline spam from a button).
+  const open = db.prepare("SELECT 1 FROM inbox WHERE target_kind = 'ticket' AND target_id = ? AND kind = 'ticket_urgent' AND done_at IS NULL").get(String(ticket.id));
+  if (!open) addEvent(db, ticket.id, { kind: "note", author: who, text: "requested urgent" }, at);
+  notify(db, { kind: "ticket_urgent", projectId: ticket.project_id, target: { kind: "ticket", id: String(ticket.id) }, push: !open }, ticketPush.send);
+  return { ok: true, raised: true };
+}
+
+/** Ties a build session to its ticket (GET /tickets/:id links). Idempotent. */
+export const linkSession = (db: DB, ticketId: number, sessionId: string, at = nowIso()) =>
+  void db.prepare("INSERT OR IGNORE INTO ticket_sessions (ticket_id, session_id, created_at) VALUES (?,?,?)").run(ticketId, sessionId, at);
+
 export const AUTO_CLOSE_MS = 3 * 24 * 3600_000;
 
 /** ready_for_review untouched for 3 days → done_unconfirmed (event `auto_close`, actor `system`). */
@@ -346,7 +386,7 @@ export function ftsQuery(text: string, join: "AND" | "OR" = "AND", maxTokens = 1
 
 const TERMINAL_LIST = [...TERMINAL].map((s) => `'${s}'`).join(",");
 
-export type SearchHit = { number: number; title: string; state: State; type: TicketType; slug: string; channel: string | null; merged_into: number | null; author: string | null };
+export type SearchHit = { number: number; title: string; state: State; type: TicketType; slug: string; channel: string | null; merged_into: number | null; author: string | null; priority: Priority };
 
 /** `state` is a state name or `open` (= not terminal). No `q` lists newest first; `before` pages that list by number. */
 export function searchTickets(db: DB, projectId: string, q: string | undefined, state: string | undefined, limit = 20, before?: number): SearchHit[] {
@@ -362,7 +402,7 @@ export function searchTickets(db: DB, projectId: string, q: string | undefined, 
     where.push("t.number < ?");
     args.push(before);
   }
-  const cols = "t.number, t.title, t.state, t.type, t.slug, t.channel_id AS channel, t.merged_into, t.author";
+  const cols = "t.number, t.title, t.state, t.type, t.slug, t.channel_id AS channel, t.merged_into, t.author, t.priority";
   if (q && q.trim()) {
     const m = ftsQuery(q);
     if (!m) return [];

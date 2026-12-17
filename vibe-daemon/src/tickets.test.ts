@@ -2,6 +2,10 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
 import { openDb } from "./db.js";
 import {
   AUTO_CLOSE_MS, STATES, STATE_OPS, TERMINAL, autoCloseStale, changeState, cleanText, createTicket, ftsQuery, getTicket,
@@ -206,4 +210,44 @@ test("file names are reduced to a safe suffix", () => {
   }
   assert.equal(safeFileName("../../etc/passwd"), "passwd");
   assert.ok(safeFileName("x".repeat(300) + ".png").endsWith(".png"));
+});
+
+test("migration: an existing tickets table gains priority = 'none' and keeps its rows; ticket_sessions appears", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vibe-ticket-mig-"));
+  const file = join(dir, "old.db");
+  // The tickets table as it was before 79 U1b (no priority column).
+  const raw = new Database(file);
+  raw.exec(`CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT, type TEXT, git_branch TEXT, last_active TEXT);
+    CREATE TABLE tickets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, number INTEGER NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('bug','feature','update')), state TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL,
+      text TEXT NOT NULL, slug TEXT NOT NULL, guild_id TEXT, channel_id TEXT, origin_msg TEXT, author TEXT, related INTEGER,
+      regression_of INTEGER, promoted_from_note TEXT, task_id TEXT, merged_into INTEGER, still_broken INTEGER NOT NULL DEFAULT 0,
+      built_at TEXT, approved_event_id INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, state_changed_at TEXT NOT NULL,
+      UNIQUE (project_id, number));
+    INSERT INTO projects (id, path) VALUES ('p1', '/home/user/p1');
+    INSERT INTO tickets (project_id, number, type, state, title, summary, text, slug, created_at, updated_at, state_changed_at)
+      VALUES ('p1', 1, 'bug', 'proposed', 'Old one', 's', 't', 'old-one', 'x', 'x', 'x');`);
+  raw.close();
+  const db = openDb(file);
+  try {
+    const rows = db.prepare("SELECT number, title, priority FROM tickets").all();
+    assert.deepEqual(rows, [{ number: 1, title: "Old one", priority: "none" }]);
+    assert.throws(() => db.prepare("UPDATE tickets SET priority = 'low'").run(), /CHECK/);
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'ticket_sessions'").get());
+    db.close();
+    // Idempotent: a second open changes nothing.
+    const again = openDb(file);
+    assert.equal((again.prepare("SELECT COUNT(*) AS n FROM tickets").get() as { n: number }).n, 1);
+    again.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("search hits and new tickets carry priority (default none)", () => {
+  const db = setup();
+  mk(db);
+  assert.equal(searchTickets(db, "p1", undefined, undefined)[0].priority, "none");
+  assert.equal(searchTickets(db, "p1", "button", undefined)[0].priority, "none");
 });
