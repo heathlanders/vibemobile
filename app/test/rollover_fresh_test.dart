@@ -8,18 +8,27 @@ import 'package:vibemobile/features/chat/presentation/context_sheet.dart';
 import 'package:vibemobile/features/sessions/data/session_api.dart';
 import 'package:vibemobile/features/sessions/domain/session.dart';
 
-// Proposal 81 H1: the fresh session reads the exact handoff path, keeps mode and model, and
-// worktree sessions can't start fresh yet.
+// Proposal 81 H1: the fresh session reads the exact handoff path, keeps mode, model and effort,
+// the old session stops once the new one is live, and worktree sessions can't start fresh yet.
 
 class FakeApi extends SessionApi {
   FakeApi() : super(Dio());
   final creates = <Map<String, Object?>>[];
+  final calls = <String>[]; // 'create' / 'delete:<id>', in order
+  String status = 'live';
 
   @override
   Future<Session> create(String projectId,
       {String kind = 'terminal', String? title, String? initialPrompt, String? model, String? preset, SessionMode? mode, bool worktree = false}) async {
+    calls.add('create');
     creates.add({'project': projectId, 'kind': kind, 'title': title, 'prompt': initialPrompt, 'model': model, 'mode': mode, 'worktree': worktree});
-    return const Session(id: 's2', projectId: 'p1', kind: 'claude', status: 'live', createdAt: '2026-12-17T00:00:00Z');
+    return Session(id: 's2', projectId: 'p1', kind: 'claude', status: status, createdAt: '2026-12-17T00:00:00Z');
+  }
+
+  @override
+  Future<WorktreeKept?> delete(String sessionId) async {
+    calls.add('delete:$sessionId');
+    return null;
   }
 }
 
@@ -47,10 +56,10 @@ void main() {
     });
   });
 
-  test('fresh session carries the exact path, mode and model', () async {
+  test('fresh session carries the exact path, mode, model and effort', () async {
     final api = FakeApi();
     final s = await createFreshSession(api,
-        old: old, reply: 'Done: `docs/handoffs/2026-12-17-x.md`', title: '⟳ t', mode: SessionMode.plan, model: 'sonnet');
+        old: old, reply: 'Done: `docs/handoffs/2026-12-17-x.md`', title: '⟳ t', mode: SessionMode.plan, model: 'sonnet', effort: 'high');
     expect(s.id, 's2');
     expect(api.creates, hasLength(1));
     final c = api.creates.single;
@@ -60,6 +69,22 @@ void main() {
     expect(c['model'], 'sonnet');
     expect(c['prompt'], contains('docs/handoffs/2026-12-17-x.md'));
     expect(c['prompt'], isNot(contains('newest')));
+    expect(pendingFreshEffort.remove('s2'), 'high'); // applied by the new chat over its socket
+  });
+
+  test('old session is stopped only after the new one is live', () async {
+    final api = FakeApi();
+    await createFreshSession(api, old: old, reply: 'docs/handoffs/a.md', title: 't', stopOld: true);
+    expect(api.calls, ['create', 'delete:s1']);
+  });
+
+  test('old session kept when the new one is not live, or when not asked', () async {
+    final api = FakeApi()..status = 'dead';
+    await createFreshSession(api, old: old, reply: 'docs/handoffs/a.md', title: 't', stopOld: true);
+    final api2 = FakeApi();
+    await createFreshSession(api2, old: old, reply: 'docs/handoffs/a.md', title: 't');
+    expect(api.calls, ['create']);
+    expect(api2.calls, ['create']);
   });
 
   test('model falls back to the old session\'s', () async {
@@ -70,8 +95,9 @@ void main() {
 
   test('no path in the reply → error, no fresh session', () async {
     final api = FakeApi();
-    await expectLater(createFreshSession(api, old: old, reply: 'Something went wrong.', title: 't'), throwsA(isA<NoHandoffPath>()));
-    expect(api.creates, isEmpty);
+    await expectLater(createFreshSession(api, old: old, reply: 'Something went wrong.', title: 't', stopOld: true),
+        throwsA(isA<NoHandoffPath>()));
+    expect(api.calls, isEmpty);
   });
 
   test('worktree sessions are blocked with a reason', () {

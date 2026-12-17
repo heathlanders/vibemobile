@@ -182,7 +182,7 @@ class ContextSheet extends StatelessWidget {
             Text(
               freshBlocked != null
                   ? 'Start fresh is off: $freshBlocked.'
-                  : 'Preferred over compaction: this chat writes a Handoff file, then a new chat resumes from it with a clean context.',
+                  : 'Preferred over compaction: this chat writes a Handoff file, then a new chat resumes from it with a clean context and this one closes.',
               style: muted,
             ),
           ],

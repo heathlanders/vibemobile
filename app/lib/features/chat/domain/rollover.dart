@@ -43,9 +43,14 @@ class NoHandoffPath implements Exception {
   String toString() => 'The reply did not name a handoff file in docs/handoffs/.';
 }
 
+/// Effort for fresh sessions by id, set by the chat once the daemon reports its effort levels:
+/// POST /sessions takes no effort, so it goes over the socket like a manual change.
+final pendingFreshEffort = <String, String>{};
+
 /// Create the fresh session that resumes from the handoff named in [reply], keeping the old
-/// session's [mode] and [model]. Throws [NoHandoffPath] (without calling [api]) when [reply]
-/// names no path.
+/// session's [mode], [model] and [effort]. With [stopOld], the old session is stopped once the
+/// new one is live (it would hold a session slot). Throws [NoHandoffPath] (without calling
+/// [api]) when [reply] names no path.
 Future<Session> createFreshSession(
   SessionApi api, {
   required Session old,
@@ -53,10 +58,12 @@ Future<Session> createFreshSession(
   required String title,
   SessionMode? mode,
   String? model,
+  String? effort,
+  bool stopOld = false,
 }) async {
   final path = handoffPathFrom(reply);
   if (path == null) throw const NoHandoffPath();
-  return api.create(
+  final s = await api.create(
     old.projectId,
     kind: 'claude',
     title: title,
@@ -64,4 +71,13 @@ Future<Session> createFreshSession(
     mode: mode,
     initialPrompt: resumeInstruction(path),
   );
+  if (effort != null) pendingFreshEffort[s.id] = effort;
+  if (stopOld && s.isLive) {
+    // DELETE is the only stop the daemon offers a client. If it fails the fresh chat still
+    // opens; the idle reaper frees the old one later.
+    try {
+      await api.delete(old.id);
+    } catch (_) {}
+  }
+  return s;
 }

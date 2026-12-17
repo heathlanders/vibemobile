@@ -336,9 +336,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     // "Write handoff & start fresh": the handoff turn just finished → open the resuming chat.
     if (_rollover && _wasBusy && !_controller.busy) {
       _rollover = false;
-      unawaited(_openFresh(_lastReply(from: _handoffFrom)));
+      unawaited(_openFresh(reply: _lastReply(from: _handoffFrom), stopOld: true));
     }
     _wasBusy = _controller.busy;
+    // A fresh session keeps the old one's effort: set it once the daemon reports the levels.
+    if (_controller.effortLevels.isNotEmpty) {
+      final effort = pendingFreshEffort.remove(widget.session.id);
+      if (effort != null && effort != _controller.effort) _controller.setEffort(effort);
+    }
     if (hasPrompt && !_promptNudged) {
       _promptNudged = true;
       if (!_atBottom) HapticFeedback.mediumImpact();
@@ -773,8 +778,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   }
 
   /// Open a chat resuming from the handoff path named in [reply] (default: the last reply),
-  /// with this session's mode and model. No path → an error, no new session (proposal 81 H1).
-  Future<void> _openFresh([String? reply]) async {
+  /// with this session's mode, model and effort; [stopOld] closes this session once the new one
+  /// is live. No path → an error, no new session (proposal 81 H1).
+  Future<void> _openFresh({String? reply, bool stopOld = false}) async {
     try {
       final s = await createFreshSession(
         SessionApi(dioFor(widget.creds)),
@@ -783,6 +789,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         title: '⟳ ${_controller.title ?? widget.session.label}',
         mode: _controller.mode,
         model: _controller.model,
+        effort: _controller.effort,
+        stopOld: stopOld,
       );
       if (!mounted) return;
       final open = widget.onOpenSession;
