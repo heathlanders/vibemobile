@@ -28,6 +28,10 @@ import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
 import '../../sessions/presentation/model_picker.dart';
 import '../../sessions/presentation/session_actions.dart';
+import '../../tasks/data/task_api.dart';
+import '../../tasks/presentation/project_settings_dialog.dart';
+import '../../tasks/presentation/tasks_panel.dart';
+import '../../tickets/presentation/discord_admin_screen.dart';
 import '../../terminal/presentation/terminal_screen.dart';
 import '../data/workspace_prefs.dart';
 import '../domain/work_tab.dart';
@@ -320,6 +324,23 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     }
   }
 
+  /// Opens a project's existing screens from its sidebar header (proposal 79 U1).
+  void _projectAction(Project p, _ProjectAction a) {
+    final creds = widget.creds;
+    switch (a) {
+      case _ProjectAction.tasks:
+        showProjectTasks(context, creds, p);
+      case _ProjectAction.settings:
+        showProjectSettings(context, TaskApi(dioFor(creds)), p, creds: creds);
+      case _ProjectAction.notes:
+        showProjectNotes(context, creds, p);
+      case _ProjectAction.tickets:
+        showProjectTickets(context, creds, p);
+      case _ProjectAction.discord:
+        Navigator.of(context).push(sharedAxisRoute(DiscordAdminScreen(creds: creds, project: p)));
+    }
+  }
+
   Future<void> _palette() async {
     final s = await showCommandPalette(context, widget.creds);
     if (s != null && mounted) _open(s);
@@ -394,6 +415,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         Navigator.of(context).pop(); // the browser; the file opens as a tab behind it
         _openFile(api, path);
       }),
+      onAction: _projectAction,
       onRefresh: _refreshSidebar,
     );
     return CallbackShortcuts(
@@ -452,6 +474,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 typedef CreateSession = void Function(Project, String kind, {String? preset, bool worktree});
 typedef SessionMenu = void Function(Session, Offset globalPosition);
 
+enum _ProjectAction {
+  tasks('Tasks', Icons.checklist),
+  settings('Settings', Icons.tune),
+  notes('Notes', Icons.sticky_note_2_outlined),
+  tickets('Tickets', Icons.confirmation_number_outlined),
+  discord('Discord admin', Icons.forum_outlined);
+
+  const _ProjectAction(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
 class _Sidebar extends StatelessWidget {
   const _Sidebar({
     required this.projects,
@@ -465,6 +499,7 @@ class _Sidebar extends StatelessWidget {
     required this.onNotes,
     required this.onTickets,
     required this.onFiles,
+    required this.onAction,
     required this.onRefresh,
   });
 
@@ -479,6 +514,7 @@ class _Sidebar extends StatelessWidget {
   final void Function(Project) onNotes;
   final void Function(Project) onTickets;
   final void Function(Project) onFiles;
+  final void Function(Project, _ProjectAction) onAction;
   final VoidCallback onRefresh;
 
   @override
@@ -503,6 +539,15 @@ class _Sidebar extends StatelessWidget {
                   leading: const Icon(Icons.folder_outlined, size: 18),
                   title: Text(p.label, overflow: TextOverflow.ellipsis),
                   subtitle: p.gitBranch == null ? null : Text(p.gitBranch!, overflow: TextOverflow.ellipsis),
+                  trailing: PopupMenuButton<_ProjectAction>(
+                    tooltip: 'Project actions',
+                    icon: const Icon(Icons.more_vert, size: 18),
+                    onSelected: (a) => onAction(p, a),
+                    itemBuilder: (_) => [
+                      for (final a in _ProjectAction.values)
+                        PopupMenuItem(value: a, child: ListTile(dense: true, leading: Icon(a.icon, size: 18), title: Text(a.label))),
+                    ],
+                  ),
                   children: [
                     _ProjectSessions(
                       key: ValueKey(p.id),
@@ -528,7 +573,9 @@ class _Sidebar extends StatelessWidget {
   }
 }
 
-/// A project's openable sessions (live first) plus new-session buttons.
+/// A project's live sessions, the rest (dead/stale but resumable) in a
+/// collapsed, searchable "Archived sessions" folder (proposal 79 U1), plus
+/// new-session buttons.
 /// Fetched when the tile is first expanded; refetched when [generation] changes,
 /// keeping the old list on screen meanwhile (no spinner flash on each poll).
 class _ProjectSessions extends StatefulWidget {
@@ -566,8 +613,9 @@ class _ProjectSessions extends StatefulWidget {
 class _ProjectSessionsState extends State<_ProjectSessions> {
   late Future<List<Session>> _sessions = _fetch();
 
+  /// Openable sessions, newest first (ISO timestamps sort as strings).
   Future<List<Session>> _fetch() => widget.api.sessions(widget.project.id).then(
-        (all) => all.where((s) => s.canOpen).toList()..sort((a, b) => (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0)),
+        (all) => all.where((s) => s.canOpen).toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
       );
 
   @override
@@ -584,9 +632,7 @@ class _ProjectSessionsState extends State<_ProjectSessions> {
       builder: (context, snap) {
         if (snap.hasError) return ErrorBody(message: '${snap.error}');
         if (!snap.hasData) return const LinearProgressIndicator(minHeight: 2);
-        return Column(children: [
-          for (final s in snap.data!)
-            GestureDetector(
+        Widget tile(Session s) => GestureDetector(
               onSecondaryTapUp: (d) => widget.onMenu(s, d.globalPosition),
               child: ListTile(
                 dense: true,
@@ -603,6 +649,24 @@ class _ProjectSessionsState extends State<_ProjectSessions> {
                     : (s.worktreeBranch != null ? Text('isolated · ${s.worktreeBranch}', overflow: TextOverflow.ellipsis) : null),
                 onTap: () => widget.onOpen(s),
               ),
+            );
+        final all = snap.data!;
+        final archived = [for (final s in all) if (!s.isLive) s];
+        return Column(children: [
+          for (final s in all)
+            if (s.isLive) tile(s),
+          if (archived.isNotEmpty)
+            // Collapsed ExpansionTile doesn't build its children, so the
+            // search + list only exist once the folder is opened.
+            ExpansionTile(
+              key: PageStorageKey('${widget.project.id}/archived'),
+              dense: true,
+              leading: const Icon(Icons.inventory_2_outlined, size: 16),
+              tilePadding: const EdgeInsets.only(left: Spacing.xl, right: Spacing.sm),
+              title: Text('Archived sessions (${archived.length})'),
+              // Own storage keys: the tile's PageStorageKey holds a bool that the
+              // nested scrollables would otherwise try to restore as an offset.
+              children: [_ArchivedSessions(key: PageStorageKey('${widget.project.id}/archived/body'), sessions: archived, tile: tile)],
             ),
           OverflowBar(alignment: MainAxisAlignment.start, children: [
             TextButton.icon(
@@ -659,6 +723,70 @@ class _ProjectSessionsState extends State<_ProjectSessions> {
         ]);
       },
     );
+  }
+}
+
+/// The opened "Archived sessions" folder: a title filter over a lazily built
+/// list, so hundreds of old sessions cost only the rows on screen.
+class _ArchivedSessions extends StatefulWidget {
+  const _ArchivedSessions({super.key, required this.sessions, required this.tile});
+
+  final List<Session> sessions; // newest first
+  final Widget Function(Session) tile;
+
+  @override
+  State<_ArchivedSessions> createState() => _ArchivedSessionsState();
+}
+
+class _ArchivedSessionsState extends State<_ArchivedSessions> {
+  Timer? _debounce;
+  String _query = '';
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    super.dispose();
+  }
+
+  void _onChanged(String q) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 150), () {
+      if (mounted) setState(() => _query = q.trim().toLowerCase());
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = _query.isEmpty
+        ? widget.sessions
+        : [for (final s in widget.sessions) if (s.label.toLowerCase().contains(_query)) s];
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.only(left: Spacing.xl, right: Spacing.sm, bottom: Spacing.xs),
+        child: TextField(
+          onChanged: _onChanged,
+          decoration: const InputDecoration(
+            isDense: true,
+            prefixIcon: Icon(Icons.search, size: 18),
+            hintText: 'Search archived',
+          ),
+        ),
+      ),
+      if (shown.isEmpty)
+        const Padding(padding: EdgeInsets.all(Spacing.sm), child: Text('No matches'))
+      else
+        // Bounded height inside the sidebar's scroll view; the shrink-wrapping
+        // viewport still builds only the rows that fit.
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 360),
+          child: ListView.builder(
+            key: const PageStorageKey('list'),
+            shrinkWrap: true,
+            itemCount: shown.length,
+            itemBuilder: (_, i) => widget.tile(shown[i]),
+          ),
+        ),
+    ]);
   }
 }
 
