@@ -38,7 +38,8 @@ export type InboxKind =
   | "budget_paused"
   | "headroom_wait"
   | "run_stalled"
-  | "verify_failed";
+  | "verify_failed"
+  | "orphan_process";
 
 export type TargetKind = "session" | "ticket" | "task" | "merge" | "system" | "run";
 
@@ -76,6 +77,7 @@ const FYI_KINDS: ReadonlySet<InboxKind> = new Set<InboxKind>([
   "usage_reset",
   "headroom_wait",
   "limit_continued", // auto-continued: nothing to do
+  "orphan_process",
 ]);
 export const sectionOf = (kind: InboxKind): Section => (REVIEW_KINDS.has(kind) ? "review" : FYI_KINDS.has(kind) ? "fyi" : "needs_you");
 

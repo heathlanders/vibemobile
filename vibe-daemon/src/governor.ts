@@ -19,6 +19,7 @@ import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { notify, resolve as resolveInbox } from "./inbox.js";
 import { realSources, type Sources } from "./system.js";
+import { readEnvironHead, SAMPLE_MS, UsageSampler } from "./governor-usage.js";
 import { cachedUsage, type Usage } from "./usage.js";
 import { workerDbView } from "./worker-db.js";
 
@@ -237,7 +238,7 @@ export type Admit = { ok: true } | { ok: false; reason: string };
 type Reap = () => string | null;
 type Queued = { kind: string; id?: string; since: number; start: () => void };
 
-export type GovernorOpts = { src?: Sources; now?: () => number; env?: NodeJS.ProcessEnv; usage?: () => Usage | null };
+export type GovernorOpts = { src?: Sources; now?: () => number; env?: NodeJS.ProcessEnv; usage?: () => Usage | null; pid?: number; ppid?: number };
 
 export class Governor {
   th: Thresholds; // from opts.env, else defaults until start() reads process.env
@@ -258,6 +259,8 @@ export class Governor {
   private waitNoted = false;
   private lastWarn = -Infinity;
   private held = new Map<string, (() => void)[]>(); // sessionId -> input to replay after a raise
+  private readonly sampler: UsageSampler;
+  private lastSample = -Infinity;
 
   constructor(o: GovernorOpts = {}) {
     this.src = o.src ?? realSources;
@@ -265,6 +268,8 @@ export class Governor {
     this.usage = o.usage ?? cachedUsage;
     this.envGiven = o.env !== undefined;
     this.th = thresholds(o.env ?? {});
+    // process.ppid: under systemd the unit's main pid is the tsx wrapper, whose parent is outside the cgroup.
+    this.sampler = new UsageSampler(this.src, [o.pid ?? process.pid, o.ppid ?? process.ppid], this.src === realSources ? readEnvironHead : undefined);
   }
 
   get enabled(): boolean {
@@ -511,9 +516,26 @@ export class Governor {
           }
         }
       }
+      // 3. Usage and orphans (proposal 80 G2), every 30 s.
+      if (this.now() - this.lastSample >= SAMPLE_MS) {
+        this.lastSample = this.now();
+        this.sampleUsage();
+      }
     } catch (e) {
       console.error("[governor] tick failed", (e as Error)?.message ?? e);
     }
+  }
+
+  /** One usage sample of the daemon cgroup's processes (governor-usage.ts). */
+  sampleUsage(): void {
+    if (!this.db) return;
+    let path: string | null = null;
+    try {
+      path = parseCgroupPath(this.src.read("/proc/self/cgroup"));
+    } catch {
+      return;
+    }
+    if (path && !path.includes("..")) this.sampler.sample(this.db, path, this.now());
   }
 
   // ---- budgets ----
@@ -628,6 +650,7 @@ export class Governor {
       heavy: { used: this.heavyUsed, total: this.th.heavySlots, waiting: this.heavyWaiters.length },
       queue: this.queue.map((q) => ({ kind: q.kind, since: new Date(q.since).toISOString() })),
       workerDbs: db ? workerDbView(db) : { ready: 0, failed: [] },
+      ...this.sampler.view(), // usage[] + orphans[] (G2), approximate
       spend: {
         day: null, // the dollar day budget is gone (the plan's own limits gate instead); kept null for the released app
         pausedTasks: tasks.filter((t) => t.spent >= t.cap).map((t) => ({ taskId: t.id, spentUsd: t.spent, capUsd: t.cap })),

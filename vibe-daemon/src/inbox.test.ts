@@ -415,7 +415,7 @@ test("GET /events over plain HTTP is still the audit log", async () => {
 
 test("sectionOf: every kind maps to needs_you, review or fyi; done stays in review", () => {
   const review: InboxKind[] = ["task_review", "done"];
-  const fyi: InboxKind[] = ["ticket_reply", "ticket_confirmed", "ticket_auto_closed", "usage_reset", "headroom_wait", "limit_continued"];
+  const fyi: InboxKind[] = ["ticket_reply", "ticket_confirmed", "ticket_auto_closed", "usage_reset", "headroom_wait", "limit_continued", "orphan_process"];
   const needs: InboxKind[] = [
     "permission", "question", "cli_permission", "cli_question", "cli_waiting", "merge_ready", "merge_bounced", "budget_paused",
     "verify_failed", "limit_paused", "limit_gave_up", "ticket_awaiting_approval", "ticket_still_broken",
@@ -424,7 +424,7 @@ test("sectionOf: every kind maps to needs_you, review or fyi; done stays in revi
   for (const k of review) assert.equal(sectionOf(k), "review", k);
   for (const k of fyi) assert.equal(sectionOf(k), "fyi", k);
   for (const k of needs) assert.equal(sectionOf(k), "needs_you", k);
-  assert.equal(review.length + fyi.length + needs.length, 24, "every InboxKind listed once");
+  assert.equal(review.length + fyi.length + needs.length, 25, "every InboxKind listed once");
   for (const k of PUSH_KINDS) assert.equal(sectionOf(k), "needs_you", `push kind ${k} is blocking`);
 });
 

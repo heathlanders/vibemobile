@@ -89,7 +89,7 @@ dependency graph of swarm tasks created by an orchestrator-mode session through 
 |--------|------|-------|
 | `PUT`  | `/sessions/:id/orchestrator` | `{on: boolean}` -> `{id, orchestrator}`. The only way to turn orchestrator mode on or off (the session row shows `orchestrator` 0/1). `400` for a non-boolean or a non-Claude session, `404` unknown. Audit `session.orchestrator` |
 | `GET`  | `/runs?project=ID` | Runs newest first (all projects when `project` is omitted; <= 100), each with `steps: {total, waiting?, running?, completed?, failed?, skipped?, cancelled?}` |
-| `GET`  | `/runs/:id` | The run plus `steps: [{task_id, key, title, state, task_state, session_id, cost_usd, deps (step keys), scope, verification}]` and `events: [{id, ts, kind, task_id, data}]` (append-only, oldest first). Event kinds: `run_created`, `step_dispatched`, `step_started`, `step_completed`, `step_failed`, `step_incomplete`, `step_deferred {key, reason}` (the governor's reason, e.g. `plan 5-hour window 93% (resets 14:00 UTC)`; a new event, and one orchestrator notice, whenever the reason changes, not on every 30 s retry), `message_injected`, `run_finished`, `run_cancelled`, and the verification kinds `verify_started {cycle}`, `verify_tests {cycle, status: pass|fail|timeout|none, output_tail}`, `verify_reviewed {cycle, reviewer: spec|standards, verdict, findings}`, `verify_findings {cycle, findings: [{source, severity, file, line?, claim, evidence, judgement: confirmed|needs_validation|rejected, reason}]}` (rejected findings included), `verify_result {cycle, decision: pass|retry|failed|incomplete|moved, reason?, cost_usd, ignored?}` (`moved`: the branch changed during verification, so it is verified again without counting a cycle; `ignored`: the run or step changed meanwhile, result recorded only), `merge_enqueued {ok, error?}`. `verification` is `null` for a step never verified, else the latest cycle: `{cycle, decision, reason, tests, reviewers: [{reviewer, verdict, findings}], findings, cost_usd}`. `404` unknown |
+| `GET`  | `/runs/:id` | The run plus `steps: [{task_id, key, title, state, task_state, session_id, cost_usd, deps (step keys), scope, verification}]` and `events: [{id, ts, kind, task_id, data}]` (append-only, oldest first). Event kinds: `run_created`, `step_dispatched`, `step_started`, `step_completed`, `step_failed`, `step_incomplete`, `step_deferred {key, reason}` (the governor's reason, e.g. `plan 5-hour window 93% (resets 14:00 UTC)`; a new event, and one orchestrator notice, whenever the reason changes, not on every 30 s retry), `message_injected`, `run_finished`, `run_cancelled`, and the verification kinds `verify_started {cycle}`, `verify_tests {cycle, status: pass|fail|timeout|none, output_tail}`, `verify_reviewed {cycle, reviewer: spec|standards, verdict, findings}`, `verify_findings {cycle, findings: [{source, severity, file, line?, claim, evidence, judgement: confirmed|needs_validation|rejected, reason}]}` (rejected findings included), `verify_result {cycle, decision: pass|retry|failed|incomplete|moved, reason?, cost_usd, ignored?}` (reasons before tests include `uncommitted changes`, `work not on the step branch` (the worktree's checkout is not the step branch, e.g. the worker committed on its own `feat/...`; the gate only reads, it never moves the branch) and `empty diff`; `moved`: the branch changed during verification, so it is verified again without counting a cycle; `ignored`: the run or step changed meanwhile, result recorded only), `merge_enqueued {ok, error?}`. `verification` is `null` for a step never verified, else the latest cycle: `{cycle, decision, reason, tests, reviewers: [{reviewer, verdict, findings}], findings, cost_usd}`. `404` unknown |
 | `POST` | `/runs/:id/cancel` | No further step starts; waiting steps become `cancelled`; running workers are not killed. `409` if the run is not `running`. Audit `run.cancel` |
 
 A step's task is an ordinary swarm task (`run_id`, `step_key`, `step_state`, `brief_data` columns): when its worker calls
@@ -375,6 +375,34 @@ Audit kinds: `governor.low_headroom`, `governor.start_queued`, `governor.reap`,
 
 `GET /governor` also carries `workerDbs: {ready, failed: [{sessionId, error, at}]}` (cloned databases in use, and
 the last 10 clones that failed; `error` is a short message with any URL removed).
+
+`GET /governor` also carries `usage[]` and `orphans[]` ([proposal 80](../proposals/80-governor-memory-signal-and-usage.md)
+G2, security.md #43), sampled every 30 s from the daemon cgroup's `cgroup.procs`; both are `[]` until the
+first sample. **Approximate:** RSS double-counts shared pages and page cache is not per process.
+
+```json
+"usage": [
+  { "scope": "session", "sessionId": "…", "projectId": "…", "cpuPct": 112.4, "rssBytes": 1610612736,
+    "procs": 6, "comms": ["claude", "node", "esbuild"], "approximate": true },
+  { "scope": "project", "sessionId": null, "projectId": "…", "cpuPct": 112.4, "rssBytes": 1610612736,
+    "procs": 6, "comms": ["claude", "node", "esbuild"], "approximate": true },
+  { "scope": "unattributed", "sessionId": null, "projectId": null, "cpuPct": 4, "rssBytes": 402653184,
+    "procs": 3, "comms": ["node", "bash"], "approximate": true } ],
+"orphans": [
+  { "pid": 41234, "comm": "node (vitest 3)", "sessionId": "…", "projectId": "…", "cpuPct": 99.8,
+    "rssBytes": 838860800, "ageS": 7260, "inboxTargetId": "orphan:41234:91234567" } ]
+```
+
+A process belongs to a session when its environment's `CLAUDE_CODE_SESSION_ID` matches
+`sessions.claude_session_id`; the `claude` CLI itself (untagged) is matched through a tagged child's
+`CLAUDE_PID`. Anything else (the daemon, terminals, `env -i` children, a tag with no session row) is
+`unattributed`. `cpuPct` is percent of one core over the last 30 s (`null` on the first sample);
+`comms` lists up to 5 process names (`comm`, never the command line), largest RSS first.
+A process is in `orphans[]` when its parent is outside the cgroup, it is not the daemon's main pid, it
+is at least 1 h old, and it averaged at least 50% of one core over the last 10 min (`cpuPct` is that
+average). Each one raises one feed-only `orphan_process` Inbox item (`target_kind: "system"`,
+`target_id` = `inboxTargetId`, `projectId` when attributed; never pushed), resolved when the pid exits;
+a dismissed item is not raised again for the same process. Nothing is killed.
 
 ## GET /governor/metrics
 

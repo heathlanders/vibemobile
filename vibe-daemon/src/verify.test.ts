@@ -270,6 +270,33 @@ test("uncommitted work or an empty branch fails the cycle without spending on re
   assert.match(s.injected.filter((i) => i.id === s.step().session_id).pop()!.text, /uncommitted changes/);
 });
 
+test("work committed on a branch of the worker's own is named as such, not reported as an empty diff; the gate never moves the branch", async () => {
+  // Seen on 2026-12-17: workers ran `git checkout -b feat/...` in their worktree, so the step branch stayed at its base.
+  const s = await setup();
+  const wt = (s.db.prepare("SELECT worktree_path FROM sessions WHERE id = ?").get(s.step().session_id) as any).worktree_path;
+  const branch = (s.db.prepare("SELECT worktree_branch FROM sessions WHERE id = ?").get(s.step().session_id) as any).worktree_branch;
+  const base = git(wt, "rev-parse", branch);
+  git(wt, "checkout", "-q", "-b", "feat/own-branch");
+  await s.finish(); // an own branch with no commits: still an empty diff
+  assert.equal(s.events("verify_result")[0].reason, "empty diff");
+  s.commit();
+  await s.finish();
+  const r = s.events("verify_result")[1];
+  assert.equal(r.decision, "retry");
+  assert.equal(r.reason, "work not on the step branch");
+  assert.equal(s.queries.length, 0, "no reviewer spend");
+  assert.equal(git(wt, "rev-parse", branch), base, "read-only: the step branch is not moved");
+  const told = s.injected.filter((i) => i.id === s.step().session_id).pop()!.text;
+  assert.match(told, /feat\/own-branch/);
+  assert.ok(told.includes(branch));
+  // The worker does what it is told; the next cycle sees the work.
+  git(wt, "checkout", "-q", branch);
+  git(wt, "merge", "-q", "--ff-only", "feat/own-branch");
+  await s.finish();
+  assert.equal(s.events("verify_result")[2].decision, "pass");
+  assert.match(s.queries[0].prompt, /feature\.txt/, "reviewers see the work");
+});
+
 test("budget reserve: a step that cannot afford its verification is deferred, not started", async () => {
   process.env.VIBE_VERIFY_RESERVE_USD = "9";
   try {

@@ -76,7 +76,7 @@ Example rows (`GET /inbox`, other fields as in the table above):
 Computed server-side from `kind` (`sectionOf` in `inbox.ts`):
 
 - **`review`**: `task_review`, `done`.
-- **`fyi`**: `ticket_reply`, `ticket_confirmed`, `ticket_auto_closed`, `usage_reset`, `headroom_wait`.
+- **`fyi`**: `ticket_reply`, `ticket_confirmed`, `ticket_auto_closed`, `usage_reset`, `headroom_wait`, `orphan_process`.
 - **`needs_you`**: every other kind (all push kinds, `limit_*`, `cli_*`, `run_stalled`).
 
 "Working" (running sessions and runs) is not an inbox row; the client builds it from the
@@ -97,6 +97,7 @@ session and run lists.
 | `limit_gave_up` | yes | Continue-after-limit ran out of attempts |
 | `budget_paused` | yes | A task (`targetKind` `task`) hit its spend cap: work is paused, never killed; raise it with `POST /governor/budget`. (The old day-budget item, `system`/`budget-day`, no longer exists; the daemon resolves any left open at startup) ([proposal 78](../proposals/78-orchestration-graph-and-loop.md) O1) |
 | `headroom_wait` | no | A queued start has waited over 5 minutes for box headroom (`system`, `governor`) |
+| `orphan_process` | no | A process in the daemon cgroup whose parent left it, at least 1 h old, averaging at least 50% of one core over 10 min (`system`, `orphan:<pid>:<start ticks>`; `projectId` when its `CLAUDE_CODE_SESSION_ID` maps to a session). One row per process, never raised again once it exists (open or done); done when the process exits. Details (comm, CPU, RSS) are in `GET /governor` `orphans[]`, matched by `inboxTargetId`. Nothing is killed ([proposal 80](../proposals/80-governor-memory-signal-and-usage.md) G2, session-rest.md) |
 | `run_stalled` | no | A run step has been deferred for over 10 minutes (`run`, the run id); resolved when the run finishes or is cancelled ([proposal 78](../proposals/78-orchestration-graph-and-loop.md) O2) |
 | `verify_failed` | yes | A run step's verification gate gave up: still failing after the maximum cycles, or it could not run (`task`, the step's task id; `VIBE_VERIFY_MAX_CYCLES`, default 3). Budget exhaustion mid-verification raises `budget_paused` instead ([proposal 78](../proposals/78-orchestration-graph-and-loop.md) O3) |
 | `cli_permission` | yes | A `claude` CLI session outside the daemon waits for an approval (answered in its terminal) |
@@ -121,7 +122,8 @@ Targets today: session kinds (`permission`, `question`, `done`, `limit_*`, `cli_
 at the `session`; `merge_*` at the `merge` queue item; `task_review` at the `task`;
 `system_alert` (`targetId` `system`, or `ticket_files` for the ticket files size warning,
 see [discord-socket.md](./discord-socket.md)) and `usage_reset` (`targetId` `usage`) at
-`system` with no project. The `ticket_*` kinds point at the `ticket`: `targetId` is the
+`system` with no project; `orphan_process` at `system` (`orphan:<pid>:<start ticks>`), with the
+project when attributed. The `ticket_*` kinds point at the `ticket`: `targetId` is the
 ticket's integer id as a string, `projectId` its project. They are raised by the ticket
 code itself (`tickets.ts`), so Discord socket ops and the app's routes both produce them:
 `ticket_awaiting_approval` when a ticket is created in state `proposed`, and done when the
@@ -199,7 +201,8 @@ Answers still use the existing routes (`POST /sessions/:id/permission`,
   a collaborator reply on a ticket that is already closed or merged still opens the row, and
   the owner clears it. The ticket files size warning (`system_alert`, `ticket_files`) is not
   raised again while any row for it exists, open or done; after a `done` it returns only
-  once the purge has removed the row (30 days). Other kinds have no auto-done yet; the owner
+  once the purge has removed the row (30 days). `orphan_process`: the process exits (checked every
+  30 s, and after a daemon restart; a sample whose `cgroup.procs` read fails or is empty resolves nothing); a row is never raised twice for the same process. Other kinds have no auto-done yet; the owner
   clears them with `done`.
 - **Owner's own reject.** Rejecting a merge from the app resolves its `merge_ready` row
   and writes no `merge_bounced` row, so no push. A bounce the owner did not cause (rebase

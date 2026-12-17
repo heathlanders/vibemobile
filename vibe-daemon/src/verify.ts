@@ -393,6 +393,16 @@ export async function verifyWork(env: VerifyEnv, i: VerifyInput): Promise<Verify
     if (!i.base || !/^[0-9a-f]{40}$/.test(i.base) || !i.branch.startsWith("vibe/")) return incomplete("the step has no recorded base commit");
     // Pin the commit under review: tests and reviewers see exactly this sha, and it is re-checked at the end.
     verified = (await git(["rev-parse", "--verify", `refs/heads/${i.branch}`])).trim();
+    // Workers that commit on a branch of their own (`git checkout -b feat/...`) leave the step branch at its base:
+    // the worktree is clean but the step branch is empty. Name that instead of reporting an empty diff. Read-only:
+    // the gate never moves the worker's branch (ADR 0024 git write surface).
+    if ((await git(["rev-parse", "--verify", "HEAD"])).trim() !== verified) {
+      const at = (await git(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+      return failed(
+        [fileFinding("gate", `the worktree's checkout (${at}) is not the step branch ${i.branch}`, `the gate verifies and merges only ${i.branch}: check it out and merge ${at} into it`)],
+        "work not on the step branch",
+      );
+    }
     diff = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", `${i.base}..${verified}`, "--"]);
   } catch (e) {
     return incomplete(`could not read the worktree: ${short((e as Error)?.message, 200)}`);
