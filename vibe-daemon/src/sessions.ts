@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { DB } from "./db.js";
 import type { Tmux } from "./tmux.js";
-import type { ClaudeRegistry } from "./claude.js";
+import { ClaudeSession, type ClaudeRegistry } from "./claude.js";
 import { logEvent, type Device } from "./auth.js";
 import { governor } from "./governor.js";
 import { pathInRoots } from "./paths.js";
@@ -356,6 +356,21 @@ export function registerSessionRoutes(app: FastifyInstance, db: DB, tmux: Tmux, 
     db.prepare("UPDATE sessions SET status = 'stale' WHERE id = ? AND status = 'live'").run(id);
     logEvent(db, "session.stop", (req as { device?: Device }).device?.id ?? null, id);
     return reply.code(204).send();
+  });
+
+  // In-place handoff rollover (81 H3): handoff turn → `/clear` → resume prompt, in the same live Claude
+  // session (row, worktree, mode, model, effort, clients). 202 = started; progress and failures arrive on
+  // the session's WS (`rolled_over` / `error`). 409 mid-turn or when the engine isn't running (open it first).
+  app.post("/sessions/:id/rollover", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!db.prepare("SELECT 1 FROM sessions WHERE id = ?").get(id)) return reply.code(404).send({ error: "not found" });
+    const s = registry.get(id);
+    if (!s) return reply.code(409).send({ error: "the session is not running" });
+    if (!(s instanceof ClaudeSession)) return reply.code(400).send({ error: "only Claude sessions can roll over" });
+    const r = s.rollover((req as { device?: Device }).device?.id ?? null);
+    if (r === "busy") return reply.code(409).send({ error: "the session is mid-turn" });
+    if (r === "stopped") return reply.code(409).send({ error: "the session is not running" });
+    return reply.code(202).send({ status: "started" });
   });
 
   app.post("/sessions/:id/dialog", async (req, reply) => {

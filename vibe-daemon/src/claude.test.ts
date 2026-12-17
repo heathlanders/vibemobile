@@ -5,6 +5,9 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openDb } from "./db.js";
 import { ClaudeSession, startIdleReaper, type ClaudeRegistry } from "./claude.js";
 
@@ -796,5 +799,109 @@ test("reaper skips a detached session mid-turn, then reaps it once idle (69 R2)"
   release();
   await waitFor(() => !s.busy());
   assert.equal(s.isReapable(0), true, "idle and detached → reapable");
+  s.stop();
+});
+
+// ---- handoff rollover (proposal 81 H3) ----------------------------------------
+// The fake SDK mirrors the H2 spike's raw messages: "/clear" → conversation_reset (old session_id,
+// a new_conversation_id) → system/init with a NEW session_id → an empty result.
+function rolloverQuery(reply: string, seen: string[]) {
+  return (params: { prompt: AsyncIterable<any>; options: any }) =>
+    (async function* () {
+      yield { type: "system", subtype: "init", session_id: "old-id", model: "claude-x" };
+      for await (const m of params.prompt) {
+        const text = typeof m.message.content === "string" ? m.message.content : "";
+        seen.push(text);
+        if (text === "/clear") {
+          yield { type: "conversation_reset", session_id: "old-id", new_conversation_id: "conv-new", trigger: "clear" };
+          yield { type: "system", subtype: "init", session_id: "resumable-id", model: "claude-x" };
+          yield { type: "result", subtype: "success", total_cost_usd: 0, num_turns: 0, result: "" };
+          continue;
+        }
+        const out = text.startsWith("Write a Handoff") ? reply : `ok: ${text}`;
+        yield { type: "assistant", message: { content: [{ type: "text", text: out }] } };
+        yield { type: "result", subtype: "success", total_cost_usd: 0 };
+      }
+    })();
+}
+
+function handoffDir() {
+  const dir = mkdtempSync(join(tmpdir(), "rollover-"));
+  mkdirSync(join(dir, "docs/handoffs"), { recursive: true });
+  writeFileSync(join(dir, "docs/handoffs/2026-12-17-x.md"), "# Handoff");
+  return dir;
+}
+
+test("rollover: handoff turn → /clear → resumable id from the new init → notice + rolled_over → resume prompt", async () => {
+  const db = seedDb();
+  const ws = fakeWs();
+  const seen: string[] = [];
+  const dir = handoffDir();
+  const s = new ClaudeSession(db, "s1", dir, rolloverQuery("Committed. `docs/handoffs/2026-12-17-x.md`", seen));
+  s.attach(ws);
+  s.start();
+  assert.equal(s.rollover(), "started");
+  await waitFor(() => seen.length === 3 && ws.frames.filter((f: any) => f.t === "result").length === 3);
+  assert.match(seen[0], /^Write a Handoff/);
+  assert.equal(seen[1], "/clear");
+  assert.equal(seen[2], "Read docs/handoffs/2026-12-17-x.md and continue from it.");
+  // Pinned (H2): the post-reset init's session_id is the one to resume, never new_conversation_id.
+  assert.equal(s.claudeSessionId, "resumable-id");
+  const row = db.prepare("SELECT claude_session_id FROM sessions WHERE id = 's1'").get() as any;
+  assert.equal(row.claude_session_id, "resumable-id");
+  assert.deepEqual(ws.frames.find((f: any) => f.t === "rolled_over"), { t: "rolled_over", path: "docs/handoffs/2026-12-17-x.md" });
+  const notice = db.prepare("SELECT content FROM messages WHERE session_id = 's1' AND role = 'notice'").get() as any;
+  assert.equal(notice.content, "Handed off → docs/handoffs/2026-12-17-x.md");
+  // The order on the wire: rolled_over comes before the resume turn.
+  const types = ws.frames.map((f: any) => f.t);
+  assert.ok(types.indexOf("rolled_over") < types.lastIndexOf("user_turn"));
+  // /clear is a command, not a stored user message.
+  const users = (db.prepare("SELECT content FROM messages WHERE session_id = 's1' AND role = 'user' ORDER BY ts").all() as any[]).map((r) => r.content);
+  assert.equal(users.length, 2);
+  assert.ok(!users.includes("/clear"));
+  assert.ok(!ws.frames.some((f: any) => f.t === "error"));
+  s.stop();
+});
+
+test("rollover: reply names no handoff path → error frame, no /clear", async () => {
+  const db = seedDb();
+  const ws = fakeWs();
+  const seen: string[] = [];
+  const s = new ClaudeSession(db, "s1", handoffDir(), rolloverQuery("I could not write it.", seen));
+  s.attach(ws);
+  s.start();
+  s.rollover();
+  await waitFor(() => ws.frames.some((f: any) => f.t === "error"));
+  await sleep(30);
+  assert.deepEqual(seen.length, 1);
+  assert.match(ws.frames.find((f: any) => f.t === "error").message, /named no handoff file/);
+  assert.ok(!ws.frames.some((f: any) => f.t === "rolled_over"));
+  assert.equal(s.claudeSessionId, "old-id");
+  s.stop();
+});
+
+test("rollover: named file missing → error frame, no /clear", async () => {
+  const db = seedDb();
+  const ws = fakeWs();
+  const seen: string[] = [];
+  const s = new ClaudeSession(db, "s1", handoffDir(), rolloverQuery("docs/handoffs/2026-12-17-other.md", seen));
+  s.attach(ws);
+  s.start();
+  s.rollover();
+  await waitFor(() => ws.frames.some((f: any) => f.t === "error"));
+  await sleep(30);
+  assert.equal(seen.length, 1);
+  assert.match(ws.frames.find((f: any) => f.t === "error").message, /does not exist/);
+  s.stop();
+});
+
+test("rollover: refused mid-turn and before start", async () => {
+  const db = seedDb();
+  const seen: string[] = [];
+  const s = new ClaudeSession(db, "s1", handoffDir(), rolloverQuery("docs/handoffs/2026-12-17-x.md", seen));
+  assert.equal(s.rollover(), "stopped");
+  s.start();
+  s.pushUser("hi"); // a turn is running
+  assert.equal(s.rollover(), "busy");
   s.stop();
 });

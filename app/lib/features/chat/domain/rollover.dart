@@ -1,6 +1,7 @@
 // "Write handoff & start fresh" (ADR 0028): instead of letting a long session auto-compact
-// (lossy, at a full window), the session writes a Handoff file on purpose and a new chat
-// resumes from it. Pure → unit-tested (proposal 81 H1).
+// (lossy, at a full window), the session writes a Handoff file on purpose and resumes from it with
+// a clean context. Since 81 H3 the daemon does it in place (`POST /sessions/:id/rollover`); the
+// new-session path below (H1) stays as the fallback for a daemon without that route. Pure → unit-tested.
 
 import '../../sessions/domain/session.dart';
 import 'session_mode.dart';
@@ -21,9 +22,11 @@ String resumeInstruction(String handoffPath) =>
     'Start by reading CLAUDE.md, the open Milestones in PLAN.md, and the handoff at $handoffPath. '
     'Then tell me in a few lines where we left off and propose the next step. Do not start building until I agree.';
 
-/// Why "start fresh" is off for [s], or null when it is offered. A worktree session's handoff
-/// lands in its worktree while the fresh session would read the project root (until 81 H3).
-String? freshBlockedReason(Session s) => s.worktreeBranch != null ? 'not yet for worktree sessions' : null;
+/// Why the H1 path (a NEW session resuming from the handoff) can't serve [s], or null. A worktree
+/// session's handoff lands in its worktree while a new session would read the project root. The
+/// in-place rollover (81 H3, `POST /sessions/:id/rollover`) has no such limit; this only gates the
+/// fallback for an older daemon and the composer's "Resume handoff".
+String? newSessionBlockedReason(Session s) => s.worktreeBranch != null ? 'not for worktree sessions' : null;
 
 final _handoffPath = RegExp(r'[\w.~/-]*docs/handoffs/[\w.-]+\.md');
 

@@ -44,6 +44,7 @@ import { sendFrame } from "./backpressure.js";
 import { governor } from "./governor.js";
 import { HeavyHolds, HOOK_TIMEOUT_S } from "./heavy-hook.js";
 import { workerEnv } from "./worker-env.js";
+import { HANDOFF_INSTRUCTION, handoffFileUnder, handoffPathFrom, resumePrompt } from "./rollover.js";
 
 // Loose SDK shapes — the SDK's types are large; the spike already casts (any).
 type SdkMsg = any;
@@ -163,6 +164,8 @@ export class ClaudeSession implements EngineSession {
   // Running/phase/elapsed for the chat's status line (proposal 32).
   private readonly status = new TurnStatus((f) => this.send(f));
   private titlePrompt: string | null = null; // first turn, awaiting its LLM refine (ADR 0009)
+  // In-place handoff rollover in progress (proposal 81 H3): the handoff turn, then the `/clear`.
+  private roll: { stage: "handoff" | "clear"; reply: string | null; path: string | null; reset: boolean } | null = null;
   claudeSessionId: string | null = null;
   // Inbox row + phone push unless a client is focused (inbox.ts, ADR 0033). Replaceable in tests.
   notify: (type: InboxKind) => void = (type) => void notifySession(this.db, type, this.id);
@@ -388,6 +391,52 @@ export class ClaudeSession implements EngineSession {
     return true;
   }
 
+  // ---- handoff rollover (proposal 81 H3) -------------------------------------
+
+  // Write a Handoff, `/clear` the conversation, resume from the file — same process, row, worktree,
+  // mode, model, effort and clients (H2 spike). Only between turns. Each step runs when the previous
+  // turn's result arrives (afterRollTurn); a step that fails sends an error frame and stops there.
+  rollover(deviceId: string | null = null): "started" | "busy" | "stopped" {
+    if (this.stopped || !this.query) return "stopped";
+    if (this.status.running || this.roll) return "busy";
+    logEvent(this.db, "session.rollover", deviceId, this.id);
+    this.roll = { stage: "handoff", reply: null, path: null, reset: false };
+    this.enqueueTurn(HANDOFF_INSTRUCTION);
+    return "started";
+  }
+
+  private afterRollTurn(subtype: unknown): void {
+    const r = this.roll;
+    if (!r) return;
+    const fail = (why: string) => {
+      this.roll = null;
+      logEvent(this.db, "session.rollover_failed", null, `${this.id}:${why}`);
+      this.send({ t: "error", message: `Rollover stopped: ${why}` });
+    };
+    if (r.stage === "handoff") {
+      if (subtype !== "success") return fail(`the handoff turn ended with ${String(subtype)}`);
+      const named = handoffPathFrom(r.reply);
+      if (!named) return fail("the reply named no handoff file in docs/handoffs/");
+      const path = handoffFileUnder(this.cwd, named);
+      if (!path) return fail(`${named} does not exist in this session's folder`);
+      // A streamed "/clear" is the slash command (H2 spike): conversation_reset, a fresh init, an empty result.
+      // Not stored as a user message, like /compact.
+      this.roll = { ...r, stage: "clear", path };
+      this.status.begin();
+      this.queue.push({ type: "user", message: { role: "user", content: "/clear" }, parent_tool_use_id: null });
+      this.wake?.();
+      this.wake = null;
+      return;
+    }
+    if (!r.reset || !r.path) return fail("/clear did not reset the conversation");
+    this.roll = null;
+    // The resumable id is already stored: the post-reset system/init's session_id (handle()), never
+    // conversation_reset.new_conversation_id, which resumes nothing (H2 spike).
+    this.insert("notice", `Handed off → ${r.path}`, null);
+    this.send({ t: "rolled_over", path: r.path });
+    this.enqueueTurn(resumePrompt(r.path));
+  }
+
   // ---- file rewind (ADR 0023) ------------------------------------------------
 
   /** Set by getOrStart: drop this session from the registry when its SDK loop ends by itself. */
@@ -495,6 +544,10 @@ export class ClaudeSession implements EngineSession {
     if (this.stopped) return; // a frame still in flight as stop() closed the socket
     // Automatic input for a task over its budget waits for a raise; the owner's own input (`from`) goes through (proposal 78 O1).
     if (!from && governor.holdTurn(this.id, () => this.pushUser(text, attachmentIds))) return;
+    this.enqueueTurn(text, attachmentIds, from);
+  }
+
+  private enqueueTurn(text: string, attachmentIds: string[] = [], from?: WebSocket): void {
     this.lastActivityMs = Date.now();
     const imgs = attachmentIds
       .map(
@@ -877,6 +930,11 @@ export class ClaudeSession implements EngineSession {
           });
         }
         break;
+      case "conversation_reset":
+        // `/clear` (rollover): the old window's reading no longer applies.
+        if (this.roll?.stage === "clear") this.roll.reset = true;
+        this.lastContext = null;
+        break;
       case "rate_limit_event":
         ingestRateLimit(msg.rate_limit_info);
         this.onRateLimit(msg.rate_limit_info);
@@ -908,6 +966,7 @@ export class ClaudeSession implements EngineSession {
           this.send({ t: "thinking", text: thought });
         }
         if (text) {
+          if (this.roll?.stage === "handoff") this.roll.reply = text; // the handoff turn's final reply names the file
           this.insert("assistant", text, null);
           this.send({ t: "assistant", text });
         }
@@ -968,11 +1027,12 @@ export class ClaudeSession implements EngineSession {
         }
         this.send({ t: "result", subtype: msg.subtype });
         this.status.end();
-        this.notify("done");
+        if (!this.roll) this.notify("done"); // mid-rollover: the resume turn notifies when it ends
         // Refresh the Max-plan meters after a turn (cached; ~1-min TTL).
         this.emitUsage();
         this.emitContext();
         this.flushTitleRefine();
+        this.afterRollTurn(msg.subtype);
         break;
       }
     }
