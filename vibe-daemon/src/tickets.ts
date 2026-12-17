@@ -100,7 +100,7 @@ const memberRole = (db: DB, guild: string | null, user: string): string | null =
 // Cleaning hostile text
 
 // Zero-width, bidi, invisible formatting, tag characters, C0/C1 controls.
-const INVISIBLE = new RegExp(
+export const INVISIBLE = new RegExp(
   "[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff9-\\ufffb]|[\\u{e0000}-\\u{e0fff}]",
   "gu",
 );
@@ -319,9 +319,9 @@ export function requestUrgent(db: DB, ticket: Ticket, actor: Actor, who: string,
   if (actor !== "collaborator") return { ok: false, error: "forbidden" };
   if (TERMINAL.has(ticket.state)) return { ok: false, error: "bad_transition" };
   if (ticket.priority === "urgent") return { ok: true, raised: false };
-  addEvent(db, ticket.id, { kind: "note", author: who, text: "requested urgent" }, at);
-  // Only the first request pushes; repeats stack on the open row quietly (no push spam from a button).
+  // Only the first request pushes and logs; repeats stack on the open row quietly (no push or timeline spam from a button).
   const open = db.prepare("SELECT 1 FROM inbox WHERE target_kind = 'ticket' AND target_id = ? AND kind = 'ticket_urgent' AND done_at IS NULL").get(String(ticket.id));
+  if (!open) addEvent(db, ticket.id, { kind: "note", author: who, text: "requested urgent" }, at);
   notify(db, { kind: "ticket_urgent", projectId: ticket.project_id, target: { kind: "ticket", id: String(ticket.id) }, push: !open }, ticketPush.send);
   return { ok: true, raised: true };
 }

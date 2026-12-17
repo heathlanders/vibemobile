@@ -75,6 +75,7 @@ const FYI_KINDS: ReadonlySet<InboxKind> = new Set<InboxKind>([
   "ticket_auto_closed",
   "usage_reset",
   "headroom_wait",
+  "limit_continued", // auto-continued: nothing to do
 ]);
 export const sectionOf = (kind: InboxKind): Section => (REVIEW_KINDS.has(kind) ? "review" : FYI_KINDS.has(kind) ? "fyi" : "needs_you");
 
