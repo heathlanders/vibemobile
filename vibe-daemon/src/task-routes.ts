@@ -48,8 +48,24 @@ export function registerTaskRoutes(
     }
     return out;
   };
-  // A run's tasks follow the run (proposal 78, O2): editing, resetting or deleting one by hand would leave run and task state apart.
-  const inRun = (id: string): boolean => !!(db.prepare("SELECT run_id FROM tasks WHERE id = ?").get(id) as { run_id: string | null } | undefined)?.run_id;
+  // A run's tasks follow the run (proposal 78, O2): editing or resetting one by hand would leave run and task state apart.
+  // The owner may still mark a finished step done (from review) and delete one the run no longer needs: any step of a
+  // finished run, or a completed/failed step of a running run that no live step depends on. null = allowed.
+  const runLock = (id: string, action: "done" | "delete" | "edit"): string | null => {
+    const t = db.prepare("SELECT run_id, step_state FROM tasks WHERE id = ?").get(id) as { run_id: string | null; step_state: string | null } | undefined;
+    if (!t?.run_id) return null;
+    if (action === "edit") return "a run's task can only be marked done or deleted: it belongs to a run";
+    const run = db.prepare("SELECT state FROM runs WHERE id = ?").get(t.run_id) as { state: string } | undefined;
+    if (!run || run.state !== "running") return null;
+    const st = t.step_state ?? "waiting";
+    const what: Record<string, string> = { waiting: "waiting to start", running: "still running", verifying: "being verified" };
+    if (what[st]) return `This step is ${what[st]}: its task belongs to a running run`;
+    if (action === "done") return st === "completed" ? null : `This step is ${st}: its task belongs to a running run`;
+    if (st !== "completed" && st !== "failed") return `This step is ${st}: its task belongs to a running run`;
+    const live = (db.prepare("SELECT deps FROM tasks WHERE run_id = ? AND step_state IN ('waiting','running','verifying')").all(t.run_id) as { deps: string }[])
+      .some((r) => (JSON.parse(r.deps) as string[]).includes(id));
+    return live ? "Steps of the running run still depend on this one: its task belongs to a running run" : null;
+  };
   const isErr = (v: unknown): v is { error: string } => typeof v === "object" && v !== null && !Array.isArray(v) && "error" in v;
 
   app.get("/projects/:id/tasks", async (req, reply) => {
@@ -76,14 +92,15 @@ export function registerTaskRoutes(
   });
 
   // Fields only while ready; `state` may also be set: any → ready (releases the
-  // lease), review → done.
+  // lease), review → done. A run's task: only review → done (runLock).
   app.put("/tasks/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
     const t = getTask(db, id);
     if (!t) return reply.code(404).send({ error: "not found" });
-    if (inRun(id)) return reply.code(409).send({ error: "task belongs to a run" });
     const b = (req.body ?? {}) as Body;
     const editsFields = b.title !== undefined || b.body !== undefined || b.scope !== undefined || b.deps !== undefined;
+    const locked = runLock(id, !editsFields && b.state === "done" ? "done" : "edit");
+    if (locked) return reply.code(409).send({ error: locked });
     let { title, body, scope, deps: depIds } = t;
     if (editsFields) {
       if (t.state !== "ready" && !(b.state === "ready")) {
@@ -135,7 +152,8 @@ export function registerTaskRoutes(
 
   app.delete("/tasks/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
-    if (inRun(id)) return reply.code(409).send({ error: "task belongs to a run" });
+    const locked = runLock(id, "delete");
+    if (locked) return reply.code(409).send({ error: locked });
     if (taskInQueue(db, id)) return reply.code(409).send({ error: "the task is in the merge queue: reject it there first" });
     db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
     logEvent(db, "task.delete", device(req), id);

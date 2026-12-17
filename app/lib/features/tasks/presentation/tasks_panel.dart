@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/errors.dart';
 import '../../../core/platform.dart';
 import '../../../core/providers.dart';
 import '../../../core/spacing.dart';
@@ -75,7 +76,7 @@ class _TasksPanelState extends State<TasksPanel> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) setState(() => _error = friendlyError(e));
     }
   }
 
@@ -84,19 +85,40 @@ class _TasksPanelState extends State<TasksPanel> {
   }
 
   // Run a server action, then re-read the list (the daemon owns the state machine).
-  Future<void> _act(String failed, Future<void> Function() fn) async {
+  // [optimistic] shows the expected list at once; a failure puts the old one back.
+  Future<void> _act(String failed, Future<void> Function() fn, {List<Task> Function(List<Task>)? optimistic}) async {
+    final before = _tasks;
+    if (optimistic != null && before != null) setState(() => _tasks = optimistic(before));
     try {
       await fn();
     } catch (e) {
-      _say('$failed: $e');
+      if (mounted && optimistic != null) setState(() => _tasks = before);
+      _say('$failed: ${friendlyError(e)}');
     }
     await _load();
   }
 
+  // The list with [t] replaced by a copy in [state] (null = removed).
+  List<Task> Function(List<Task>) _as(Task t, String? state) => (list) => [
+        for (final x in list)
+          if (x.id != t.id)
+            x
+          else if (state != null)
+            Task(
+                id: x.id,
+                projectId: x.projectId,
+                title: x.title,
+                body: x.body,
+                scope: x.scope,
+                deps: x.deps,
+                state: state,
+                sessionId: state == 'ready' ? null : x.sessionId),
+      ];
+
   Future<void> _dispatch(Task t) => _act('Could not dispatch', () async {
         await _api.dispatch(t.id);
         _say('Started a session for "${t.title}"'); // the refresh shows it running; Open session jumps to it
-      });
+      }, optimistic: _as(t, 'running'));
 
   Future<void> _enqueue(Task t) => _act('Could not merge', () async {
         await _api.enqueue(t.id);
@@ -122,13 +144,13 @@ class _TasksPanelState extends State<TasksPanel> {
       nav.pop(); // close the tasks sheet / dialog
       nav.push(sharedAxisRoute(ChatScreen(creds: widget.creds, session: s)));
     } catch (e) {
-      _say('Could not open the session: $e');
+      _say('Could not open the session: ${friendlyError(e)}');
     }
   }
 
   Future<void> _setState(Task t, String state) => _act('Could not update', () async {
         await _api.update(t.id, state: state);
-      });
+      }, optimistic: _as(t, state));
 
   Future<void> _delete(Task t) async {
     final ok = await showDialog<bool>(
@@ -142,7 +164,7 @@ class _TasksPanelState extends State<TasksPanel> {
         ],
       ),
     );
-    if (ok == true) await _act('Could not delete', () => _api.delete(t.id));
+    if (ok == true) await _act('Could not delete', () => _api.delete(t.id), optimistic: _as(t, null));
   }
 
   Future<void> _form([Task? existing]) async {
