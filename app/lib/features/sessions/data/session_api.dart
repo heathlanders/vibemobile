@@ -138,7 +138,11 @@ class SessionApi {
   /// Ends the session's engine but keeps it (it lists as archived; opening it again revives it).
   /// The daemon refuses mid-turn (409).
   Future<void> stop(String sessionId) async {
-    await _dio.post<void>('/sessions/$sessionId/stop');
+    final res = await _dio.post<Map<String, dynamic>>('/sessions/$sessionId/stop');
+    final code = res.statusCode ?? 0;
+    if (code < 200 || code >= 300) {
+      throw Exception(res.statusCode == 409 ? 'The session is mid-turn: stop it after the reply.' : (res.data?['error'] as String?) ?? 'could not stop (${res.statusCode})');
+    }
   }
 
   /// Bulk-delete a project's stale sessions (optionally only those older than
