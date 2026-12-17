@@ -113,32 +113,8 @@ class _ProjectSessionsScreenState extends State<ProjectSessionsScreen> {
     if (await killSession(context, _api, s)) _reload();
   }
 
-  // Bulk-clear stale sessions: all of them, or only those older than a week.
-  // Transcripts stay on disk, so `claude --resume` still works from the CLI.
   Future<void> _pruneStale(int? olderThanDays) async {
-    final stale = (await _future).where((s) => s.status == 'stale' && s.externalStatus == null).length;
-    if (!mounted) return;
-    final scope = olderThanDays == null ? 'All stale sessions' : 'Stale sessions older than $olderThanDays days';
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Clear stale sessions?'),
-        content: Text('$scope ($stale stale in this project) will be removed from the app. '
-            'Their transcripts stay on the server.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear')),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    try {
-      final n = await _api.pruneStale(widget.project.id, olderThanDays: olderThanDays);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cleared $n stale sessions')));
-      _reload();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
-    }
+    if (await pruneStaleSessions(context, _api, widget.project, olderThanDays: olderThanDays)) _reload();
   }
 
   Future<void> _create(String kind, {String? model, String? preset, bool worktree = false}) async {
@@ -164,46 +140,8 @@ class _ProjectSessionsScreenState extends State<ProjectSessionsScreen> {
     await _create('claude', model: choice.id, worktree: worktree);
   }
 
-  // Session templates (proposal 04): pick a `template`-tagged prompt (global or
-  // this project's), then fill vars on the prompt-use screen with "new session
-  // in this project" preselected — the daemon primes it as the first turn.
   Future<void> _fromTemplate() async {
-    final List<Prompt> templates;
-    try {
-      templates = templatesOf(await PromptApi(dioFor(widget.creds)).list(projectId: widget.project.id));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
-      return;
-    }
-    if (!mounted) return;
-    final picked = await showModalBottomSheet<Prompt>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: templates.isEmpty
-            ? const Padding(
-                padding: EdgeInsets.all(Spacing.xl),
-                child: Text('No templates yet. Tag a prompt "template" in the prompt library to list it here.'),
-              )
-            : ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final t in templates)
-                    ListTile(
-                      leading: const Icon(Icons.description_outlined),
-                      title: Text(t.title),
-                      subtitle: Text(t.body, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      onTap: () => Navigator.pop(ctx, t),
-                    ),
-                ],
-              ),
-      ),
-    );
-    if (picked == null || !mounted) return;
-    await Navigator.of(context).push(sharedAxisRoute(
-      PromptUseScreen(creds: widget.creds, prompt: picked, initialTarget: 'new:${widget.project.id}'),
-    ));
-    if (mounted) _reload();
+    if (await startFromTemplate(context, widget.creds, widget.project)) _reload();
   }
 
   @override
@@ -378,6 +316,90 @@ class _ProjectSessionsScreenState extends State<ProjectSessionsScreen> {
         ),
       );
   }
+}
+
+// Shared with the Workspace sidebar and phone Home project menus (proposal 79 U1).
+
+/// Bulk-clear [project]'s stale sessions after a confirm: all of them, or only those older
+/// than [olderThanDays]. Transcripts stay on disk, so `claude --resume` still works from the
+/// CLI. True when the server cleared them.
+Future<bool> pruneStaleSessions(BuildContext context, SessionApi api, Project project, {int? olderThanDays}) async {
+  void snack(String msg) {
+    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  final int stale;
+  try {
+    stale = (await api.sessions(project.id)).where((s) => s.status == 'stale' && s.externalStatus == null).length;
+  } catch (e) {
+    snack(friendlyError(e));
+    return false;
+  }
+  if (!context.mounted) return false;
+  final scope = olderThanDays == null ? 'All stale sessions' : 'Stale sessions older than $olderThanDays days';
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Clear stale sessions?'),
+      content: Text('$scope ($stale stale in this project) will be removed from the app. '
+          'Their transcripts stay on the server.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear')),
+      ],
+    ),
+  );
+  if (confirmed != true) return false;
+  try {
+    final n = await api.pruneStale(project.id, olderThanDays: olderThanDays);
+    snack('Cleared $n stale sessions');
+    return true;
+  } catch (e) {
+    snack(friendlyError(e));
+    return false;
+  }
+}
+
+/// Session templates (proposal 04): pick a `template`-tagged prompt (global or [project]'s),
+/// then fill vars on the prompt-use screen with "new session in this project" preselected —
+/// the daemon primes it as the first turn. True once the prompt-use screen was shown.
+Future<bool> startFromTemplate(BuildContext context, Creds creds, Project project) async {
+  final List<Prompt> templates;
+  try {
+    templates = templatesOf(await PromptApi(dioFor(creds)).list(projectId: project.id));
+  } catch (e) {
+    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
+    return false;
+  }
+  if (!context.mounted) return false;
+  final picked = await showModalBottomSheet<Prompt>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: templates.isEmpty
+          ? const Padding(
+              padding: EdgeInsets.all(Spacing.xl),
+              child: Text('No templates yet. Tag a prompt "template" in the prompt library to list it here.'),
+            )
+          : ListView(
+              shrinkWrap: true,
+              children: [
+                for (final t in templates)
+                  ListTile(
+                    leading: const Icon(Icons.description_outlined),
+                    title: Text(t.title),
+                    subtitle: Text(t.body, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    onTap: () => Navigator.pop(ctx, t),
+                  ),
+              ],
+            ),
+    ),
+  );
+  if (picked == null || !context.mounted) return false;
+  await Navigator.of(context).push(sharedAxisRoute(
+    PromptUseScreen(creds: creds, prompt: picked, initialTarget: 'new:${project.id}'),
+  ));
+  return true;
 }
 
 /// Working-tree state for the project (ADR 0011) — read-only: branch,

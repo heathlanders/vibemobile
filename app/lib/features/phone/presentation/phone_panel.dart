@@ -7,8 +7,8 @@ import '../../../core/widgets.dart';
 import '../../inbox/data/inbox_notifier.dart';
 import '../../inbox/domain/inbox_item.dart';
 import '../../inbox/presentation/inbox_view.dart';
-import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
+import '../../workspace/presentation/project_menus.dart';
 
 /// Rail selection meaning the Inbox: what needs you across all projects, then running sessions.
 const phoneLiveId = '__live';
@@ -28,16 +28,14 @@ class PhonePanel extends ConsumerWidget {
     required this.error,
     required this.selected,
     required this.titles,
-    required this.presets,
     required this.activeSessionId,
     required this.onSelect,
     required this.onOpen,
     required this.onOpenItem,
     required this.onCreate,
     required this.onNewProject,
-    required this.onNotes,
-    required this.onTickets,
-    required this.onFiles,
+    required this.projectMenu,
+    required this.sessionMenu,
     required this.onRefresh,
   });
 
@@ -47,16 +45,16 @@ class PhonePanel extends ConsumerWidget {
   final String? error;
   final String selected; // a project id or [phoneLiveId]
   final Map<String, String> titles; // live chat titles by session id
-  final List<AgentPreset> presets;
   final String? activeSessionId;
   final void Function(String) onSelect;
   final void Function(Session) onOpen;
   final void Function(InboxItem) onOpenItem;
   final PhoneCreate onCreate;
   final VoidCallback onNewProject;
-  final void Function(Project) onNotes;
-  final void Function(Project) onTickets;
-  final void Function(Project) onFiles;
+
+  /// The Workspace's project and session menus (proposal 79 U1): long-press or ⋮.
+  final List<Widget> Function(Project) projectMenu;
+  final List<Widget> Function(Session) sessionMenu;
   final Future<void> Function() onRefresh;
 
   @override
@@ -101,6 +99,7 @@ class PhonePanel extends ConsumerWidget {
                             badge: liveCounts[p.id] ?? 0,
                             badgeColor: scheme.primary,
                             onTap: () => onSelect(p.id),
+                            menu: () => projectMenu(p),
                             initials: _initials(p.label),
                           ),
                       ],
@@ -118,37 +117,17 @@ class PhonePanel extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _Header(
-                    title: selected == phoneLiveId ? 'Inbox' : (project?.label ?? ''),
-                    subtitle: selected == phoneLiveId ? 'Needs you and running sessions' : project?.gitBranch,
-                    actions: [
-                      if (project != null && presets.isNotEmpty)
-                        PopupMenuButton<AgentPreset>(
-                          tooltip: 'Start an agent CLI',
-                          icon: const Icon(Icons.rocket_launch_outlined),
-                          onSelected: (p) => onCreate('terminal', preset: p.id),
-                          itemBuilder: (_) => [for (final p in presets) PopupMenuItem(value: p, child: Text(p.label))],
-                        ),
-                      if (project != null)
-                        IconButton(
-                          tooltip: 'Notes',
-                          icon: const Icon(Icons.sticky_note_2_outlined),
-                          onPressed: () => onNotes(project),
-                        ),
-                      if (project != null)
-                        IconButton(
-                          tooltip: 'Tickets',
-                          icon: const Icon(Icons.confirmation_number_outlined),
-                          onPressed: () => onTickets(project),
-                        ),
-                      if (project != null)
-                        IconButton(
-                          tooltip: 'Files',
-                          icon: const Icon(Icons.folder_outlined),
-                          onPressed: () => onFiles(project),
-                        ),
-                    ],
-                  ),
+                  if (project == null)
+                    _Header(
+                      title: selected == phoneLiveId ? 'Inbox' : '',
+                      subtitle: selected == phoneLiveId ? 'Needs you and running sessions' : null,
+                    )
+                  else
+                    ActionMenu(
+                      tooltip: 'Project actions',
+                      menuChildren: () => projectMenu(project),
+                      builder: (context, more) => _Header(title: project.label, subtitle: project.gitBranch, actions: [more]),
+                    ),
                   if (project != null) _Actions(onCreate: onCreate),
                   const Divider(height: 1),
                   Expanded(child: _list(context, inbox.sessionsNeedingYou)),
@@ -175,42 +154,41 @@ class PhonePanel extends ConsumerWidget {
         onRefresh: onRefresh,
       );
     }
+    // Live sessions, the rest in the same "Archived sessions" folder as the Workspace.
     final rows = sessions.where((s) => s.projectId == selected && s.canOpen).toList()
-      ..sort((a, b) {
-        final byLive = (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0);
-        return byLive != 0 ? byLive : b.createdAt.compareTo(a.createdAt);
-      });
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    Widget tile(Session s) => ActionMenu(
+          key: ValueKey('session-${s.id}'),
+          tooltip: 'Session actions',
+          menuChildren: () => sessionMenu(s),
+          builder: (context, more) => _SessionTile(
+            session: s,
+            title: titles[s.id] ?? s.label,
+            subtitle: s.externalStatus != null ? 'on PC' : s.worktreeBranch,
+            needsYou: needingYou.contains(s.id),
+            selected: s.id == activeSessionId,
+            more: more,
+            onTap: () => onOpen(s),
+          ),
+        );
     return RefreshIndicator(
       onRefresh: onRefresh,
-      child: rows.isEmpty
-          ? ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              children: const [
-                SizedBox(
-                  height: 280,
-                  child: EmptyState(
-                    icon: Icons.chat_bubble_outline,
-                    title: 'No sessions yet',
-                    hint: 'Start a chat or a terminal above.',
-                  ),
-                ),
-              ],
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          if (rows.isEmpty)
+            const SizedBox(
+              height: 280,
+              child: EmptyState(
+                icon: Icons.chat_bubble_outline,
+                title: 'No sessions yet',
+                hint: 'Start a chat or a terminal above.',
+              ),
             )
-          : ListView.builder(
-              physics: const AlwaysScrollableScrollPhysics(),
-              itemCount: rows.length,
-              itemBuilder: (context, i) {
-                final s = rows[i];
-                return _SessionTile(
-                  session: s,
-                  title: titles[s.id] ?? s.label,
-                  subtitle: s.externalStatus != null ? 'on PC' : s.worktreeBranch,
-                  needsYou: needingYou.contains(s.id),
-                  selected: s.id == activeSessionId,
-                  onTap: () => onOpen(s),
-                );
-              },
-            ),
+          else
+            LiveAndArchivedSessions(projectId: selected, sessions: rows, tile: tile, indent: Spacing.lg),
+        ],
+      ),
     );
   }
 }
@@ -232,6 +210,7 @@ class _RailItem extends StatelessWidget {
     this.initials,
     this.badge = 0,
     this.badgeColor,
+    this.menu,
   });
   final String tooltip;
   final bool selected;
@@ -240,6 +219,9 @@ class _RailItem extends StatelessWidget {
   final String? initials;
   final int badge;
   final Color? badgeColor;
+
+  /// Long-press menu (a project's); inside the Tooltip so it wins the long-press.
+  final List<Widget> Function()? menu;
 
   static const size = 48.0;
 
@@ -267,17 +249,24 @@ class _RailItem extends StatelessWidget {
       child: Center(
         child: Tooltip(
           message: tooltip,
-          child: GestureDetector(
+          child: _withMenu(GestureDetector(
             onTap: onTap,
             behavior: HitTestBehavior.opaque,
             child: badgeColor == null
                 // Inbox: the red pulsing unread badge.
                 ? FlashingBadge(count: badge, child: avatar)
                 : Badge(label: Text('$badge'), isLabelVisible: badge > 0, backgroundColor: badgeColor, child: avatar),
-          ),
+          )),
         ),
       ),
     );
+  }
+}
+
+extension on _RailItem {
+  Widget _withMenu(Widget child) {
+    final m = menu;
+    return m == null ? child : ActionMenu(menuChildren: m, builder: (_, _) => child);
   }
 }
 
@@ -357,6 +346,7 @@ class _SessionTile extends StatelessWidget {
     required this.subtitle,
     required this.needsYou,
     required this.selected,
+    required this.more,
     required this.onTap,
   });
   final Session session;
@@ -364,6 +354,7 @@ class _SessionTile extends StatelessWidget {
   final String? subtitle;
   final bool needsYou;
   final bool selected;
+  final Widget more; // the session menu's ⋮
   final VoidCallback onTap;
 
   @override
@@ -380,9 +371,13 @@ class _SessionTile extends StatelessWidget {
       ),
       title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: subtitle == null ? null : Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: needsYou
-          ? Icon(Icons.circle, size: 10, color: scheme.error, semanticLabel: 'Needs you')
-          : (session.isLive ? Icon(Icons.circle, size: 10, color: scheme.primary, semanticLabel: 'Live') : null),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (needsYou)
+          Icon(Icons.circle, size: 10, color: scheme.error, semanticLabel: 'Needs you')
+        else if (session.isLive)
+          Icon(Icons.circle, size: 10, color: scheme.primary, semanticLabel: 'Live'),
+        more,
+      ]),
       onTap: onTap,
     );
   }

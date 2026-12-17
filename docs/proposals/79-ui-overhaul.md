@@ -34,6 +34,32 @@ O4 rather than replacing it.
 - **U1 information architecture:** fold Projects into the Workspace sidebar (Tasks, settings,
   Discord admin, tickets, notes per project); hide closed sessions behind "Old sessions";
   Discord admin reachable on the phone. Owner reviews a wireframe before code.
+  **Status: building (PR open, 2026-12-17).** Owner decision 2026-12-17 (approved wireframe):
+  the Projects tab goes; the Workspace is the only project home on the desktop. What shipped:
+  - Desktop rail: no **Projects** and no **Multi-chat** (Multi-chat is a Ctrl+K palette entry).
+    Inbox links to a project now land on the Workspace.
+  - Workspace sidebar header: **+ Project** (the new-project flow) and Refresh; footer: the plan
+    usage meter (tap → Usage).
+  - One **project menu**, opened by right-click or ⋮ on the project tile: Overview (project page),
+    Tasks, Tickets, Notes, Files, Settings, Discord admin, New ▸ (Claude, Isolated Claude
+    (worktree), Terminal, From template…, Agent CLI ▸ presets), Clean up old sessions ▸ (Older
+    than 7 days, All stale; confirm dialog, then `POST /sessions/prune`). Clicking the project
+    name opens Overview; the chevron expands the tile. The old per-project button row (+ Chat,
+    Isolated chat, Terminal, Notes, Tickets, Files, Agent) is gone: all of it is in the menu.
+  - One **session menu**, by right-click or ⋮ on a session row: Open, Rename, Edit tags, Copy
+    session ID, Stop (`POST /sessions/:id/stop`; the session stays and moves to Archived; disabled
+    when not live), Delete (the existing kill + confirm, in the error colour). The desktop adds
+    Open in new split and Close tab.
+  - Phone **Home** (the project rail + session list): the same two menus, by long-press (rail
+    avatar, project header, session row) or ⋮ (project header, session row); the same live-only
+    list with the searchable **Archived sessions** folder. The header's Notes/Tickets/Files/agent
+    icons moved into the menu; the New chat / Terminal buttons stay.
+  - Shared code: `features/workspace/presentation/project_menus.dart` (`ActionMenu`,
+    `projectMenuItems`, `sessionMenuItems`, `LiveAndArchivedSessions`); `pruneStaleSessions` and
+    `startFromTemplate` moved out of the phone project screen so both menus reuse them.
+  - Tests: `app/test/ia_menus_test.dart`, `phone_shell_test.dart`, `desktop_shell_test.dart`.
+  - Open: `SessionApi.stop` does not check the status code, so a 409 (mid-turn) is silent and
+    the row just stays live. No server change was made.
 - **U1b Inbox and project management:** see below. Owner, 2026-12-17: the Inbox hurts most;
   design now (in parallel with 78 O5), build after O5 through the loop; phone and desktop
   designed equally. Folds in 76 T3 (ticket fields) so tickets and the Inbox are designed once.
