@@ -36,3 +36,20 @@ owner approves its plan.
   tripwires immediately.
 - The audit log stays complete: no decision goes unrecorded, and the marker lets a reviewer
   separate calls that were only allowed because of this setting.
+
+## Review fixes (2026-12-17)
+
+The `reviewer` pass found that the gate's auto-allow flag is also on in Plan mode, so the first
+version leaked into Plan sessions, including ticket-origin ones (whose read tools pass the lock).
+Fixed:
+
+- The setting applies only while the session's mode is `auto`.
+- A ticket-origin session in plan mode may read only inside its own checkout: the PreToolUse hook
+  denies `Read`/`Glob`/`Grep` paths outside it (not `~/.claude`, not other projects). The hook
+  runs before Claude Code's settings allow rules, so owner-level allow rules in
+  `~/.claude/settings.json` don't widen it either.
+- A settings read that throws asks instead of approving.
+
+Residual: the setting lives in the daemon DB, which an Auto session can write directly (no
+`settings.update` audit row). Sessions could already write the DB; this setting makes that a
+one-command way to turn the tripwires off. Not closed here.

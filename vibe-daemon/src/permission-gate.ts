@@ -62,6 +62,15 @@ export class PermissionGate {
     private readonly approveAll: () => boolean = () => false,
   ) {}
 
+  // A failed settings read asks (and is audited as out_of_scope), never approves.
+  private approveAllOn(): boolean {
+    try {
+      return this.approveAll() === true;
+    } catch {
+      return false;
+    }
+  }
+
   get autoAllowOn(): boolean {
     return this.autoAllow;
   }
@@ -81,7 +90,7 @@ export class PermissionGate {
       }
       // Auto mode only (this branch): the owner turned the scope tripwires off, so allow,
       // audited as an auto_allow that says why it would otherwise have asked.
-      if (this.approveAll()) {
+      if (this.approveAllOn()) {
         logEvent(this.db, "permission.auto_allow", null, `${auditDetail(this.sessionId, toolName, input)} [approve_all: out of scope or ask-list]`);
         return Promise.resolve({ behavior: "allow", updatedInput: input });
       }
