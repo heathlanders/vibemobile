@@ -376,6 +376,34 @@ Audit kinds: `governor.low_headroom`, `governor.start_queued`, `governor.reap`,
 `GET /governor` also carries `workerDbs: {ready, failed: [{sessionId, error, at}]}` (cloned databases in use, and
 the last 10 clones that failed; `error` is a short message with any URL removed).
 
+`GET /governor` also carries `usage[]` and `orphans[]` ([proposal 80](../proposals/80-governor-memory-signal-and-usage.md)
+G2, security.md #43), sampled every 30 s from the daemon cgroup's `cgroup.procs`; both are `[]` until the
+first sample. **Approximate:** RSS double-counts shared pages and page cache is not per process.
+
+```json
+"usage": [
+  { "scope": "session", "sessionId": "…", "projectId": "…", "cpuPct": 112.4, "rssBytes": 1610612736,
+    "procs": 6, "comms": ["claude", "node", "esbuild"], "approximate": true },
+  { "scope": "project", "sessionId": null, "projectId": "…", "cpuPct": 112.4, "rssBytes": 1610612736,
+    "procs": 6, "comms": ["claude", "node", "esbuild"], "approximate": true },
+  { "scope": "unattributed", "sessionId": null, "projectId": null, "cpuPct": 4, "rssBytes": 402653184,
+    "procs": 3, "comms": ["node", "bash"], "approximate": true } ],
+"orphans": [
+  { "pid": 41234, "comm": "node (vitest 3)", "sessionId": "…", "projectId": "…", "cpuPct": 99.8,
+    "rssBytes": 838860800, "ageS": 7260, "inboxTargetId": "orphan:41234:91234567" } ]
+```
+
+A process belongs to a session when its environment's `CLAUDE_CODE_SESSION_ID` matches
+`sessions.claude_session_id`; the `claude` CLI itself (untagged) is matched through a tagged child's
+`CLAUDE_PID`. Anything else (the daemon, terminals, `env -i` children, a tag with no session row) is
+`unattributed`. `cpuPct` is percent of one core over the last 30 s (`null` on the first sample);
+`comms` lists up to 5 process names (`comm`, never the command line), largest RSS first.
+A process is in `orphans[]` when its parent is outside the cgroup, it is not the daemon's main pid, it
+is at least 1 h old, and it averaged at least 50% of one core over the last 10 min (`cpuPct` is that
+average). Each one raises one feed-only `orphan_process` Inbox item (`target_kind: "system"`,
+`target_id` = `inboxTargetId`, `projectId` when attributed; never pushed), resolved when the pid exits;
+a dismissed item is not raised again for the same process. Nothing is killed.
+
 ## GET /governor/metrics
 
 `?days=7` (1-90, default 7; `400` otherwise). One row per local day, oldest first, empty days included:

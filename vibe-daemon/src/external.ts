@@ -19,6 +19,7 @@ import { logEvent } from "./auth.js";
 import { pathInRoots } from "./paths.js";
 import { currentTitle } from "./titler.js";
 import { defaultClaudeProjectsRoot, encodeProjectPath } from "./discover.js";
+import { splitProcStat } from "./proc-stat.js";
 import { aiTitleOf, applyAiTitle, importTranscriptText, toolResultText } from "./transcript-import.js";
 import { toolResultImages } from "./attachments.js";
 
@@ -29,14 +30,12 @@ export type RunningCli = { pid: number; sessionId: string; cwd: string; status: 
 const sessionsDir = () => process.env.VIBE_CLAUDE_SESSIONS_DIR ?? join(homedir(), ".claude", "sessions");
 const procRoot = () => process.env.VIBE_PROC_ROOT ?? "/proc";
 
-// Fields 4 (parent pid) and 22 (process start time) of /proc/<pid>/stat. The
-// comm field (2) may contain spaces/parens, so split after the LAST ')'.
-// Fields 3.. follow it.
+// Fields 4 (parent pid) and 22 (process start time) of /proc/<pid>/stat.
 function procStatOf(pid: number): { ppid: string; start: string } | null {
   try {
-    const stat = readFileSync(join(procRoot(), String(pid), "stat"), "utf8");
-    const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    return { ppid: f[1], start: f[19] };
+    const s = splitProcStat(readFileSync(join(procRoot(), String(pid), "stat"), "utf8"));
+    if (!s) return null;
+    return { ppid: s.f[1], start: s.f[19] };
   } catch {
     return null;
   }
