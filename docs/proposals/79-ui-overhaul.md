@@ -1,6 +1,6 @@
 # 79 — UI overhaul: clearer, faster, ready for runs and tickets
 
-**Status:** idea 2026-12-16 (owner: plan now, build after the in-flight work). Pairs with
+**Status:** idea 2026-12-16 (owner: plan now, build after the in-flight work); U1b accepted 2026-12-17. Pairs with
 [78](78-orchestration-graph-and-loop.md) (run tree, lanes) and [76](76-ticket-trail-and-review.md)
 T4 (ticket view). Build steps: PLAN.md "Next phase", track U.
 
@@ -102,9 +102,9 @@ rows, filters, actions, swipe/keys; (d) project page. Each a run after 78 O5. Ac
 tests per section and row kind; owner checks on phone and Windows; open Needs-you rows readable
 without opening any target.
 
-**Open for the owner:** (1) Does the section split match how you triage? (2) Should `done`
-("a session finished") stay in Review or move to FYI? (3) Priority values as above, or add Low?
-(4) Keep the stacked 782-count row behaviour, or cap and roll it up?
+**Decided (owner, 2026-12-17: "go with recommended"):** (1) sections as proposed; (2) `done`
+stays in Review; (3) priority none / urgent / high / normal, no Low; (4) keep stacking one row per
+target and kind, and show the count on the row. Status: accepted; wireframes next.
 
 ## Decisions for the owner
 1. Wireframes/mockups before code for U1–U2 (recommended) or iterate in the app?
