@@ -20,8 +20,9 @@ void main() {
 
   test('the instructions name the standard files', () {
     expect(handoffInstruction, contains('docs/handoffs/'));
-    expect(resumeInstruction, contains('docs/handoffs/'));
-    expect(resumeInstruction, contains('PLAN.md'));
+    expect(resumeInstruction('docs/handoffs/2026-12-17-x.md'), contains('docs/handoffs/2026-12-17-x.md'));
+    expect(resumeInstruction('docs/handoffs/2026-12-17-x.md'), contains('PLAN.md'));
+    expect(resumeInstruction('docs/handoffs/2026-12-17-x.md'), isNot(contains('newest')));
   });
 
   testWidgets('strip shows "Fresh session" only past the threshold and when wired', (t) async {
