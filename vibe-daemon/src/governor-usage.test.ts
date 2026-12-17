@@ -2,10 +2,15 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { openDb } from "./db.js";
 import { Governor } from "./governor.js";
 import { sectionOf } from "./inbox.js";
-import { envTags, parseStat, readProcs, SAMPLE_MS, UsageSampler } from "./governor-usage.js";
+import { envTags, parseStat, readEnvironHead, readProcs, SAMPLE_MS, UsageSampler } from "./governor-usage.js";
 import type { Sources } from "./system.js";
 
 const CG = "/vibe.service";
@@ -29,11 +34,11 @@ const statLine = (pid: number, p: P) => {
 
 function fakeProc(uptimeS: number) {
   const procs = new Map<number, P>();
-  const box = { uptimeS, unreadable: new Set<string>() };
+  const box = { uptimeS, unreadable: new Set<string>(), cgroupProcs: null as string | null };
   const files = (): Record<string, string> => {
     const out: Record<string, string> = {
       "/proc/self/cgroup": `0::${CG}\n`,
-      [`/sys/fs/cgroup${CG}/cgroup.procs`]: [...procs.keys()].join("\n") + "\n",
+      [`/sys/fs/cgroup${CG}/cgroup.procs`]: box.cgroupProcs ?? [...procs.keys()].join("\n") + "\n",
       "/proc/uptime": `${box.uptimeS.toFixed(2)} 1.00\n`,
     };
     for (const [pid, p] of procs) {
@@ -65,7 +70,7 @@ function setup(uptimeS = 100_000) {
   db.prepare("INSERT INTO sessions (id, project_id, kind, status, claude_session_id, created_at) VALUES ('s1','p1','claude','live',?, '2026-01-01')").run(S1);
   const fp = fakeProc(uptimeS);
   const clock = { t: 1_000_000 };
-  const s = new UsageSampler(fp.src, DAEMON);
+  const s = new UsageSampler(fp.src, [DAEMON]);
   const step = (ms: number, burn: Record<number, number> = {}) => {
     clock.t += ms;
     fp.box.uptimeS += ms / 1000;
@@ -189,10 +194,79 @@ test("unreadable /proc entries are skipped: no stat = no row, no environ = unatt
   f.procs.set(601, { ppid: 1, comm: "locked", ticks: 0, startS: 1, rssPages: 1, env: null });
   f.box.unreadable.add("/proc/600/stat");
   const procs = readProcs(f.src, CG);
-  assert.deepEqual(procs.map((p) => [p.pid, p.sessionTag]), [[601, null]]);
-  // No cgroup.procs at all: nothing, no throw.
+  assert.deepEqual(procs!.map((p) => [p.pid, p.sessionTag]), [[601, null]]);
+  // No cgroup.procs, or one with no pid: null (the sample is skipped), no throw.
+  f.box.cgroupProcs = "\n";
+  assert.equal(readProcs(f.src, CG), null);
   f.box.unreadable.add(`/sys/fs/cgroup${CG}/cgroup.procs`);
-  assert.deepEqual(readProcs(f.src, CG), []);
+  assert.equal(readProcs(f.src, CG), null);
+});
+
+test("a failed or empty cgroup.procs read skips the sample: open orphan rows stay open, a still-spinning orphan stays raised", () => {
+  const { fp, s, step, open, all } = setup();
+  fp.procs.set(DAEMON, { ppid: 1, comm: "node", ticks: 0, startS: 10, rssPages: 1, env: env({}) });
+  fp.procs.set(810, { ppid: 1, comm: "spin", ticks: 0, startS: 10, rssPages: 1, env: env({}) });
+  for (let i = 0; i < 22; i++) step(SAMPLE_MS, { 810: 100 });
+  assert.equal(open().length, 1);
+  const before = JSON.stringify(s.view());
+
+  fp.box.unreadable.add(`/sys/fs/cgroup${CG}/cgroup.procs`);
+  step(SAMPLE_MS, { 810: 100 });
+  assert.equal(open().length, 1, "unreadable cgroup.procs resolves nothing");
+  assert.equal(JSON.stringify(s.view()), before, "the previous view is kept");
+  fp.box.unreadable.clear();
+  fp.box.cgroupProcs = "";
+  step(SAMPLE_MS, { 810: 100 });
+  assert.equal(open().length, 1, "an empty cgroup.procs resolves nothing");
+  fp.box.cgroupProcs = null;
+
+  step(SAMPLE_MS, { 810: 100 });
+  assert.equal(open().length, 1, "still raised");
+  assert.equal(all().length, 1);
+  assert.equal(all()[0].count, 1);
+  assert.deepEqual(s.view().orphans.map((o) => o.pid), [810]);
+});
+
+test("usage: a claude CLI whose only children are MCP servers (session id, no CLAUDE_PID) is the session's", () => {
+  const { fp, s, step } = setup();
+  fp.procs.set(DAEMON, { ppid: 1, comm: "node", ticks: 0, startS: 10, rssPages: 1000, env: env({ HOME: "/h" }) });
+  fp.procs.set(820, { ppid: DAEMON, comm: "claude", ticks: 0, startS: 20, rssPages: 500, env: env({ HOME: "/h" }) });
+  fp.procs.set(821, { ppid: 820, comm: "mcp-server", ticks: 0, startS: 30, rssPages: 50, env: env({ CLAUDE_CODE_SESSION_ID: S1 }) });
+  // A tagged direct child of the daemon must not pull the daemon into a session.
+  fp.procs.set(822, { ppid: DAEMON, comm: "odd", ticks: 0, startS: 30, rssPages: 2, env: env({ CLAUDE_CODE_SESSION_ID: S1 }) });
+  step(SAMPLE_MS);
+  const sess = s.view().usage.find((r) => r.scope === "session")!;
+  assert.equal(sess.procs, 3);
+  assert.deepEqual(sess.comms, ["claude", "mcp-server", "odd"]);
+  const un = s.view().usage.find((r) => r.scope === "unattributed")!;
+  assert.equal(un.procs, 1);
+  assert.deepEqual(un.comms, ["node"]);
+});
+
+test("environ is read at most 64 KB; a variable cut off at the end is dropped", () => {
+  const dir = mkdtempSync(join(tmpdir(), "g2-env-"));
+  try {
+    const f = join(dir, "environ");
+    writeFileSync(f, env({ CLAUDE_CODE_SESSION_ID: S1, BIG: "x".repeat(70_000), CLAUDE_PID: "321" }));
+    const head = readEnvironHead(f);
+    assert.ok(head.length <= 64 * 1024);
+    assert.deepEqual(envTags(head), { sessionTag: S1, claudePid: null }, "a tag past 64 KB is not read");
+    assert.ok(head.endsWith("\0") && !head.includes("BIG="), "the cut-off variable is dropped whole");
+    writeFileSync(f, env({ CLAUDE_PID: "7" }));
+    assert.deepEqual(envTags(readEnvironHead(f)), { sessionTag: null, claudePid: 7 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("governor-usage.js loads on its own (no import cycle through governor.js)", () => {
+  const mod = fileURLToPath(new URL("./governor-usage.ts", import.meta.url));
+  const r = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `await import(${JSON.stringify(mod)}); console.log("loaded")`], {
+    encoding: "utf8",
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /loaded/);
 });
 
 test("governor: samples on the tick every 30 s and GET /governor carries usage[] and orphans[]", () => {
@@ -215,4 +289,25 @@ test("governor: samples on the tick every 30 s and GET /governor carries usage[]
   clock.t += 20_000;
   g.tick();
   assert.equal(g.view().usage[0].procs, 2);
+});
+
+test("governor: process.ppid (the unit's main pid, the tsx wrapper) is never flagged; another spinning orphan is", () => {
+  const fp = fakeProc(100_000);
+  const WRAPPER = process.ppid;
+  fp.procs.set(DAEMON, { ppid: WRAPPER, comm: "node", ticks: 0, startS: 1, rssPages: 1, env: env({}) });
+  fp.procs.set(WRAPPER, { ppid: 1, comm: "node", ticks: 0, startS: 1, rssPages: 1, env: env({}) });
+  fp.procs.set(830, { ppid: 1, comm: "spin", ticks: 0, startS: 1, rssPages: 1, env: env({}) });
+  const clock = { t: 5_000_000 };
+  const db = openDb(":memory:");
+  const g = new Governor({ src: fp.src, now: () => clock.t, env: {}, usage: () => null, pid: DAEMON });
+  g.enable(db);
+  for (let i = 0; i < 22; i++) {
+    clock.t += SAMPLE_MS;
+    fp.box.uptimeS += SAMPLE_MS / 1000;
+    for (const pid of [WRAPPER, 830]) fp.procs.get(pid)!.ticks += 30 * 100;
+    g.tick();
+  }
+  assert.deepEqual(g.view().orphans.map((o) => o.pid), [830]);
+  const rows = db.prepare("SELECT target_id FROM inbox WHERE kind = 'orphan_process'").all() as { target_id: string }[];
+  assert.deepEqual(rows.map((r) => r.target_id), ["orphan:830:100"]);
 });

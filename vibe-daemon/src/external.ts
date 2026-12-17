@@ -19,6 +19,7 @@ import { logEvent } from "./auth.js";
 import { pathInRoots } from "./paths.js";
 import { currentTitle } from "./titler.js";
 import { defaultClaudeProjectsRoot, encodeProjectPath } from "./discover.js";
+import { splitProcStat } from "./proc-stat.js";
 import { aiTitleOf, applyAiTitle, importTranscriptText, toolResultText } from "./transcript-import.js";
 import { toolResultImages } from "./attachments.js";
 
@@ -28,16 +29,6 @@ export type RunningCli = { pid: number; sessionId: string; cwd: string; status: 
 
 const sessionsDir = () => process.env.VIBE_CLAUDE_SESSIONS_DIR ?? join(homedir(), ".claude", "sessions");
 const procRoot = () => process.env.VIBE_PROC_ROOT ?? "/proc";
-
-// /proc/<pid>/stat text -> comm (field 2) and fields 3.. (f[0] = field 3). The
-// comm field may contain spaces/parens, so split after the LAST ')'. Also used by
-// governor-usage.ts.
-export function splitProcStat(stat: string): { comm: string; f: string[] } | null {
-  const open = stat.indexOf("(");
-  const close = stat.lastIndexOf(")");
-  if (open < 0 || close < open) return null;
-  return { comm: stat.slice(open + 1, close), f: stat.slice(close + 2).split(" ") };
-}
 
 // Fields 4 (parent pid) and 22 (process start time) of /proc/<pid>/stat.
 function procStatOf(pid: number): { ppid: string; start: string } | null {

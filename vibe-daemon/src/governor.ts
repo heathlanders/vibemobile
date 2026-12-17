@@ -19,7 +19,7 @@ import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { notify, resolve as resolveInbox } from "./inbox.js";
 import { realSources, type Sources } from "./system.js";
-import { SAMPLE_MS, UsageSampler } from "./governor-usage.js";
+import { readEnvironHead, SAMPLE_MS, UsageSampler } from "./governor-usage.js";
 import { cachedUsage, type Usage } from "./usage.js";
 import { workerDbView } from "./worker-db.js";
 
@@ -238,7 +238,7 @@ export type Admit = { ok: true } | { ok: false; reason: string };
 type Reap = () => string | null;
 type Queued = { kind: string; id?: string; since: number; start: () => void };
 
-export type GovernorOpts = { src?: Sources; now?: () => number; env?: NodeJS.ProcessEnv; usage?: () => Usage | null; pid?: number };
+export type GovernorOpts = { src?: Sources; now?: () => number; env?: NodeJS.ProcessEnv; usage?: () => Usage | null; pid?: number; ppid?: number };
 
 export class Governor {
   th: Thresholds; // from opts.env, else defaults until start() reads process.env
@@ -268,7 +268,8 @@ export class Governor {
     this.usage = o.usage ?? cachedUsage;
     this.envGiven = o.env !== undefined;
     this.th = thresholds(o.env ?? {});
-    this.sampler = new UsageSampler(this.src, o.pid ?? process.pid);
+    // process.ppid: under systemd the unit's main pid is the tsx wrapper, whose parent is outside the cgroup.
+    this.sampler = new UsageSampler(this.src, [o.pid ?? process.pid, o.ppid ?? process.ppid], this.src === realSources ? readEnvironHead : undefined);
   }
 
   get enabled(): boolean {

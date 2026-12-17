@@ -202,7 +202,7 @@ Answers still use the existing routes (`POST /sessions/:id/permission`,
   the owner clears it. The ticket files size warning (`system_alert`, `ticket_files`) is not
   raised again while any row for it exists, open or done; after a `done` it returns only
   once the purge has removed the row (30 days). `orphan_process`: the process exits (checked every
-  30 s, and after a daemon restart); a row is never raised twice for the same process. Other kinds have no auto-done yet; the owner
+  30 s, and after a daemon restart; a sample whose `cgroup.procs` read fails or is empty resolves nothing); a row is never raised twice for the same process. Other kinds have no auto-done yet; the owner
   clears them with `done`.
 - **Owner's own reject.** Rejecting a merge from the app resolves its `merge_ready` row
   and writes no `merge_bounced` row, so no push. A bounce the owner did not cause (rebase
