@@ -24,6 +24,9 @@ import '../domain/project_overview.dart';
 
 /// Push the Project page for [project]. The Inbox project chip and the Projects list call
 /// this; the host passes how a session opens and where the archived sessions live.
+///
+/// Not wired yet: the dashboard Projects list (dashboard_screen.dart, `_go(ProjectSessionsScreen(..))`
+/// on card tap) and the Inbox chip belong to other U1b steps and still need to call this.
 Future<void> openProjectPage(
   BuildContext context,
   Creds creds,
