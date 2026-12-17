@@ -573,8 +573,9 @@ class _Sidebar extends StatelessWidget {
   }
 }
 
-/// A project's live sessions, its old (dead/stale but resumable) ones under an
-/// expander that can be cleared locally (proposal 79 U1), plus new-session buttons.
+/// A project's live sessions, the rest (dead/stale but resumable) in a
+/// collapsed, searchable "Archived sessions" folder (proposal 79 U1), plus
+/// new-session buttons.
 /// Fetched when the tile is first expanded; refetched when [generation] changes,
 /// keeping the old list on screen meanwhile (no spinner flash on each poll).
 class _ProjectSessions extends StatefulWidget {
@@ -611,24 +612,10 @@ class _ProjectSessions extends StatefulWidget {
 
 class _ProjectSessionsState extends State<_ProjectSessions> {
   late Future<List<Session>> _sessions = _fetch();
-  Set<String> _hidden = const {}; // cleared old sessions, from WorkspacePrefs
 
-  @override
-  void initState() {
-    super.initState();
-    WorkspacePrefs.hiddenSessions().then((h) {
-      if (mounted) setState(() => _hidden = h);
-    });
-  }
-
-  /// Local only — nothing is sent to the daemon.
-  Future<void> _setHidden(Iterable<Session> sessions, {required bool hide}) async {
-    final h = await WorkspacePrefs.setHidden([for (final s in sessions) s.id], hide: hide);
-    if (mounted) setState(() => _hidden = h);
-  }
-
+  /// Openable sessions, newest first (ISO timestamps sort as strings).
   Future<List<Session>> _fetch() => widget.api.sessions(widget.project.id).then(
-        (all) => all.where((s) => s.canOpen).toList()..sort((a, b) => (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0)),
+        (all) => all.where((s) => s.canOpen).toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
       );
 
   @override
@@ -664,36 +651,22 @@ class _ProjectSessionsState extends State<_ProjectSessions> {
               ),
             );
         final all = snap.data!;
-        final old = [for (final s in all) if (!s.isLive && !_hidden.contains(s.id)) s];
-        final hidden = [for (final s in all) if (!s.isLive && _hidden.contains(s.id)) s];
+        final archived = [for (final s in all) if (!s.isLive) s];
         return Column(children: [
           for (final s in all)
             if (s.isLive) tile(s),
-          if (old.isNotEmpty)
+          if (archived.isNotEmpty)
+            // Collapsed ExpansionTile doesn't build its children, so the
+            // search + list only exist once the folder is opened.
             ExpansionTile(
-              key: PageStorageKey('${widget.project.id}/old'),
+              key: PageStorageKey('${widget.project.id}/archived'),
               dense: true,
+              leading: const Icon(Icons.inventory_2_outlined, size: 16),
               tilePadding: const EdgeInsets.only(left: Spacing.xl, right: Spacing.sm),
-              title: Text('Old sessions (${old.length})'),
-              children: [
-                for (final s in old) tile(s),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    icon: const Icon(Icons.clear_all, size: 16),
-                    label: const Text('Clear'),
-                    onPressed: () => _setHidden(old, hide: true),
-                  ),
-                ),
-              ],
-            ),
-          if (hidden.isNotEmpty)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton(
-                onPressed: () => _setHidden(hidden, hide: false),
-                child: Text('Show hidden (${hidden.length})'),
-              ),
+              title: Text('Archived sessions (${archived.length})'),
+              // Own storage keys: the tile's PageStorageKey holds a bool that the
+              // nested scrollables would otherwise try to restore as an offset.
+              children: [_ArchivedSessions(key: PageStorageKey('${widget.project.id}/archived/body'), sessions: archived, tile: tile)],
             ),
           OverflowBar(alignment: MainAxisAlignment.start, children: [
             TextButton.icon(
@@ -750,6 +723,70 @@ class _ProjectSessionsState extends State<_ProjectSessions> {
         ]);
       },
     );
+  }
+}
+
+/// The opened "Archived sessions" folder: a title filter over a lazily built
+/// list, so hundreds of old sessions cost only the rows on screen.
+class _ArchivedSessions extends StatefulWidget {
+  const _ArchivedSessions({super.key, required this.sessions, required this.tile});
+
+  final List<Session> sessions; // newest first
+  final Widget Function(Session) tile;
+
+  @override
+  State<_ArchivedSessions> createState() => _ArchivedSessionsState();
+}
+
+class _ArchivedSessionsState extends State<_ArchivedSessions> {
+  Timer? _debounce;
+  String _query = '';
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    super.dispose();
+  }
+
+  void _onChanged(String q) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 150), () {
+      if (mounted) setState(() => _query = q.trim().toLowerCase());
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = _query.isEmpty
+        ? widget.sessions
+        : [for (final s in widget.sessions) if (s.label.toLowerCase().contains(_query)) s];
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.only(left: Spacing.xl, right: Spacing.sm, bottom: Spacing.xs),
+        child: TextField(
+          onChanged: _onChanged,
+          decoration: const InputDecoration(
+            isDense: true,
+            prefixIcon: Icon(Icons.search, size: 18),
+            hintText: 'Search archived',
+          ),
+        ),
+      ),
+      if (shown.isEmpty)
+        const Padding(padding: EdgeInsets.all(Spacing.sm), child: Text('No matches'))
+      else
+        // Bounded height inside the sidebar's scroll view; the shrink-wrapping
+        // viewport still builds only the rows that fit.
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 360),
+          child: ListView.builder(
+            key: const PageStorageKey('list'),
+            shrinkWrap: true,
+            itemCount: shown.length,
+            itemBuilder: (_, i) => widget.tile(shown[i]),
+          ),
+        ),
+    ]);
   }
 }
 

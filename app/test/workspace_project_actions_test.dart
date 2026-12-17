@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vibemobile/core/theme.dart';
 import 'package:vibemobile/core/token_store.dart';
+import 'package:vibemobile/features/chat/presentation/chat_screen.dart';
 import 'package:vibemobile/features/notes/presentation/notes_panel.dart';
 import 'package:vibemobile/features/tasks/presentation/project_settings_dialog.dart';
 import 'package:vibemobile/features/tasks/presentation/tasks_panel.dart';
@@ -13,8 +15,8 @@ import 'package:vibemobile/features/tickets/presentation/discord_admin_screen.da
 import 'package:vibemobile/features/tickets/presentation/ticket_list_panel.dart';
 import 'package:vibemobile/features/workspace/presentation/workspace_screen.dart';
 
-/// Proposal 79 U1 slice: project actions in the workspace sidebar, and old
-/// sessions collapsed / cleared locally.
+/// Proposal 79 U1 slice: project actions in the workspace sidebar; only live
+/// sessions listed, the rest in a searchable, lazily built Archived folder.
 void main() {
   late HttpServer server;
   late List<String> requests; // "METHOD path?query", in order
@@ -25,18 +27,25 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  Map<String, Object?> session(String id, String status, {String kind = 'claude'}) => {
+  Map<String, Object?> session(String id, String status,
+          {String kind = 'claude', String? title, String createdAt = '2026-12-17T00:00:00Z'}) =>
+      {
         'id': id,
         'project_id': 'p1',
         'kind': kind,
         'status': status,
-        'created_at': '2026-12-17T00:00:00Z',
-        'title': 'title-$id',
+        'created_at': createdAt,
+        'title': title ?? 'title-$id',
         if (kind == 'claude') 'claude_session_id': 'c-$id',
       };
 
-  /// A tiny daemon: one project with a live, a stale and a dead session.
-  Future<Creds> startServer(WidgetTester t) async {
+  /// A tiny daemon: one project with [sessions] (default: a live, a stale and a dead one).
+  Future<Creds> startServer(WidgetTester t, {List<Map<String, Object?>>? sessions}) async {
+    sessions ??= [
+      session('live1', 'live', kind: 'terminal'),
+      session('stale1', 'stale', title: 'Fix Login bug', createdAt: '2026-12-16T00:00:00Z'),
+      session('dead1', 'dead', title: 'Refactor parser', createdAt: '2026-12-15T00:00:00Z'),
+    ];
     requests = [];
     server = (await t.runAsync(() => HttpServer.bind('127.0.0.1', 0)))!;
     await t.runAsync(() async {
@@ -49,11 +58,7 @@ void main() {
             {'id': 'p1', 'path': '/src/one', 'name': 'Project One'},
           ]));
         } else if (p == '/sessions') {
-          req.response.write(jsonEncode([
-            session('live1', 'live', kind: 'terminal'),
-            session('stale1', 'stale'),
-            session('dead1', 'dead'),
-          ]));
+          req.response.write(jsonEncode(sessions));
         } else if (p == '/presets') {
           req.response.write('[]');
         } else {
@@ -79,7 +84,7 @@ void main() {
     addTearDown(t.view.resetDevicePixelRatio);
     t.view.physicalSize = size; // MediaQuery follows the view, which picks compact vs. wide
     addTearDown(t.view.resetPhysicalSize);
-    await t.pumpWidget(ProviderScope(child: MaterialApp(home: WorkspaceScreen(creds: creds))));
+    await t.pumpWidget(ProviderScope(child: MaterialApp(theme: AppTheme.dark, home: WorkspaceScreen(creds: creds))));
     await settle(t);
     if (size.width < 1000) {
       await t.tap(find.byTooltip('Projects')); // compact: the sidebar lives in a drawer
@@ -124,45 +129,73 @@ void main() {
   }
 
   for (final (name, size) in [('desktop', desktop), ('phone', phone)]) {
-    testWidgets('$name: only live sessions by default; Clear hides old ones locally, Show hidden restores', (t) async {
+    testWidgets('$name: only live sessions listed; the rest in a searchable Archived folder', (t) async {
       final creds = await startServer(t);
       await pumpWorkspace(t, creds, size);
       await t.tap(find.text('Project One'));
       await settle(t);
 
       expect(find.text('title-live1'), findsOneWidget);
-      expect(find.text('Old sessions (2)'), findsOneWidget);
-      expect(find.text('title-stale1'), findsNothing);
-      expect(find.text('title-dead1'), findsNothing);
+      expect(find.text('Archived sessions (2)'), findsOneWidget);
+      expect(find.text('Fix Login bug'), findsNothing);
+      expect(find.text('Refactor parser'), findsNothing);
+      expect(find.byType(TextField), findsNothing, reason: 'folder content is built only when opened');
 
-      await t.tap(find.text('Old sessions (2)'));
+      await t.tap(find.text('Archived sessions (2)'));
       await settle(t, 3);
-      expect(find.text('title-stale1'), findsOneWidget);
-      expect(find.text('title-dead1'), findsOneWidget);
+      expect(find.text('Fix Login bug'), findsOneWidget);
+      expect(find.text('Refactor parser'), findsOneWidget);
+      // Newest first.
+      expect(t.getTopLeft(find.text('Fix Login bug')).dy, lessThan(t.getTopLeft(find.text('Refactor parser')).dy));
 
-      final before = List.of(requests);
-      await t.tap(find.text('Clear'));
+      // Case-insensitive title filter, applied after the debounce.
+      await t.enterText(find.byType(TextField), 'LOGIN');
+      await t.pump(const Duration(milliseconds: 50));
+      expect(find.text('Refactor parser'), findsOneWidget, reason: 'still debouncing');
+      await t.pump(const Duration(milliseconds: 150));
+      expect(find.text('Fix Login bug'), findsOneWidget);
+      expect(find.text('Refactor parser'), findsNothing);
+      await t.enterText(find.byType(TextField), 'zzz');
+      await t.pump(const Duration(milliseconds: 200));
+      expect(find.text('No matches'), findsOneWidget);
+      await t.enterText(find.byType(TextField), '');
+      await t.pump(const Duration(milliseconds: 200));
+      expect(find.text('Fix Login bug'), findsOneWidget);
+      expect(find.text('Refactor parser'), findsOneWidget);
+
+      await t.tap(find.text('Refactor parser'));
       await settle(t, 3);
-      expect(requests, before, reason: 'Clear must not call the daemon');
-      expect(find.textContaining('Old sessions'), findsNothing);
-      expect(find.text('title-stale1'), findsNothing);
-      expect(find.text('Show hidden (2)'), findsOneWidget);
-      expect(find.text('title-live1'), findsOneWidget);
-      await release(t);
-
-      // Survives a reload: a fresh workspace reads the hidden set back from prefs.
-      await pumpWorkspace(t, creds, size);
-      await t.tap(find.text('Project One'));
-      await settle(t);
-      expect(find.textContaining('Old sessions'), findsNothing);
-      expect(find.text('Show hidden (2)'), findsOneWidget);
-
-      await t.tap(find.text('Show hidden (2)'));
-      await settle(t, 3);
-      expect(find.text('Old sessions (2)'), findsOneWidget);
-      expect(find.textContaining('Show hidden'), findsNothing);
+      expect(find.byType(ChatScreen), findsOneWidget, reason: 'tapping a result opens it as a tab');
       expect(requests.where((r) => !r.startsWith('GET ')), isEmpty, reason: 'nothing but reads hit the daemon');
       await release(t);
+      await t.pump(const Duration(minutes: 1)); // the chat tab's reconnect backoff
     });
   }
+
+  testWidgets('300 archived sessions: the folder builds only the visible rows', (t) async {
+    final creds = await startServer(t, sessions: [
+      session('live1', 'live', kind: 'terminal'),
+      for (var i = 0; i < 300; i++)
+        session('a$i', 'dead', title: 'archived ${i.toString().padLeft(3, '0')}',
+            createdAt: '2026-01-01T00:00:${(i % 60).toString().padLeft(2, '0')}Z'),
+    ]);
+    await pumpWorkspace(t, creds, desktop);
+    await t.tap(find.text('Project One'));
+    await settle(t);
+    expect(find.text('Archived sessions (300)'), findsOneWidget);
+    expect(find.textContaining('archived '), findsNothing);
+
+    await t.tap(find.text('Archived sessions (300)'));
+    await settle(t, 3);
+    final built = find.textContaining('archived ').evaluate().length;
+    expect(built, greaterThan(0));
+    expect(built, lessThan(30), reason: 'ListView.builder builds only what fits (+ cache extent)');
+
+    await t.enterText(find.byType(TextField), 'archived 299');
+    await t.pump(const Duration(milliseconds: 200));
+    expect(find.widgetWithText(ListTile, 'archived 299'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'archived 298'), findsNothing);
+    await release(t);
+  });
+
 }
