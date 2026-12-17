@@ -19,8 +19,9 @@ import { providerFor, isNativeProvider } from "./gateway.js";
 process.env.VIBE_AUTO_TITLE_LLM = "0";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-// The fake streamText ignores the model, but building it needs a configured provider.
-process.env.OPENAI_API_KEY ??= "sk-test";
+// The fake streamText ignores the model, but building it needs a configured provider: keyless
+// Ollama is the only one (ADR 0037), and nothing is fetched from this URL.
+process.env.VIBE_OLLAMA_URL = "http://127.0.0.1:9/v1";
 // The read_file tests read this checkout's package.json; the merge queue runs them in a scratch
 // checkout outside $HOME (the default roots), with no VIBE_* vars.
 process.env.VIBE_PROJECT_ROOTS = dirname(process.cwd());
@@ -68,14 +69,14 @@ test("chat: init + deltas + assistant + result stream out, and persist", async (
     { type: "text-delta", id: "t", text: "lo" },
     { type: "finish", finishReason: "stop", totalUsage: { inputTokens: 10, outputTokens: 5 } },
   ];
-  const s = new NativeSession(db, "s1", "/tmp", "openai:gpt-4o", fakeStream(parts));
+  const s = new NativeSession(db, "s1", "/tmp", "ollama:gpt-4o", fakeStream(parts));
   const ws = fakeWs();
   s.attach(ws);
   s.pushUser("hi");
   await waitFor(() => ws.frames.some((f: any) => f.t === "result"));
 
   const t = (k: string) => ws.frames.filter((f: any) => f.t === k);
-  assert.equal(t("init")[0].model, "openai:gpt-4o");
+  assert.equal(t("init")[0].model, "ollama:gpt-4o");
   assert.equal(t("init")[0].claudeSessionId, undefined, "native init omits claudeSessionId");
   assert.deepEqual(t("delta").map((f: any) => f.text), ["Hel", "lo"]);
   assert.equal(t("assistant")[0].text, "Hello");
@@ -90,7 +91,7 @@ test("chat: init + deltas + assistant + result stream out, and persist", async (
 test("two attached sockets both receive the turn; stop() closes both with 1012", async () => {
   const db = seedDb();
   const parts = [{ type: "finish", finishReason: "stop", totalUsage: { inputTokens: 1, outputTokens: 1 } }];
-  const s = new NativeSession(db, "s1", "/tmp", "openai:gpt-4o", fakeStream(parts));
+  const s = new NativeSession(db, "s1", "/tmp", "ollama:gpt-4o", fakeStream(parts));
   const ws1 = fakeWs();
   const ws2 = fakeWs();
   s.attach(ws1);
@@ -110,7 +111,7 @@ test("multi-turn resume: turn 2 sees the full prior transcript", async () => {
   const db = seedDb();
   const calls: any[][] = [];
   const parts = [{ type: "finish", finishReason: "stop", totalUsage: { inputTokens: 1, outputTokens: 1 } }];
-  const s = new NativeSession(db, "s1", "/tmp", "openai:gpt-4o", fakeStream(parts, calls, "ok"));
+  const s = new NativeSession(db, "s1", "/tmp", "ollama:gpt-4o", fakeStream(parts, calls, "ok"));
   s.attach(fakeWs());
   s.pushUser("first");
   await waitFor(() => calls.length === 1);
@@ -129,7 +130,7 @@ test("history replay: a reattach resends the persisted transcript", async () => 
   db.prepare("INSERT INTO messages (id, session_id, role, content, tool_json, ts) VALUES (?,?,?,?,?,?)").run(
     "m1", "s1", "user", "earlier", null, "2026-01-01T00:00:00Z",
   );
-  const s = new NativeSession(db, "s1", "/tmp", "openai:gpt-4o", fakeStream([]));
+  const s = new NativeSession(db, "s1", "/tmp", "ollama:gpt-4o", fakeStream([]));
   const ws = fakeWs();
   s.attach(ws);
   const hist = ws.frames.find((f: any) => f.t === "history");
@@ -206,7 +207,7 @@ test("native engine auto-titles the first turn and refines it (ADR 0009)", async
       yield { type: "result", subtype: "success", result: "Explain the parser" };
     })();
   delete process.env.VIBE_AUTO_TITLE_LLM;
-  const s = new NativeSession(db, "s1", "/tmp", "openai:gpt-4o", fakeStream(parts), undefined, undefined, titleQuery);
+  const s = new NativeSession(db, "s1", "/tmp", "ollama:gpt-4o", fakeStream(parts), undefined, undefined, titleQuery);
   const ws = fakeWs();
   s.attach(ws);
   s.start();
@@ -220,21 +221,25 @@ test("native engine auto-titles the first turn and refines it (ADR 0009)", async
   process.env.VIBE_AUTO_TITLE_LLM = "0";
 });
 
-test("unconfigured provider: the turn ends with an error frame instead of rejecting (ADR 0016)", async () => {
-  const saved = process.env.XAI_API_KEY;
-  delete process.env.XAI_API_KEY;
+test("keyed provider: refused even with its key in env, the turn ends with an error frame and no model call (ADR 0037)", async () => {
+  const name = "XAI_API_KEY";
+  const saved = process.env[name];
+  process.env[name] = "fake-value";
   try {
     const db = seedDb();
-    const s = new NativeSession(db, "s1", "/tmp", "xai:grok-4", fakeStream([]));
+    const calls: any[][] = [];
+    const s = new NativeSession(db, "s1", "/tmp", "xai:grok-4", fakeStream([], calls));
     const ws = fakeWs();
     s.attach(ws);
     s.pushUser("hi");
     await waitFor(() => ws.frames.some((f: any) => f.t === "result"));
     const err = ws.frames.find((f: any) => f.t === "error");
-    assert.match(err.message, /xAI is not configured/);
+    assert.match(err.message, /xAI is disabled: it bills an API key/);
     assert.equal(ws.frames.find((f: any) => f.t === "result").subtype, "error");
+    assert.equal(calls.length, 0, "streamText never called");
   } finally {
-    if (saved !== undefined) process.env.XAI_API_KEY = saved;
+    if (saved === undefined) delete process.env[name];
+    else process.env[name] = saved;
   }
 });
 
@@ -270,7 +275,7 @@ test("a restarted native session sends the tool notes to the model", async () =>
   row("m3", "assistant", "It exports x.", null, "2026-01-01T00:00:02Z");
   const calls: any[][] = [];
   const parts = [{ type: "finish", finishReason: "stop", totalUsage: { inputTokens: 1, outputTokens: 1 } }];
-  const s = new NativeSession(db, "s1", "/tmp", "openai:gpt-4o", fakeStream(parts, calls));
+  const s = new NativeSession(db, "s1", "/tmp", "ollama:gpt-4o", fakeStream(parts, calls));
   s.attach(fakeWs());
   s.pushUser("what was in it?");
   await waitFor(() => calls.length === 1);

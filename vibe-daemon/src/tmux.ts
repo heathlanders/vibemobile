@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import * as pty from "node-pty";
 import type { DB } from "./db.js";
-import { MODEL_KEY_VARS, scrubModelKeys } from "./gateway.js";
+import { MODEL_KEY_VARS, isModelCredentialVar, scrubModelKeys } from "./gateway.js";
 
 const execFileP = promisify(execFile);
 // A terminal never sees a model API key (ADR 0037): the tmux server it is forked from and every
@@ -64,7 +64,12 @@ export function realTmux(socket = process.env.VIBE_TMUX_SOCKET ?? "vibe"): Tmux 
     async ensureGlobals() {
       await tmux(["set-option", "-g", "history-limit", "10000"]);
       await tmux(["setw", "-g", "aggressive-resize", "on"]);
-      for (const k of [...MODEL_KEY_VARS, "ANTHROPIC_BASE_URL"]) await tmux(["set-environment", "-g", "-u", k]);
+      // Names only: the server's global env is listed, its values are never read into anything.
+      const names = await execFileP("tmux", ["-L", socket, "show-environment", "-g"], { env: childEnv() }).then(
+        (r) => r.stdout.split("\n").map((l) => l.replace(/^-/, "").split("=")[0]),
+        () => [] as string[], // no server yet: it will be forked from the scrubbed env
+      );
+      for (const k of new Set([...MODEL_KEY_VARS, ...names.filter(isModelCredentialVar)])) await tmux(["set-environment", "-g", "-u", k]);
     },
 
     async createSession(id, cwd, command) {

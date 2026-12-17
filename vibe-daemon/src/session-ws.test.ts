@@ -17,8 +17,9 @@ import { createPairingCode } from "./auth.js";
 import { encodeProjectPath } from "./discover.js";
 import type { Tmux } from "./tmux.js";
 
-// Native sessions build a real provider model (ignored by the fake streamText).
-process.env.OPENAI_API_KEY ??= "sk-test";
+// Native sessions build a real provider model (ignored by the fake streamText): keyless Ollama is
+// the only one (ADR 0037), and nothing is fetched from this URL.
+process.env.VIBE_OLLAMA_URL = "http://127.0.0.1:9/v1";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn: () => boolean, ms = 2000) {
@@ -250,9 +251,9 @@ test("claude WS: initialPrompt primes the first turn atomically (proposal 15)", 
   ws.close();
 });
 
-test("native WS: an openai model routes to NativeSession and streams over the wire (ADR 0008)", async (t) => {
+test("native WS: a native (Ollama) model routes to NativeSession and streams over the wire (ADR 0008)", async (t) => {
   const saved = process.env.VIBE_GATEWAY_MODELS;
-  process.env.VIBE_GATEWAY_MODELS = JSON.stringify([{ id: "gpt-4o", provider: "openai" }]);
+  process.env.VIBE_GATEWAY_MODELS = JSON.stringify([{ id: "gpt-4o", provider: "ollama" }]);
   const db = openDb(":memory:");
   const app = await buildApp(db, noTmux, new Map(), fakeQuery, fakeStreamText);
   await app.listen({ host: "127.0.0.1", port: 0 });

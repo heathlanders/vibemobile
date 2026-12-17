@@ -913,15 +913,19 @@ function keyedQuery(apiKeySource: string, seen: { env?: any; signal?: AbortSigna
   return (params: { prompt: AsyncIterable<any>; options: any }) => {
     seen.env = params.options.env;
     seen.signal = params.options.abortController.signal;
-    return (async function* () {
+    const gen = (async function* () {
       yield { type: "system", subtype: "init", session_id: "claude-k", model: "claude-x", apiKeySource };
       const it = params.prompt[Symbol.asyncIterator]();
       await it.next();
       seen.turns++;
       yield { type: "result", subtype: "success", total_cost_usd: 0 };
     })();
+    // A subscription account, so only the init frame decides here (the account check has its own tests).
+    return Object.assign(gen, { accountInfo: async () => SUB_ACCOUNT });
   };
 }
+
+const SUB_ACCOUNT = { apiProvider: "firstParty", subscriptionType: "Claude Max", email: "user@example.com" };
 
 const KEY_SOURCES = ["ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key", "user", "project", "org", "temporary", "oauth"];
 
@@ -977,5 +981,130 @@ test("init with the subscription value (apiKeySource none) proceeds normally on 
   } finally {
     if (saved === undefined) delete process.env[name];
     else process.env[name] = saved;
+  }
+});
+
+// Like the real SDK: accountInfo() answers at startup, init only follows the first user message.
+// `seen.pulled` counts user messages the session handed to the SDK.
+function accountQuery(account: unknown, init: Record<string, unknown>, seen: { pulled: number; signal?: AbortSignal }) {
+  return (params: { prompt: AsyncIterable<any>; options: any }) => {
+    seen.signal = params.options.abortController.signal;
+    const gen = (async function* () {
+      const first = await params.prompt[Symbol.asyncIterator]().next();
+      if (first.done) return;
+      seen.pulled++;
+      yield { type: "system", subtype: "init", session_id: "claude-a", model: "claude-x", ...init };
+      yield { type: "result", subtype: "success", total_cost_usd: 0 };
+    })();
+    return Object.assign(gen, { accountInfo: async () => account });
+  };
+}
+
+async function runBlocked(account: unknown, init: Record<string, unknown>) {
+  const db = seedDb();
+  const ws = fakeWs();
+  const seen = { pulled: 0 } as { pulled: number; signal?: AbortSignal };
+  const s = new ClaudeSession(db, "s1", "/tmp", accountQuery(account, init, seen));
+  let ended = 0;
+  s.onEnded = () => ended++;
+  s.attach(ws);
+  s.pushUser("hi"); // queued before start, like a create-with-prompt session
+  s.start();
+  await waitFor(() => ws.closed.length > 0);
+  await sleep(20);
+  const audits = (db.prepare("SELECT detail FROM events WHERE kind = 'session.blocked_api_key'").all() as any[]).map((r) => r.detail);
+  const alerts = (db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE kind = 'system_alert'").get() as any).n;
+  return { ws, seen, ended, audits, alerts, status: (db.prepare("SELECT status FROM sessions WHERE id = 's1'").get() as any).status };
+}
+
+for (const [name, account, label] of [
+  ["a bearer token (no subscription)", { apiProvider: "firstParty", tokenSource: "ANTHROPIC_AUTH_TOKEN" }, "no subscription"],
+  ["an API key", { apiProvider: "firstParty", apiKeySource: "ANTHROPIC_API_KEY", tokenSource: "claude.ai" }, "ANTHROPIC_API_KEY"],
+  ["Bedrock", { apiProvider: "bedrock" }, "provider bedrock"],
+  ["Vertex with a subscription name", { apiProvider: "vertex", subscriptionType: "Claude Max" }, "provider vertex"],
+  ["no account at all", {}, "provider unknown"],
+] as const) {
+  test(`account check: ${name} is blocked before the first user message is sent`, async () => {
+    const r = await runBlocked(account, { apiKeySource: "none" });
+    assert.equal(r.seen.pulled, 0, "no user message reached the SDK");
+    assert.deepEqual(r.ws.closed[0], [1000, "blocked: model API key"]);
+    assert.equal(r.seen.signal!.aborted, true);
+    assert.equal(r.ended, 1);
+    assert.deepEqual(r.audits, [`s1:${label}`]);
+    assert.equal(r.alerts, 1);
+    assert.equal(r.status, "stale");
+  });
+}
+
+test("account check: a failing accountInfo() blocks before the first user message (fail closed)", async () => {
+  const failing = { then: (_: unknown, reject: (e: Error) => void) => reject(new Error("boom")) };
+  const r = await runBlocked(failing, { apiKeySource: "none" });
+  assert.equal(r.seen.pulled, 0);
+  assert.deepEqual(r.audits, ["s1:account unknown"]);
+});
+
+test("init without apiKeySource on a query that has accountInfo (the real SDK shape) is blocked (fail closed)", async () => {
+  const r = await runBlocked(SUB_ACCOUNT, {});
+  assert.deepEqual(r.ws.closed[0], [1000, "blocked: model API key"]);
+  assert.deepEqual(r.audits, ["s1:missing"]);
+  assert.equal(r.alerts, 1);
+});
+
+test("a key-shaped value from the SDK never reaches the audit, the error frame or the log", async () => {
+  const secret = ["sk", "ant", "api03", "Z".repeat(40)].join("-");
+  const logged: string[] = [];
+  const orig = console.error;
+  console.error = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
+  try {
+    for (const [account, init] of [
+      [{ apiProvider: "firstParty", apiKeySource: secret }, { apiKeySource: "none" }],
+      [{ apiProvider: secret, subscriptionType: "Claude Max" }, { apiKeySource: "none" }],
+      [SUB_ACCOUNT, { apiKeySource: secret }],
+    ] as const) {
+      const r = await runBlocked(account, init);
+      assert.equal(r.audits.length, 1);
+      assert.match(r.audits[0], /unknown/);
+      const text = JSON.stringify([r.audits, r.ws.frames, r.ws.closed, logged]);
+      assert.ok(!text.includes(secret) && !text.includes("ZZZZ"), "the raw value is never echoed");
+    }
+  } finally {
+    console.error = orig;
+  }
+});
+
+test("a subscription account passes the check and the first message is sent", async () => {
+  const db = seedDb();
+  const ws = fakeWs();
+  const seen = { pulled: 0 } as { pulled: number; signal?: AbortSignal };
+  const s = new ClaudeSession(db, "s1", "/tmp", accountQuery(SUB_ACCOUNT, { apiKeySource: "none" }, seen));
+  s.attach(ws);
+  s.start();
+  s.pushUser("hi");
+  await waitFor(() => ws.frames.some((f: any) => f.t === "result"));
+  assert.equal(seen.pulled, 1);
+  assert.equal(ws.closed.length, 0);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'session.blocked_api_key'").get() as any).n, 0);
+  s.stop();
+});
+
+test("a non-loopback gateway URL refuses the session before any query starts", async () => {
+  const db = seedDb();
+  const ws = fakeWs();
+  let started = 0;
+  const saved = process.env.VIBE_GATEWAY_URL;
+  process.env.VIBE_GATEWAY_URL = "https://gateway.example.com";
+  try {
+    const s = new ClaudeSession(db, "s1", "/tmp", (() => {
+      started++;
+      return (async function* () {})();
+    }) as any);
+    s.attach(ws);
+    s.start();
+    assert.equal(started, 0);
+    assert.deepEqual(ws.closed[0], [1000, "blocked: gateway refused"]);
+    assert.match(ws.frames.find((f: any) => f.t === "error").message, /loopback host/);
+  } finally {
+    if (saved === undefined) delete process.env.VIBE_GATEWAY_URL;
+    else process.env.VIBE_GATEWAY_URL = saved;
   }
 });

@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { gatewayEnv, sessionEnv, listModels, providerFor, scrubModelKeys, MODEL_KEY_VARS, type ModelInfo } from "./gateway.js";
+import { gatewayEnv, gatewayUrlError, isModelCredentialVar, sessionEnv, listModels, providerFor, scrubModelKeys, MODEL_KEY_VARS, type ModelInfo } from "./gateway.js";
 
 function withEnv(vars: Record<string, string | undefined>, fn: () => void) {
   const saved: Record<string, string | undefined> = {};
@@ -123,6 +123,57 @@ test("gateway mode: sessions get only the gateway's own URL and token, never the
   });
   withEnv({ VIBE_GATEWAY_URL: "http://127.0.0.1:4000", VIBE_GATEWAY_TOKEN: undefined, ANTHROPIC_AUTH_TOKEN: "fake-value" }, () => {
     assert.equal(sessionEnv().ANTHROPIC_AUTH_TOKEN, "vibe-gateway", "the gateway default, not the daemon env's token");
+  });
+});
+
+test("scrubModelKeys also strips by pattern: any *_API_KEY/_API_TOKEN/_AUTH_TOKEN and the CLI's cloud-provider routes; the subscription token stays", () => {
+  const removed = [
+    "ACME_API_KEY",
+    "GOOGLE_GENERATIVE_AI_API_KEY",
+    "SOME_API_TOKEN",
+    "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_AWS_API_KEY",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "CLAUDE_CODE_USE_GATEWAY",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    "ANTHROPIC_GOOGLE_CLOUD_PROJECT",
+  ];
+  const kept = {
+    CLAUDE_CODE_OAUTH_TOKEN: "sub",
+    CLAUDE_CODE_HARBOR_KITE: "0",
+    CLAUDE_CODE_USE_POWERSHELL_TOOL: "1",
+    AWS_ACCESS_KEY_ID: "id", // a project's own cloud work; no CLI switch, no CLI route
+    GITHUB_TOKEN: "gh",
+    DATABASE_URL: "postgres://x",
+    PATH: "/bin",
+  };
+  const out = scrubModelKeys({ ...Object.fromEntries(removed.map((k) => [k, "fake-value"])), ...kept });
+  assert.deepEqual(out, kept);
+  for (const k of removed) assert.equal(isModelCredentialVar(k), true, k);
+  assert.equal(isModelCredentialVar("CLAUDE_CODE_OAUTH_TOKEN"), false);
+});
+
+test("gateway mode needs a loopback VIBE_GATEWAY_URL; anything else is refused and no session env is built", () => {
+  for (const ok of [undefined, "http://127.0.0.1:4000", "http://localhost:4000/v1", "https://[::1]:8443"]) {
+    assert.equal(gatewayUrlError(ok), null, String(ok));
+  }
+  for (const bad of ["https://api.example.com", "http://10.0.0.5:4000", "http://127.0.0.1.example.com", "ftp://127.0.0.1", "not a url", "http://0.0.0.0:4000"]) {
+    assert.match(gatewayUrlError(bad)!, /VIBE_GATEWAY_URL/, bad);
+  }
+  withEnv({ VIBE_GATEWAY_URL: "https://api.example.com", VIBE_GATEWAY_TOKEN: "gw-secret" }, () => {
+    assert.throws(() => sessionEnv(), /loopback host/);
   });
 });
 

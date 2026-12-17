@@ -95,6 +95,9 @@ test("tmux terminals start without model API keys", { skip: !tmuxInstalled }, as
   const savedGw = process.env.VIBE_GATEWAY_URL;
   const savedTok = process.env.ANTHROPIC_AUTH_TOKEN;
   process.env[name] = "fake-value";
+  // Caught by pattern, not by the fixed list (ADR 0037): any key-shaped name and the cloud-provider switches.
+  const patterned = ["ACME_API_KEY", "CLAUDE_CODE_USE_BEDROCK"];
+  for (const k of patterned) process.env[k] = "1";
   // Gateway mode must not let the daemon env's own token into a terminal either.
   process.env.VIBE_GATEWAY_URL = "http://127.0.0.1:4000";
   process.env.ANTHROPIC_AUTH_TOKEN = "fake-value";
@@ -109,7 +112,12 @@ test("tmux terminals start without model API keys", { skip: !tmuxInstalled }, as
     assert.equal(await globalVar(old, name), `${name}=fake-value`);
     await realTmux(old).ensureGlobals();
     assert.ok(["(unset)", `-${name}`].includes(await globalVar(old, name)), "dropped from the running server's global env");
+    for (const k of patterned) {
+      assert.equal(await globalVar(fresh, k), "(unset)", k);
+      assert.ok(["(unset)", `-${k}`].includes(await globalVar(old, k)), k);
+    }
   } finally {
+    for (const k of patterned) delete process.env[k];
     for (const [k, v] of [[name, saved], ["VIBE_GATEWAY_URL", savedGw], ["ANTHROPIC_AUTH_TOKEN", savedTok]] as const) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;

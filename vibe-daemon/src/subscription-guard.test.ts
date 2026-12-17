@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { openDb } from "./db.js";
-import { blockedKeySource, guardQuery, API_KEY_ALERT_TARGET } from "./subscription-guard.js";
+import { accountProblem, blockedKeySource, checkAccount, guardQuery, guardedOneShot, API_KEY_ALERT_TARGET } from "./subscription-guard.js";
 import { refineTitle } from "./titler.js";
 import { improvePrompt } from "./prompt-improve.js";
 import { reviewerOptions } from "./verify.js";
@@ -53,8 +53,9 @@ test("blockedKeySource: only a non-subscription init frame is blocked", () => {
   assert.equal(blockedKeySource(init("none")), null);
   for (const s of KEY_SOURCES) assert.equal(blockedKeySource(init(s)), s);
   assert.equal(blockedKeySource(init(undefined)), null, "a frame without the field passes (test fakes)");
+  assert.equal(blockedKeySource(init(undefined), true), "missing", "the real SDK: a frame without the field is blocked");
   assert.equal(blockedKeySource(init(42)), "unknown");
-  assert.equal(blockedKeySource(init("sk-ant\n" + "x".repeat(100)))!.length <= 40, true, "clipped, never a long value");
+  assert.equal(blockedKeySource(init("sk-ant\n" + "x".repeat(100))), "unknown", "only allowlisted labels, never the value");
   assert.equal(blockedKeySource({ type: "result", apiKeySource: "ANTHROPIC_API_KEY" }), null);
   assert.equal(blockedKeySource(null), null);
 });
@@ -113,6 +114,97 @@ test("prompt-improve: scrubbed env; a keyed source throws, aborts and alerts onc
     assert.equal(alerts(db).length, 1);
     assert.deepEqual(audits(db), ["prompt-improve:apiKeyHelper"]);
   });
+});
+
+// Account shapes seen on the box (SDK 0.3.291, see subscription-guard.ts).
+const SUB = { apiProvider: "firstParty", subscriptionType: "Claude Max", email: "user@example.com" };
+const BEARER = { apiProvider: "firstParty", tokenSource: "ANTHROPIC_AUTH_TOKEN" };
+const KEYED = { apiProvider: "firstParty", apiKeySource: "ANTHROPIC_API_KEY", tokenSource: "claude.ai" };
+
+test("accountProblem: only a first-party subscription passes; gateway mode checks the key source only", () => {
+  assert.equal(accountProblem(SUB, false), null);
+  assert.equal(accountProblem({ ...SUB, apiKeySource: "none" }, false), null);
+  assert.equal(accountProblem(BEARER, false), "no subscription");
+  assert.equal(accountProblem({ ...BEARER, subscriptionType: "  " }, false), "no subscription");
+  assert.equal(accountProblem(KEYED, false), "ANTHROPIC_API_KEY");
+  assert.equal(accountProblem({ ...SUB, apiKeySource: "apiKeyHelper" }, false), "apiKeyHelper");
+  for (const p of ["bedrock", "vertex", "foundry", "anthropicAws", "anthropicGoogleCloud", "mantle", "gateway"]) {
+    assert.equal(accountProblem({ ...SUB, apiProvider: p }, false), `provider ${p}`);
+  }
+  assert.equal(accountProblem({ ...SUB, apiProvider: "sk-ant-x" }, false), "provider unknown");
+  assert.equal(accountProblem({ ...SUB, apiKeySource: "sk-ant-x" }, false), "unknown");
+  assert.equal(accountProblem(null, false), "provider unknown");
+  // Gateway mode: a bearer token to the loopback gateway is the design; a key source is still blocked.
+  assert.equal(accountProblem(BEARER, true), null);
+  assert.equal(accountProblem(KEYED, true), "ANTHROPIC_API_KEY");
+});
+
+test("checkAccount: fakes without accountInfo pass; the real SDK without it, or a failing call, is blocked", async () => {
+  assert.equal(await checkAccount({}, false), null);
+  assert.equal(await checkAccount({}, true), "account unknown");
+  assert.equal(await checkAccount({ accountInfo: async () => { throw new Error("boom"); } }, false), "account unknown");
+  assert.equal(await checkAccount({ accountInfo: async () => BEARER }, false), "no subscription");
+  assert.equal(await checkAccount({ accountInfo: async () => SUB }, true), null);
+});
+
+// A one-shot fake shaped like the real SDK: accountInfo() at startup, then it reads the prompt stream.
+function realShaped(account: unknown, source: string | null = "none") {
+  const seen = { pulled: [] as any[], options: null as any };
+  const fn = (p: { prompt: any; options: any }) => {
+    seen.options = p.options;
+    const gen = (async function* () {
+      for await (const m of p.prompt) {
+        seen.pulled.push(m);
+        yield init(source ?? undefined);
+        yield { type: "result", subtype: "success", result: "ok", total_cost_usd: 0 };
+      }
+    })();
+    return Object.assign(gen, { accountInfo: async () => account });
+  };
+  return { fn, seen };
+}
+
+test("guardedOneShot (real SDK): the prompt is sent only after the account check passed", async () => {
+  const ok = realShaped(SUB);
+  const got: any[] = [];
+  const opts = { abortController: new AbortController() };
+  for await (const m of guardedOneShot(ok.fn, { prompt: "title this", options: opts }, seedDb(), "t:1", true)) got.push(m);
+  assert.deepEqual(ok.seen.pulled.map((m) => m.message), [{ role: "user", content: "title this" }]);
+  assert.equal(got.at(-1).type, "result");
+
+  for (const [account, label] of [[BEARER, "no subscription"], [KEYED, "ANTHROPIC_API_KEY"], [{ apiProvider: "bedrock" }, "provider bedrock"]] as const) {
+    const db = seedDb();
+    const bad = realShaped(account);
+    let blocked = 0;
+    await assert.rejects(async () => {
+      for await (const _ of guardedOneShot(bad.fn, { prompt: "x", options: { abortController: new AbortController() } }, db, "t:1", true, () => blocked++));
+    }, /subscription only/);
+    assert.deepEqual(bad.seen.pulled, [], `${label}: no user message is ever sent`);
+    assert.equal(bad.seen.options.abortController.signal.aborted, true);
+    assert.equal(blocked, 1);
+    assert.deepEqual(audits(db), [`t:1:${label}`]);
+    assert.equal(alerts(db).length, 1);
+  }
+
+  // Init without apiKeySource on the real SDK: blocked (fail closed), after the one request it rode on.
+  const db = seedDb();
+  const missing = realShaped(SUB, null);
+  await assert.rejects(async () => {
+    for await (const _ of guardedOneShot(missing.fn, { prompt: "x", options: { abortController: new AbortController() } }, db, "t:1", true));
+  }, /subscription only/);
+  assert.deepEqual(audits(db), ["t:1:missing"]);
+});
+
+test("guardedOneShot: a timeout during the account check is not reported as a finding", async () => {
+  const db = seedDb();
+  const ac = new AbortController();
+  const fn = (_: any) => Object.assign((async function* () {})(), { accountInfo: () => new Promise((_, rej) => ac.signal.addEventListener("abort", () => rej(new Error("aborted")))) });
+  setTimeout(() => ac.abort(), 5);
+  await assert.rejects(async () => {
+    for await (const _ of guardedOneShot(fn, { prompt: "x", options: { abortController: ac } }, db, "t:1", true));
+  }, /aborted/);
+  assert.deepEqual(audits(db), []);
+  assert.equal(alerts(db).length, 0);
 });
 
 test("verify reviewers run on the scrubbed env", async () => {

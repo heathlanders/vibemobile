@@ -45,7 +45,7 @@ import { governor } from "./governor.js";
 import { HeavyHolds, HOOK_TIMEOUT_S } from "./heavy-hook.js";
 import { workerEnv } from "./worker-env.js";
 import { HANDOFF_INSTRUCTION, handoffFileUnder, handoffPathFrom, resumePrompt } from "./rollover.js";
-import { blockedKeySource, reportBlockedKeySource } from "./subscription-guard.js";
+import { blockedKeySource, checkAccount, reportBlockedKeySource } from "./subscription-guard.js";
 
 // Loose SDK shapes — the SDK's types are large; the spike already casts (any).
 type SdkMsg = any;
@@ -129,6 +129,9 @@ export class ClaudeSession implements EngineSession {
   private queue: any[] = [];
   private wake: (() => void) | null = null;
   private inputClosed = false;
+  // Subscription account check of the current query (start()); input() waits for it.
+  private accountOk: Promise<boolean> = Promise.resolve(true);
+  private strict = false; // the real SDK: fail closed on a missing check or field
   private stopped = false;
   private abort = new AbortController();
   // For per-turn interrupt (proposal 09) and live mode switching (proposal 25).
@@ -219,6 +222,17 @@ export class ClaudeSession implements EngineSession {
     // (re)start: a change applies to sessions started after it.
     const rules = rulesForPrompt(this.db, (this.db.prepare("SELECT project_id FROM sessions WHERE id = ?").get(this.id) as { project_id: string | null } | undefined)?.project_id ?? null);
     this.rulesApplied = rules?.names ?? null;
+    let env: NodeJS.ProcessEnv;
+    try {
+      // A worktree worker also gets its own ports and database URLs (worker-env.ts); they are never logged.
+      env = sessionEnv(workerEnv(this.db, this.id));
+    } catch (e) {
+      return this.endBlocked(`Stopped: ${(e as Error).message}.`, "blocked: gateway refused"); // a non-loopback gateway (gateway.ts)
+    }
+    // Subscription only (subscription-guard.ts, ADR 0037): input() sends no user message until the
+    // account check on this query has passed.
+    let release!: (ok: boolean) => void;
+    this.accountOk = new Promise((r) => (release = r));
     const q = this.queryFn({
       prompt: this.input(),
       options: {
@@ -243,8 +257,7 @@ export class ClaudeSession implements EngineSession {
         // default (undefined model → CLI default; env = a copy of process.env,
         // i.e. real Claude via CLI login), plus the cross-session switch (security.md #38).
         model: this.model ?? undefined,
-        // A worktree worker also gets its own ports and database URLs (worker-env.ts); they are never logged.
-        env: sessionEnv(workerEnv(this.db, this.id)),
+        env,
         mcpServers: this.peerRegistry
           ? {
               [PEER_SERVER]: createPeerServer({
@@ -258,6 +271,12 @@ export class ClaudeSession implements EngineSession {
       },
     });
     this.query = q;
+    // Fail closed on the real SDK; an injected fake is checked only if it models accountInfo().
+    this.strict = this.queryFn === (sdkQuery as unknown) || typeof (q as { accountInfo?: unknown }).accountInfo === "function";
+    void checkAccount(q, this.strict).then((problem) => {
+      release(problem === null && !this.stopped);
+      if (problem !== null && !this.stopped && !this.abort.signal.aborted) this.blockApiKey(problem);
+    });
     // The real SDK answers this before any user message (625 ms, M13 spike) — and only emits
     // `init` once the first message is sent, so waiting for init would leave the composer's
     // "/" list empty in a fresh session.
@@ -588,6 +607,7 @@ export class ClaudeSession implements EngineSession {
   }
 
   private async *input(): AsyncGenerator<any> {
+    if (!(await this.accountOk)) return; // not the subscription: nothing is ever sent (blockApiKey)
     while (!this.inputClosed) {
       while (this.queue.length) yield this.queue.shift();
       if (this.inputClosed) break;
@@ -906,13 +926,18 @@ export class ClaudeSession implements EngineSession {
     }
   }
 
-  // The CLI reported a model API key instead of the subscription (subscription-guard.ts, ADR 0037):
-  // stop the query before any turn runs, leave the registry (a run step's worker fails), mark the row
-  // not live, and close clients with 1000 so they show the session ended instead of reconnecting.
+  // The CLI is not on the subscription (subscription-guard.ts, ADR 0037): the account check or the
+  // init frame said so. Stop the query before any turn runs.
   private blockApiKey(source: string): void {
     reportBlockedKeySource(this.db, this.id, source);
-    this.send({ t: "error", message: `Stopped: this session would bill a model API key (${source}). VibeMobile runs on the Claude subscription only.` });
-    this.stop(1000, "blocked: model API key");
+    this.endBlocked(`Stopped: this session is not on the Claude subscription (${source}). VibeMobile runs on the Claude subscription only.`, "blocked: model API key");
+  }
+
+  // Leave the registry (a run step's worker fails), mark the row not live, and close clients with
+  // 1000 so they show the session ended instead of reconnecting.
+  private endBlocked(message: string, reason: string): void {
+    this.send({ t: "error", message });
+    this.stop(1000, reason);
     this.db.prepare("UPDATE sessions SET status = 'stale' WHERE id = ?").run(this.id);
     this.onEnded?.();
   }
@@ -923,7 +948,7 @@ export class ClaudeSession implements EngineSession {
     switch (msg.type) {
       case "system":
         if (msg.subtype === "init") {
-          const blocked = blockedKeySource(msg);
+          const blocked = blockedKeySource(msg, this.strict);
           if (blocked !== null) return this.blockApiKey(blocked);
           this.claudeSessionId = msg.session_id;
           this.db.prepare("UPDATE sessions SET claude_session_id = ? WHERE id = ?").run(msg.session_id, this.id);

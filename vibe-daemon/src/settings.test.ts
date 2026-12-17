@@ -17,7 +17,7 @@ import {
 
 const ROOT = mkdtempSync(join(tmpdir(), "vibe-set-"));
 process.env.VIBE_PROJECT_ROOTS = ROOT;
-process.env.OPENAI_API_KEY ??= "sk-test";
+process.env.VIBE_OLLAMA_URL = "http://127.0.0.1:9/v1"; // keyless native provider (ADR 0037); never fetched
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn: () => boolean, ms = 1500) {
@@ -252,7 +252,7 @@ test("native (non-Claude) models get the same rules in their system prompt", asy
     };
   };
   const ws = fakeWs();
-  const s = new NativeSession(db, "s1", "/tmp", "openai:gpt-4o", streamText as any);
+  const s = new NativeSession(db, "s1", "/tmp", "ollama:gpt-4o", streamText as any);
   s.attach(ws);
   s.pushUser("hi");
   await waitFor(() => ws.frames.some((f: any) => f.t === "result"));

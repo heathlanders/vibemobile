@@ -7,7 +7,7 @@
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { DB } from "./db.js";
 import { sessionEnv } from "./gateway.js";
-import { guardQuery } from "./subscription-guard.js";
+import { guardedOneShot } from "./subscription-guard.js";
 
 type QueryFn = (params: { prompt: string; options: any }) => AsyncGenerator<any>;
 
@@ -64,7 +64,8 @@ export async function improvePrompt(text: string, cwd: string, queryFn: QueryFn 
   const timer = setTimeout(() => ac.abort(), timeoutMs());
   timer.unref?.();
   try {
-    const q = queryFn({
+    // The account check runs before the prompt is sent (subscription-guard.ts, ADR 0037).
+    const guarded = guardedOneShot(queryFn, {
       prompt: `<prompt>\n${text}\n</prompt>`,
       options: {
         model: model(),
@@ -86,9 +87,9 @@ export async function improvePrompt(text: string, cwd: string, queryFn: QueryFn 
         env: sessionEnv(),
         abortController: ac,
       },
-    });
+    }, db, "prompt-improve", queryFn === (sdkQuery as unknown));
     let out: string | null = null;
-    for await (const msg of guardQuery(q, () => ac.abort(), db, "prompt-improve")) {
+    for await (const msg of guarded) {
       if (msg?.type === "result" && msg.subtype === "success") out = msg.result ?? null;
     }
     const cleaned = (out ?? "").trim().replace(/^```[a-z]*\n([\s\S]*)\n```$/, "$1").trim();
