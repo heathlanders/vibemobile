@@ -73,8 +73,30 @@ reached over the tailnet via `tailscale serve` (ADR 0005). Base:
 | `DELETE` | `/tasks/:id` | `204`, idempotent |
 | `POST` | `/tasks/:id/dispatch` | Creates a worktree Claude session (same path as `POST /sessions`, so caps apply), sets the task `running`, and starts the first turn server-side with no client attached. -> `{task, session_id}`. `409` with the blocker named: task not `ready`, a dependency not `done`, an overlapping `running`/`review` task, or `VIBE_SWARM_MAX` (default 3) running tasks. Session-creation failures pass through (`429`, `507`, `400`) and leave the task `ready` |
 
+**Merged outside the daemon** (`task-merge-watch.ts`). A task whose PR was merged with `gh pr merge` or on
+GitHub never passes the merge queue, so it would stay `review`/`ready` and keep its scope lease. Every
+2 minutes (unref'd timer from `server.ts`) the daemon takes up to 50 `review`/`ready` tasks (oldest
+`updated_at` first) whose session has a `worktree_branch` (the bound session, else for a released run step the
+session its last `step_started` event names), skipping any task with an active merge queue item. Per project
+it runs `git fetch origin +refs/heads/<target>:refs/remotes/origin/<target>` (target = the session's
+`target_branch`, else `main`; fetch only, nothing is pushed) under the project lock; a failed fetch skips that
+project for the sweep and is logged once until a fetch succeeds. This is the daemon's only network git call,
+and the agent can write `.git/config`, so the fetch never goes by remote name (that would honour
+`remote.origin.uploadpack`/`.proxy`/`.vcs`): it reads `remote.origin.url`, accepts only `https://`, `ssh://`,
+scp-form `user@host:path` or an absolute local path (no `<helper>::`, no host starting with `-`), refuses the
+project if any `url.*.insteadOf`/`pushInsteadOf` is configured, and runs `git fetch --upload-pack=git-upload-pack
+-- <url> <refspec>` with `protocol.allow=never` plus only https/ssh/file allowed, on top of `GIT_HARDEN_ARGS`.
+Residual: the URL is whatever origin says now (not pinned), so an agent can point origin at its own repo and get
+its own task marked `done`, which lifts its scope lease early; it gains no code execution. The branch sha is the local
+`refs/heads/<branch>`, else `refs/remotes/origin/<branch>`; no ref, or a tip equal to the session's
+`base_ref` (no work), is skipped. If `git merge-base --is-ancestor <sha> origin/<target>` holds, the task goes
+`done` (guarded `UPDATE … WHERE state IN ('review','ready')`, so a `running` task is never touched), its open
+`task_review` Inbox row and any open rows of its merge queue items resolve, and `task.merged_elsewhere`
+(`<taskId>:<sha>`) is audited. No broadcast to other sessions (unlike `PUT state=done`), and a run step's
+`step_state` is left as it is.
+
 Audit kinds: `task.create`, `task.update`, `task.delete`, `task.dispatch` (REST); `task.claim`,
-`task.complete`, `lease.deny` (sessions). Peer tools for the same list are in
+`task.complete`, `lease.deny` (sessions); `task.merged_elsewhere` (merge watch). Peer tools for the same list are in
 [proposal 30](../proposals/30-session-peer-tools.md#swarm-task-tools-proposal-65).
 
 ### Orchestration runs
