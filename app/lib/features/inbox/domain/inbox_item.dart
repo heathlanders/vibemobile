@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../../runs/domain/run.dart' show Lane;
 import '../../sessions/domain/session.dart';
+import '../../tickets/domain/limited_markdown.dart' show cleanLine;
 
-/// One row of the daemon's inbox (docs/protocols/inbox.md). Rows hold no text; the
-/// client builds it from [kind] plus the target's own data.
+/// One row of the daemon's inbox (docs/protocols/inbox.md). Stored rows hold no text;
+/// `GET /inbox` joins the target's [title] and a one-line [context] (79 U1b), and the
+/// client falls back to text built from [kind] when they are empty (a live frame).
 class InboxItem {
   const InboxItem({
     required this.id,
@@ -17,6 +20,9 @@ class InboxItem {
     this.readAt,
     this.doneAt,
     this.snoozedUntil,
+    this.section,
+    this.title = '',
+    this.context = '',
   });
 
   final String id;
@@ -32,6 +38,14 @@ class InboxItem {
   final DateTime? readAt;
   final DateTime? doneAt;
   final DateTime? snoozedUntil;
+
+  /// As the daemon sent it; null when absent (an older daemon), see [sectionOfItem].
+  final InboxSection? section;
+
+  /// Target text joined by the daemon. Untrusted (ticket text comes from Discord):
+  /// cleaned of invisible characters and newlines here, shown as plain text only.
+  final String title;
+  final String context;
 
   /// Null when the row has no usable id (a malformed frame is dropped, not thrown).
   static InboxItem? tryParse(Object? json) {
@@ -52,6 +66,9 @@ class InboxItem {
       readAt: t('readAt'),
       doneAt: t('doneAt'),
       snoozedUntil: t('snoozedUntil'),
+      section: InboxSection.fromWire(json['section']),
+      title: json['title'] is String ? cleanLine(json['title'] as String) : '',
+      context: json['context'] is String ? cleanLine(json['context'] as String) : '',
     );
   }
 
@@ -67,6 +84,9 @@ class InboxItem {
         readAt: readAt ?? this.readAt,
         doneAt: doneAt,
         snoozedUntil: snoozedUntil,
+        section: section,
+        title: title,
+        context: context,
       );
 
   bool get isUnread => readAt == null;
@@ -80,6 +100,61 @@ class InboxItem {
 int compareInbox(InboxItem a, InboxItem b) {
   final c = b.updatedAt.compareTo(a.updatedAt);
   return c != 0 ? c : a.id.compareTo(b.id);
+}
+
+/// The Inbox sections, top to bottom (proposal 79 U1b). The names reuse the Runs lane
+/// vocabulary ([Lane]) where a lane exists; FYI has none. Working is not a row section:
+/// the view builds it from the running sessions and runs.
+enum InboxSection {
+  needsYou('needs_you'),
+  review('review'),
+  fyi('fyi');
+
+  const InboxSection(this.wire);
+  final String wire;
+
+  String get label => switch (this) {
+        InboxSection.needsYou => Lane.needsYou.label,
+        InboxSection.review => Lane.review.label,
+        InboxSection.fyi => 'FYI',
+      };
+
+  static InboxSection? fromWire(Object? v) => InboxSection.values.where((s) => s.wire == v).firstOrNull;
+}
+
+/// The Working line's label, from the Runs lanes too.
+String get inboxWorkingLabel => Lane.working.label;
+
+/// The daemon's `sectionOf` (inbox.ts), for a row that came without `section`.
+InboxSection inboxSectionOf(String kind) => switch (kind) {
+      'task_review' || 'done' => InboxSection.review,
+      'ticket_reply' || 'ticket_confirmed' || 'ticket_auto_closed' || 'usage_reset' || 'headroom_wait' => InboxSection.fyi,
+      _ => InboxSection.needsYou,
+    };
+
+InboxSection sectionOfItem(InboxItem i) => i.section ?? inboxSectionOf(i.kind);
+
+bool _isPermission(InboxItem i) => i.kind == 'permission' || i.kind == 'cli_permission';
+
+/// Needs you: permissions first, then the longest waiting (oldest `createdAt`) first.
+int compareNeedsYou(InboxItem a, InboxItem b) {
+  final p = (_isPermission(b) ? 1 : 0) - (_isPermission(a) ? 1 : 0);
+  if (p != 0) return p;
+  final c = a.createdAt.compareTo(b.createdAt);
+  return c != 0 ? c : a.id.compareTo(b.id);
+}
+
+/// Open rows split by section and sorted: Needs you by [compareNeedsYou], the others
+/// newest first. Every section is present, empty or not.
+Map<InboxSection, List<InboxItem>> sectionInbox(Iterable<InboxItem> items) {
+  final out = {for (final s in InboxSection.values) s: <InboxItem>[]};
+  for (final i in items) {
+    out[sectionOfItem(i)]!.add(i);
+  }
+  out[InboxSection.needsYou]!.sort(compareNeedsYou);
+  out[InboxSection.review]!.sort(compareInbox);
+  out[InboxSection.fyi]!.sort(compareInbox);
+  return out;
 }
 
 /// A project's rows in the Needs-you section. [projectId] null = the "General" group.
@@ -130,6 +205,66 @@ String inboxKindText(String kind) => switch (kind) {
       'ticket_confirmed' => 'Ticket confirmed',
       'ticket_auto_closed' => 'Ticket closed automatically',
       _ => 'Needs your attention',
+    };
+
+/// A few words for line 2 of a row, before the context: what kind of attention it is.
+String inboxKindShort(String kind) => switch (kind) {
+      'permission' || 'cli_permission' => 'Approval',
+      'question' || 'cli_question' => 'Question',
+      'done' => 'Finished',
+      'cli_waiting' => 'Waiting',
+      'limit_paused' => 'Paused at limit',
+      'limit_continued' => 'Continued',
+      'limit_gave_up' => 'Gave up at limit',
+      'merge_ready' => 'Ready to merge',
+      'merge_bounced' => 'Merge bounced',
+      'task_review' => 'Review',
+      'budget_paused' => 'Budget paused',
+      'headroom_wait' => 'Waiting for headroom',
+      'run_stalled' => 'Stalled',
+      'verify_failed' => 'Verify failed',
+      'system_alert' => 'Alert',
+      'usage_reset' => 'Usage',
+      'ticket_awaiting_approval' => 'New ticket',
+      'ticket_still_broken' => 'Still broken',
+      'ticket_urgent' => 'Urgent requested',
+      'ticket_reply' => 'Reply',
+      'ticket_confirmed' => 'Confirmed',
+      'ticket_auto_closed' => 'Auto-closed',
+      _ => 'Attention',
+    };
+
+final _snowflake = RegExp(r'^\d{17,20}$');
+
+/// The row's context as shown: the daemon's line, with a ticket's author made readable (the
+/// daemon sends the raw Discord id, which the app never shows in full). Empty when none.
+String inboxContextText(InboxItem i) {
+  if (i.context.isEmpty || i.targetKind != 'ticket') return i.context;
+  return i.context
+      .split(' · ')
+      .map((p) => p == 'owner' ? 'You' : _snowflake.hasMatch(p) ? 'Discord user …${p.substring(p.length - 4)}' : p)
+      .join(' · ');
+}
+
+/// Line 1 of a row: the target's title from the daemon, else (a live frame, a gone
+/// target) the session's own title for a session row, else the kind's phrase.
+String inboxTitle(InboxItem i, {Session? session, Map<String, String> titles = const {}}) {
+  if (i.targetKind == 'session' && titles[i.targetId] != null) return titles[i.targetId]!;
+  if (i.title.isNotEmpty) return i.title;
+  if (i.targetKind == 'session' && session != null) return inboxSessionTitle(session, titles);
+  return inboxRowText(i);
+}
+
+/// The one action a row can take in place (proposal 79 U1b "Actions").
+enum InboxPrimary { allow, answer, approve, merge, raise }
+
+InboxPrimary? inboxPrimaryOf(InboxItem i) => switch ((i.kind, i.targetKind)) {
+      ('permission', 'session') => InboxPrimary.allow,
+      ('question', 'session') => InboxPrimary.answer,
+      ('ticket_awaiting_approval', 'ticket') => InboxPrimary.approve,
+      ('merge_ready', 'merge') => InboxPrimary.merge,
+      ('budget_paused', 'task') => InboxPrimary.raise,
+      _ => null,
     };
 
 /// What a row says: its kind's phrase, except the `system_alert` row for the ticket files

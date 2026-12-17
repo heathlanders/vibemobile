@@ -11,6 +11,7 @@ import '../../sessions/domain/session.dart';
 import '../data/attachment_saver.dart';
 import '../data/discord_admin_api.dart';
 import '../data/ticket_api.dart';
+import '../data/ticket_priority_api.dart';
 import '../domain/limited_markdown.dart';
 import '../domain/ticket.dart';
 import 'limited_markdown_view.dart';
@@ -19,12 +20,13 @@ import 'ticket_actions.dart';
 /// One ticket (proposal 75): header, summary, original post, timeline, attachments. All text
 /// is Discord text: cleaned of invisible characters and shown with limited markdown only.
 class TicketDetailScreen extends StatefulWidget {
-  const TicketDetailScreen({super.key, required this.creds, required this.ticketId, this.api, this.members});
+  const TicketDetailScreen({super.key, required this.creds, required this.ticketId, this.api, this.members, this.priorityApi});
   final Creds creds;
   final int ticketId;
 
   /// Tests inject fakes; the app builds them from [creds].
   final TicketApi? api;
+  final TicketPriorityApi? priorityApi;
 
   /// user id -> role, when the host already has it; else fetched from the project's Discord admin route.
   final Map<String, String>? members;
@@ -35,6 +37,7 @@ class TicketDetailScreen extends StatefulWidget {
 
 class _TicketDetailScreenState extends State<TicketDetailScreen> {
   late final TicketApi _api = widget.api ?? TicketApi(dioFor(widget.creds));
+  late final TicketPriorityApi _priorityApi = widget.priorityApi ?? TicketPriorityApi(dioFor(widget.creds));
   late Future<(TicketDetail?, Map<String, String>)> _future = _load();
 
   Future<(TicketDetail?, Map<String, String>)> _load() async {
@@ -52,7 +55,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
     return (d, roles);
   }
 
-  void _openTicket(int id) => Navigator.of(context).push(sharedAxisRoute(TicketDetailScreen(creds: widget.creds, ticketId: id, api: widget.api, members: widget.members)));
+  void _openTicket(int id) => Navigator.of(context).push(sharedAxisRoute(TicketDetailScreen(creds: widget.creds, ticketId: id, api: widget.api, members: widget.members, priorityApi: widget.priorityApi)));
 
   @override
   Widget build(BuildContext context) {
@@ -73,6 +76,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
               detail: d,
               roles: roles,
               api: _api,
+              priorityApi: _priorityApi,
               creds: widget.creds,
               onOpenTicket: _openTicket,
               onChanged: () => setState(() {
@@ -87,10 +91,19 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
 }
 
 class _Body extends StatelessWidget {
-  const _Body({required this.detail, required this.roles, required this.api, required this.creds, required this.onOpenTicket, required this.onChanged});
+  const _Body({
+    required this.detail,
+    required this.roles,
+    required this.api,
+    required this.priorityApi,
+    required this.creds,
+    required this.onOpenTicket,
+    required this.onChanged,
+  });
   final TicketDetail detail;
   final Map<String, String> roles;
   final TicketApi api;
+  final TicketPriorityApi priorityApi;
   final Creds creds;
   final void Function(int id) onOpenTicket;
   final VoidCallback onChanged;
@@ -119,8 +132,10 @@ class _Body extends StatelessWidget {
                 label: Text('Merged into #${r.mergedInto}'),
                 onPressed: detail.mergedIntoId == null ? null : () => onOpenTicket(detail.mergedIntoId!),
               ),
+            _Priority(ticketId: r.id, value: r.priority, api: priorityApi, onChanged: onChanged),
           ],
         ),
+        if (detail.taskId != null || detail.sessions.isNotEmpty || detail.merges.isNotEmpty) _Links(detail: detail),
         TicketActions(creds: creds, detail: detail, api: api, onChanged: onChanged),
         if (detail.summary.trim().isNotEmpty) ...[
           const SizedBox(height: Spacing.lg),
@@ -154,6 +169,80 @@ class _Body extends StatelessWidget {
           api: api,
         );
       },
+    );
+  }
+}
+
+/// The owner's priority picker (79 U1b): none / urgent / high / normal. Setting any value
+/// also settles a collaborator's urgent request in the Inbox.
+class _Priority extends StatefulWidget {
+  const _Priority({required this.ticketId, required this.value, required this.api, required this.onChanged});
+  final int ticketId;
+  final String value;
+  final TicketPriorityApi api;
+  final VoidCallback onChanged;
+
+  @override
+  State<_Priority> createState() => _PriorityState();
+}
+
+class _PriorityState extends State<_Priority> {
+  bool _busy = false;
+
+  Future<void> _set(String? p) async {
+    if (p == null || p == widget.value) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    setState(() => _busy = true);
+    try {
+      await widget.api.set(widget.ticketId, p);
+      widget.onChanged();
+    } catch (e) {
+      messenger?.showSnackBar(SnackBar(content: Text('Could not set the priority: ${'$e'.replaceFirst('Exception: ', '')}')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(Icons.flag_outlined, size: 18, semanticLabel: 'Priority', color: Theme.of(context).colorScheme.onSurfaceVariant),
+      const SizedBox(width: Spacing.xs),
+      DropdownButton<String>(
+        key: const ValueKey('ticket-priority'),
+        value: widget.value,
+        isDense: true,
+        underline: const SizedBox.shrink(),
+        onChanged: _busy ? null : _set,
+        items: [for (final p in ticketPriorities) DropdownMenuItem(value: p, child: Text(ticketPriorityLabel(p)))],
+      ),
+    ]);
+  }
+}
+
+/// What the daemon linked to the ticket: its Task, build sessions and merges. Plain text.
+class _Links extends StatelessWidget {
+  const _Links({required this.detail});
+  final TicketDetail detail;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    String short(String? sha) => sha == null ? '' : ' · ${sha.substring(0, sha.length.clamp(0, 7))}';
+    final lines = [
+      if (detail.taskId != null) 'Task · ${detail.taskState ?? 'unknown'}',
+      for (final s in detail.sessions) 'Session · ${s.title.isEmpty ? s.id : s.title} · ${s.status}',
+      for (final m in detail.merges) 'Merge into ${m.target} · ${m.state}${short(m.sha)}${m.commits.isEmpty ? '' : ' · ${m.commits.length} commits'}',
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(top: Spacing.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Links', style: theme.textTheme.labelLarge),
+          for (final l in lines) Text(l, style: theme.textTheme.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ],
+      ),
     );
   }
 }

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibemobile/features/inbox/data/inbox_notifier.dart';
 import 'package:vibemobile/features/inbox/domain/inbox_item.dart';
+import 'package:vibemobile/features/inbox/presentation/inbox_row.dart';
 import 'package:vibemobile/features/inbox/presentation/inbox_view.dart';
 import 'package:vibemobile/features/sessions/domain/session.dart';
 
@@ -115,25 +116,27 @@ void main() {
       await settleUi(tester);
     }
 
-    testWidgets('renders Needs you grouped by project, then Running sessions', (tester) async {
+    testWidgets('By project groups the open rows by project; Working lists running sessions', (tester) async {
       await pump(tester, rows: [
         ibJson('i1', targetId: 's1', project: 'p1', updated: t0.add(h(1))),
         ibJson('i2', kind: 'merge_ready', targetKind: 'merge', targetId: 'm1', project: 'p2', count: 3, updated: t0.add(h(2))),
         ibJson('i3', kind: 'system_alert', targetKind: 'system', targetId: 'system', project: null, updated: t0),
       ]);
       expect(find.text('Needs you · 3'), findsOneWidget);
-      expect(find.text('demo-app'), findsWidgets);
+      await tester.tap(find.text('By project'));
+      await tester.pump();
+      expect(find.text('demo-app · 1'), findsOneWidget);
       expect(find.textContaining('a-very-long-project-name'), findsWidgets); // ellipsized, no overflow
-      expect(find.text('General'), findsOneWidget);
-      // session row: its title, with the kind under it; others: generic text
+      expect(find.text('General · 1'), findsOneWidget);
+      // session row: its title (no daemon title on the row: the session list's); others: the kind's phrase
       expect(find.descendant(of: find.byKey(const ValueKey('inbox-i1')), matching: find.text('Login flow')), findsOneWidget);
-      expect(find.text('Needs your approval'), findsOneWidget);
       expect(find.text('Merge ready to approve'), findsOneWidget);
-      expect(find.text('×3'), findsOneWidget);
+      expect(find.text(' ×3'), findsOneWidget);
       expect(find.text('System alert'), findsOneWidget);
       // newest group first
       expect(tester.getTopLeft(find.text('Merge ready to approve')).dy, lessThan(tester.getTopLeft(find.text('System alert')).dy));
-      expect(find.text('Running sessions'), findsOneWidget);
+      await tester.tap(find.text('Working · 2 sessions'));
+      await tester.pump();
       expect(find.text('Background job'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -141,11 +144,13 @@ void main() {
     testWidgets('empty states for both sections', (tester) async {
       await pump(tester, live: const []);
       expect(find.text('Nothing needs you'), findsOneWidget);
-      expect(find.text('Nothing running'), findsOneWidget);
+      expect(find.text('Working · nothing running'), findsOneWidget);
     });
 
-    testWidgets('only live, openable sessions are listed as running', (tester) async {
+    testWidgets('only live, openable sessions are listed as working', (tester) async {
       await pump(tester, live: [fakeSession('s1', 'Login flow'), fakeSession('s2', 'Old idea', status: 'idle')]);
+      await tester.tap(find.text('Working · 1 session'));
+      await tester.pump();
       expect(find.text('Login flow'), findsOneWidget);
       expect(find.text('Old idea'), findsNothing);
     });
@@ -192,9 +197,13 @@ void main() {
       expect(api.calls, ['snooze i1']);
     });
 
-    testWidgets('tapping a row marks it read and hands it to the host', (tester) async {
+    testWidgets('tapping a row peeks (marks it read); Open hands it to the host', (tester) async {
       await pump(tester, rows: [ibJson('i1')]);
       await tester.tap(find.byKey(const ValueKey('inbox-i1')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('peek-i1')), findsOneWidget);
+      expect(opened, isEmpty);
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('peek-i1')), matching: find.text('Open')));
       await settleUi(tester);
       expect(opened, ['item i1']);
       expect(api.calls, ['read i1']);
@@ -224,9 +233,9 @@ void main() {
 
     testWidgets('many rows build lazily', (tester) async {
       await pump(tester, rows: [for (var i = 0; i < 150; i++) ibJson('r$i', project: 'p1', updated: t0.add(Duration(minutes: i)))]);
-      expect(find.byType(ListTile).evaluate().length, lessThan(40));
-      await tester.dragUntilVisible(find.text('Running sessions'), find.byType(ListView), const Offset(0, -600), maxIteration: 200);
-      expect(find.text('Running sessions'), findsOneWidget);
+      expect(find.byType(InboxRow).evaluate().length, lessThan(40));
+      await tester.dragUntilVisible(find.text('Working · 2 sessions'), find.byType(ListView), const Offset(0, -600), maxIteration: 200);
+      expect(find.text('Working · 2 sessions'), findsOneWidget);
     });
   });
 }

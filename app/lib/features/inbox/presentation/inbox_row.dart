@@ -1,0 +1,206 @@
+import 'package:flutter/material.dart';
+
+import '../../../core/spacing.dart';
+import '../domain/inbox_item.dart';
+
+/// What a row or peek shows, worked out once by the view.
+class InboxRowData {
+  const InboxRowData({required this.item, required this.title, required this.project, required this.age});
+  final InboxItem item;
+  final String title;
+
+  /// The project's name; null for a row with no project (no chip).
+  final String? project;
+  final String age;
+
+  /// Line 2 after the chip: what kind of attention, then the daemon's context.
+  String get line2 => [inboxKindShort(item.kind), if (inboxContextText(item).isNotEmpty) inboxContextText(item)].join(' · ');
+}
+
+/// The inline buttons of a row's primary action (proposal 79 U1b): Allow and Deny, Answer,
+/// Approve, Merge or Raise. [onPrimary] gets `allow: false` for Deny.
+List<Widget> inboxPrimaryButtons(InboxItem item, void Function(InboxPrimary p, {bool allow}) onPrimary) {
+  final p = inboxPrimaryOf(item);
+  if (p == null) return const [];
+  const dense = VisualDensity.compact;
+  return switch (p) {
+    InboxPrimary.allow => [
+        FilledButton.tonal(style: const ButtonStyle(visualDensity: dense), onPressed: () => onPrimary(p, allow: true), child: const Text('Allow')),
+        OutlinedButton(style: const ButtonStyle(visualDensity: dense), onPressed: () => onPrimary(p, allow: false), child: const Text('Deny')),
+      ],
+    _ => [
+        FilledButton.tonal(
+          style: const ButtonStyle(visualDensity: dense),
+          onPressed: () => onPrimary(p),
+          child: Text(switch (p) {
+            InboxPrimary.answer => 'Answer',
+            InboxPrimary.approve => 'Approve',
+            InboxPrimary.merge => 'Merge',
+            _ => 'Raise',
+          }),
+        ),
+      ],
+  };
+}
+
+enum InboxMenu { open, done, hour, tomorrow }
+
+/// One Inbox row: icon + title, then project chip, kind and context, age and stack count;
+/// a Needs-you row adds its primary action. All target text is plain [Text].
+class InboxRow extends StatelessWidget {
+  const InboxRow({
+    super.key,
+    required this.data,
+    required this.onTap,
+    required this.onMenu,
+    required this.onPrimary,
+    this.selected = false,
+    this.dimmed = false,
+  });
+  final InboxRowData data;
+  final VoidCallback onTap;
+
+  /// Null hides the menu (a snoozed row).
+  final void Function(InboxMenu)? onMenu;
+  final void Function(InboxPrimary p, {bool allow})? onPrimary;
+  final bool selected;
+  final bool dimmed;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final item = data.item;
+    final unread = item.isUnread && !dimmed;
+    final muted = scheme.onSurfaceVariant;
+    final buttons = onPrimary == null ? const <Widget>[] : inboxPrimaryButtons(item, onPrimary!);
+    return Material(
+      color: selected ? scheme.secondaryContainer : Colors.transparent,
+      child: InkWell(
+        key: ValueKey('inbox-${item.id}'),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(Spacing.lg, Spacing.sm, Spacing.xs, Spacing.sm),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(inboxKindIcon(item), size: 20, color: unread ? scheme.error : muted, semanticLabel: inboxRowText(item)),
+              ),
+              const SizedBox(width: Spacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      data.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(fontWeight: unread ? FontWeight.w700 : FontWeight.w400, color: dimmed ? muted : null),
+                    ),
+                    const SizedBox(height: 2),
+                    Row(children: [
+                      if (data.project != null) ...[
+                        ProjectChip(data.project!),
+                        const SizedBox(width: Spacing.xs),
+                      ],
+                      Expanded(child: Text(data.line2, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: muted))),
+                      if (item.count > 1) Text(' ×${item.count}', style: theme.textTheme.bodySmall?.copyWith(color: muted)),
+                    ]),
+                    if (buttons.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: Spacing.xs),
+                        child: Wrap(spacing: Spacing.sm, runSpacing: Spacing.xs, children: buttons),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: Spacing.sm),
+              Padding(padding: const EdgeInsets.only(top: 2), child: Text(data.age, style: theme.textTheme.bodySmall)),
+              if (onMenu != null)
+                PopupMenuButton<InboxMenu>(
+                  tooltip: 'Done or snooze',
+                  padding: EdgeInsets.zero,
+                  icon: const Icon(Icons.more_vert, size: 20),
+                  onSelected: onMenu,
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: InboxMenu.open, child: Text('Open')),
+                    PopupMenuItem(value: InboxMenu.done, child: Text('Done')),
+                    PopupMenuItem(value: InboxMenu.hour, child: Text('Snooze 1 hour')),
+                    PopupMenuItem(value: InboxMenu.tomorrow, child: Text('Snooze until tomorrow 9:00')),
+                  ],
+                )
+              else
+                const SizedBox(width: Spacing.sm),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class ProjectChip extends StatelessWidget {
+  const ProjectChip(this.name, {super.key});
+  final String name;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 120),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        decoration: BoxDecoration(color: theme.colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(Radii.sm)),
+        child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelSmall),
+      ),
+    );
+  }
+}
+
+/// The peek: the whole row in place, with every action. The phone shows it in a bottom
+/// sheet (tap, or Space on the desktop); the desktop's detail pane shows it beside the list.
+class InboxPeek extends StatelessWidget {
+  const InboxPeek({super.key, required this.data, required this.onMenu, required this.onPrimary});
+  final InboxRowData data;
+  final void Function(InboxMenu) onMenu;
+  final void Function(InboxPrimary p, {bool allow}) onPrimary;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final item = data.item;
+    final context0 = inboxContextText(item);
+    final meta = [?data.project, inboxRowText(item), data.age, if (item.count > 1) '×${item.count}'].join(' · ');
+    return Padding(
+      key: ValueKey('peek-${item.id}'),
+      padding: const EdgeInsets.all(Spacing.lg),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(inboxKindIcon(item), color: theme.colorScheme.primary),
+            const SizedBox(width: Spacing.sm),
+            Expanded(child: Text(data.title, style: theme.textTheme.titleMedium)),
+          ]),
+          const SizedBox(height: Spacing.xs),
+          Text(meta, style: theme.textTheme.bodySmall),
+          if (context0.isNotEmpty) ...[
+            const SizedBox(height: Spacing.md),
+            Text(context0, style: theme.textTheme.bodyMedium),
+          ],
+          const SizedBox(height: Spacing.lg),
+          Wrap(spacing: Spacing.sm, runSpacing: Spacing.sm, children: [
+            ...inboxPrimaryButtons(item, onPrimary),
+            OutlinedButton(onPressed: () => onMenu(InboxMenu.open), child: const Text('Open')),
+            OutlinedButton(onPressed: () => onMenu(InboxMenu.done), child: const Text('Done')),
+            OutlinedButton(onPressed: () => onMenu(InboxMenu.hour), child: const Text('Snooze 1 hour')),
+            TextButton(onPressed: () => onMenu(InboxMenu.tomorrow), child: const Text('Until tomorrow')),
+          ]),
+        ],
+      ),
+    );
+  }
+}
