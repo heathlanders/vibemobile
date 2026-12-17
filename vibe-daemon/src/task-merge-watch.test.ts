@@ -1,0 +1,163 @@
+// Tasks merged outside the merge queue (gh pr merge) are marked done by task-merge-watch.ts.
+// Real git: a bare "origin", the project cloned from it, worker worktrees, and a second clone that
+// merges branches on origin the way GitHub would.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openDb } from "./db.js";
+import { createWorktree } from "./worktree.js";
+import { notify } from "./inbox.js";
+import { startTaskMergeWatch, sweepMergedTasks } from "./task-merge-watch.js";
+
+const ROOT = mkdtempSync(join(tmpdir(), "vibe-mergewatch-"));
+test.after(() => rmSync(ROOT, { recursive: true, force: true }));
+
+const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, stdio: "pipe" }).toString().trim();
+
+let n = 0;
+function setup() {
+  const base = join(ROOT, `c${++n}`);
+  mkdirSync(base);
+  const origin = join(base, "origin.git");
+  git(base, "init", "-q", "--bare", "-b", "main", origin);
+  const seed = join(base, "seed");
+  git(base, "clone", "-q", origin, seed);
+  git(seed, "checkout", "-q", "-b", "main");
+  writeFileSync(join(seed, "a.txt"), "one\n");
+  git(seed, "add", "-A");
+  git(seed, "commit", "-q", "-m", "init");
+  git(seed, "push", "-q", "origin", "main");
+  const dir = join(base, "project");
+  git(base, "clone", "-q", origin, dir);
+  const db = openDb(":memory:");
+  db.prepare("INSERT INTO projects (id, path, name, type) VALUES (?,?,?,?)").run("p1", dir, "p", "unknown");
+  let k = 0;
+  // A worktree session with one commit, its task in `state`.
+  async function task(state: string, opts: { commit?: boolean } = {}) {
+    const sid = `s_${(++k).toString(16).padStart(2, "0")}${n.toString(16).padStart(2, "0")}${"0".repeat(8)}`;
+    const wt = await createWorktree(dir, sid);
+    if (opts.commit !== false) {
+      writeFileSync(join(wt.path, `${sid}.txt`), "work\n");
+      git(wt.path, "add", "-A");
+      git(wt.path, "commit", "-q", "-m", `work ${sid}`);
+    }
+    db.prepare("INSERT INTO sessions (id, project_id, kind, status, created_at, worktree_path, worktree_branch, base_ref, target_branch) VALUES (?,?,?,?,?,?,?,?,?)").run(
+      sid, "p1", "claude", "live", new Date().toISOString(), wt.path, wt.branch, wt.baseRef, wt.targetBranch,
+    );
+    const id = `t_${sid}`;
+    const ts = new Date().toISOString();
+    db.prepare("INSERT INTO tasks (id, project_id, title, body, scope, deps, state, session_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+      id, "p1", `task ${sid}`, "", "[]", "[]", state, sid, ts, ts,
+    );
+    return { id, sid, wt };
+  }
+  // Push the branch and merge it into origin/main from another clone (what a GitHub PR merge does).
+  function mergeOnOrigin(branch: string) {
+    git(dir, "push", "-q", "origin", `${branch}:refs/heads/${branch}`);
+    git(seed, "pull", "-q", "--no-rebase", "origin", "main");
+    git(seed, "fetch", "-q", "origin", branch);
+    git(seed, "merge", "-q", "--no-ff", "-m", `Merge ${branch}`, "FETCH_HEAD");
+    git(seed, "push", "-q", "origin", "main");
+  }
+  const stateOf = (id: string) => (db.prepare("SELECT state FROM tasks WHERE id = ?").get(id) as { state: string }).state;
+  const openInbox = (kind: string, id: string) =>
+    db.prepare("SELECT COUNT(*) AS c FROM inbox WHERE target_kind = ? AND target_id = ? AND done_at IS NULL").get(kind, id) as { c: number };
+  return { dir, origin, db, task, mergeOnOrigin, stateOf, openInbox };
+}
+
+test("a review task whose branch was merged on origin becomes done; its Inbox rows resolve", async () => {
+  const { db, task, mergeOnOrigin, stateOf, openInbox } = setup();
+  const t = await task("review");
+  notify(db, { kind: "task_review", projectId: "p1", target: { kind: "task", id: t.id }, sessionId: t.sid }, async () => {});
+  // A bounced queue item (merged elsewhere after the bounce) with its open merge_bounced row.
+  db.prepare("INSERT INTO merge_queue (id, project_id, task_id, session_id, target, state, created_at, updated_at) VALUES ('m1','p1',?,?, 'main','bounced',?,?)").run(
+    t.id, t.sid, new Date().toISOString(), new Date().toISOString(),
+  );
+  notify(db, { kind: "merge_bounced", projectId: "p1", target: { kind: "merge", id: "m1" }, sessionId: t.sid }, async () => {});
+  assert.equal(openInbox("task", t.id).c, 1);
+
+  assert.deepEqual(await sweepMergedTasks(db), []); // not merged yet
+  assert.equal(stateOf(t.id), "review");
+
+  mergeOnOrigin(t.wt.branch);
+  assert.deepEqual(await sweepMergedTasks(db), [t.id]);
+  assert.equal(stateOf(t.id), "done");
+  assert.equal(openInbox("task", t.id).c, 0);
+  assert.equal(openInbox("merge", "m1").c, 0);
+  const sha = git(t.wt.path, "rev-parse", "HEAD");
+  const ev = db.prepare("SELECT detail FROM events WHERE kind = 'task.merged_elsewhere'").all() as { detail: string }[];
+  assert.deepEqual(ev.map((e) => e.detail), [`${t.id}:${sha}`]);
+  assert.deepEqual(await sweepMergedTasks(db), []); // done tasks are not candidates again
+});
+
+test("unmerged stays review, running untouched, no-work and missing branches skipped, active queue item left to the queue", async () => {
+  const { dir, db, task, mergeOnOrigin, stateOf } = setup();
+  const unmerged = await task("review");
+  const running = await task("running");
+  const empty = await task("review", { commit: false }); // tip == base_ref, an ancestor of main by construction
+  const missing = await task("review");
+  const queued = await task("review");
+  mergeOnOrigin(running.wt.branch);
+  mergeOnOrigin(queued.wt.branch);
+  db.prepare("INSERT INTO merge_queue (id, project_id, task_id, session_id, target, state, created_at, updated_at) VALUES ('mq','p1',?,?, 'main','awaiting_approval',?,?)").run(
+    queued.id, queued.sid, new Date().toISOString(), new Date().toISOString(),
+  );
+  git(dir, "worktree", "remove", "--force", missing.wt.path);
+  git(dir, "branch", "-q", "-D", missing.wt.branch);
+
+  assert.deepEqual(await sweepMergedTasks(db), []);
+  assert.equal(stateOf(unmerged.id), "review");
+  assert.equal(stateOf(running.id), "running");
+  assert.equal(stateOf(empty.id), "review");
+  assert.equal(stateOf(missing.id), "review");
+  assert.equal(stateOf(queued.id), "review");
+});
+
+test("a ready task merged via origin's copy of the branch (local branch gone) is done", async () => {
+  const { dir, db, task, mergeOnOrigin, stateOf } = setup();
+  const t = await task("ready");
+  mergeOnOrigin(t.wt.branch);
+  git(dir, "fetch", "-q", "origin", `+refs/heads/${t.wt.branch}:refs/remotes/origin/${t.wt.branch}`);
+  git(dir, "worktree", "remove", "--force", t.wt.path);
+  git(dir, "branch", "-q", "-D", t.wt.branch);
+  assert.deepEqual(await sweepMergedTasks(db), [t.id]);
+  assert.equal(stateOf(t.id), "done");
+});
+
+test("a fetch failure skips the project without throwing", async () => {
+  const { dir, origin, db, task, mergeOnOrigin, stateOf } = setup();
+  const t = await task("review");
+  mergeOnOrigin(t.wt.branch);
+  git(dir, "remote", "set-url", "origin", origin + "-gone");
+  const errors: unknown[] = [];
+  const orig = console.error;
+  console.error = (...a: unknown[]) => void errors.push(a);
+  try {
+    assert.deepEqual(await sweepMergedTasks(db), []);
+    assert.deepEqual(await sweepMergedTasks(db), []);
+  } finally {
+    console.error = orig;
+  }
+  assert.equal(errors.length, 1, "logged once, not every sweep");
+  assert.equal(stateOf(t.id), "review");
+  git(dir, "remote", "set-url", "origin", origin);
+  assert.deepEqual(await sweepMergedTasks(db), [t.id]);
+});
+
+test("startTaskMergeWatch sweeps on its interval and stops", async () => {
+  const { db, task, mergeOnOrigin, stateOf } = setup();
+  const t = await task("review");
+  mergeOnOrigin(t.wt.branch);
+  const w = startTaskMergeWatch(db, 20);
+  try {
+    const t0 = Date.now();
+    while (stateOf(t.id) !== "done" && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 20));
+  } finally {
+    w.stop();
+  }
+  assert.equal(stateOf(t.id), "done");
+});
