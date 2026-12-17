@@ -31,6 +31,8 @@ type Def =
 export const SETTINGS: Record<string, Def> = {
   "rules.enabled": { type: "bool", default: true },
   "rules.text": { type: "text", default: DEFAULT_RULES, maxLen: 4000 },
+  // Auto mode: skip the file-scope and Bash ask-list tripwires (ADR 0035, security.md #7).
+  "permissions.approve_all": { type: "bool", default: false },
   "disk.alert_percent": { type: "int", default: 90, min: 50, max: 99 },
   "disk.min_free_gb": { type: "float", default: 5, min: 0, max: 500 },
   // Alert when the daemon's own data (footprint.ts) passes this many GB. 0 = off.

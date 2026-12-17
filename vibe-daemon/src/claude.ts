@@ -22,7 +22,7 @@ import type { WebSocket } from "ws";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { sessionEnv, isNativeProvider, providerFor } from "./gateway.js";
-import { rulesForPrompt } from "./settings.js";
+import { getSetting, rulesForPrompt } from "./settings.js";
 import { compactNotice, summarizeContext, type ContextFrame } from "./context.js";
 import { publicCommands, skillNamesFrom, type CommandInfo } from "./commands.js";
 import { parseMcpAction, summarizeMcp } from "./mcp.js";
@@ -193,6 +193,9 @@ export class ClaudeSession implements EngineSession {
         return fileToolInScope(tool, input, this.cwd, dirs) && bashInScope(tool, input, this.cwd, dirs);
       },
       () => this.settlePermissions(),
+      // Owner's "Approve everything" switch (ADR 0035). The ticket plan lock runs before the gate.
+      // Auto mode only: the gate's auto-allow flag is also on in Plan mode, where this must not apply.
+      () => this.mode === "auto" && getSetting<boolean>(this.db, "permissions.approve_all") === true,
     );
     this.mode = initialMode;
     this.ticketOrigin = (this.db.prepare("SELECT origin FROM sessions WHERE id = ?").get(this.id) as { origin: string | null } | undefined)?.origin === "ticket";
@@ -645,8 +648,15 @@ export class ClaudeSession implements EngineSession {
     };
   }
 
-  private ticketPlanHook = async (input: { tool_name?: unknown }): Promise<Record<string, unknown>> => {
-    const out = ticketPlanHookOutput(this.mode, input?.tool_name);
+  private ticketPlanHook = async (input: { tool_name?: unknown; tool_input?: unknown }): Promise<Record<string, unknown>> => {
+    let out: Record<string, unknown> = ticketPlanHookOutput(this.mode, input?.tool_name);
+    // A read the lock allows must stay inside the session's own checkout: not ~/.claude (the login
+    // token), not other projects. The hook runs before settings allow rules and the gate (ADR 0035).
+    const tool = input?.tool_name;
+    if (!("hookSpecificOutput" in out) && this.mode === "plan" && typeof tool === "string") {
+      const args = input?.tool_input && typeof input.tool_input === "object" ? (input.tool_input as Record<string, unknown>) : {};
+      if (!fileToolInScope(tool, args, this.cwd, [this.cwd])) out = ticketPlanHookOutput(this.mode, `${tool} outside the project`);
+    }
     if ("hookSpecificOutput" in out) logEvent(this.db, "ticket.plan_deny", null, `${this.id}:${String(input?.tool_name).slice(0, 80)}`);
     return out;
   };

@@ -16,7 +16,8 @@ Map<String, dynamic> raw(String key, String type, Object value, Object def, {num
       'maxLen': ?maxLen,
     };
 
-List<Map<String, dynamic>> payload({bool rules = true, String text = 'RULES', num alert = 90, num minFree = 5, num dataGb = 5}) => [
+List<Map<String, dynamic>> payload({bool rules = true, String text = 'RULES', num alert = 90, num minFree = 5, num dataGb = 5, bool approve = false}) => [
+      raw('permissions.approve_all', 'bool', approve, false),
       raw('rules.enabled', 'bool', rules, true),
       raw('rules.text', 'text', text, 'RULES', maxLen: 4000),
       raw('disk.alert_percent', 'int', alert, 90, min: 50, max: 99),
@@ -41,6 +42,7 @@ class FakeApi extends ServerSettingsApi {
     updates.add(values);
     if (reject != null) throw SettingsRejected(reject!);
     state = payload(
+      approve: (values['permissions.approve_all'] as bool?) ?? false,
       rules: (values['rules.enabled'] as bool?) ?? true,
       text: values.containsKey('rules.text') ? (values['rules.text'] as String? ?? 'RULES') : 'RULES',
       alert: (values['disk.alert_percent'] as num?) ?? 90,
@@ -130,12 +132,42 @@ void main() {
 
     testWidgets('the switch sends rules.enabled and the screen reflects the server\'s answer', (t) async {
       final api = await pump(t);
-      await t.tap(find.byType(Switch));
+      await t.tap(find.byType(Switch).first);
       await t.pumpAndSettle();
       expect(api.updates, [
         {'rules.enabled': false}
       ]);
-      expect(t.widget<Switch>(find.byType(Switch)).value, false);
+      expect(t.widget<Switch>(find.byType(Switch).first).value, false);
+    });
+
+    testWidgets('approve everything: off by default, ON asks to confirm, Cancel sends nothing', (t) async {
+      final api = await pump(t);
+      expect(find.text('Approve everything (Auto mode)'), findsOneWidget);
+      expect(find.textContaining('Ticket sessions stay read-only'), findsOneWidget);
+      expect(t.widget<Switch>(find.byType(Switch).last).value, false);
+      await t.tap(find.byType(Switch).last);
+      await t.pumpAndSettle();
+      expect(find.text('Approve everything?'), findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      expect(api.updates, isEmpty);
+      expect(t.widget<Switch>(find.byType(Switch).last).value, false);
+    });
+
+    testWidgets('approve everything: confirming sends permissions.approve_all true; turning OFF needs no dialog', (t) async {
+      final api = await pump(t);
+      await t.tap(find.byType(Switch).last);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Turn on'));
+      await t.pumpAndSettle();
+      expect(api.updates, [
+        {'permissions.approve_all': true}
+      ]);
+      expect(t.widget<Switch>(find.byType(Switch).last).value, true);
+      await t.tap(find.byType(Switch).last);
+      await t.pumpAndSettle();
+      expect(find.text('Approve everything?'), findsNothing);
+      expect(api.updates.last, {'permissions.approve_all': false});
     });
 
     testWidgets('alert threshold: out-of-range input is refused locally, a valid one is saved', (t) async {
@@ -170,6 +202,8 @@ void main() {
     testWidgets('daemon-data alert: saves a number, 0 reads "off"', (t) async {
       final api = await pump(t);
       expect(find.text('5 GB'), findsNWidgets(2), reason: 'min-free and daemon-data both default to 5');
+      await t.ensureVisible(find.text('Warn when daemon data passes'));
+      await t.pumpAndSettle();
       await t.tap(find.text('Warn when daemon data passes'));
       await t.pumpAndSettle();
       await t.enterText(find.byType(TextField), '0');
