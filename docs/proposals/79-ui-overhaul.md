@@ -96,6 +96,84 @@ beside blocking ones) and rows without content.
 
 **Skip:** saved filters, splits, phone multi-select, labels, pinning.
 
+**Wireframes (step a, for owner sign-off):**
+
+Phone, Inbox tab (one column; swipe right = Done, left = Snooze; tap = peek sheet):
+```
+┌─────────────────────────────────┐
+│ Inbox            [All projects ▾]│
+│ (By state) By project            │
+├─────────────────────────────────┤
+│ NEEDS YOU · 4                    │
+│ 🔒 Bash: npm publish        2m  │
+│    [vibemobile] session "rel…"  │
+│    [Allow] [Deny]               │
+│ 🔀 feat/T1 ready to merge   10m │
+│    [vibemobile] +84 −3 · tests ✓│
+│    [Review]                     │
+│ 🎫 #23 Login fails on iOS   1h  │
+│    [web-shop] bug · Sam · "Afte…"│
+│    [Approve] [Ask]              │
+│ 💸 Run "T1" paused        3h    │
+│    [vibemobile] $4.80 / $5.00   │
+│    [Raise]                      │
+├─────────────────────────────────┤
+│ REVIEW · 3                     ▾│
+│ ✅ "Fix pager" finished     20m │
+│    [blog] 2 commits          │
+├─────────────────────────────────┤
+│ FYI · 46          [Clear all]  ▸│
+├─────────────────────────────────┤
+│ WORKING · 5 sessions, 1 run    ▸│
+│ Snoozed · 2                    ▸│
+└─────────────────────────────────┘
+
+Peek sheet (tap a row):
+┌─────────────────────────────────┐
+│ 🎫 #23 Login fails on iOS        │
+│ web-shop · bug · urgent · Sam     │
+│ "After the 2.1 update the login  │
+│  button does nothing on iOS 18…" │
+│ 📎 2 attachments · Discord ↗     │
+│ [Approve] [Ask] [Open] [Snooze]  │
+└─────────────────────────────────┘
+```
+
+Desktop, Inbox page (list left, detail right; J/K move, E done, H snooze, Enter open, Space peek):
+```
+┌──────────┬──────────────────────────────────┬───────────────────────────────────┐
+│ Workspace│ Inbox   (By state) By project     │ 🎫 #23 Login fails on iOS          │
+│ Inbox  4 │ [Projects ▾] [Sections ▾]         │ web-shop · bug                     │
+│ Runs     │──────────────────────────────────│ Priority: [urgent ▾] · Sam · 1h    │
+│ ...      │ NEEDS YOU · 4                     │───────────────────────────────────│
+│          │ 🔒 Bash: npm publish  vibemob  2m │ After the 2.1 update the login     │
+│ PROJECTS │ 🔀 feat/T1 ready      vibemob 10m │ button does nothing on iOS 18 …    │
+│ vibemob 3│▶🎫 #23 Login fails…  web-sh   1h │ 📎 screenshot.png  📎 log.txt      │
+│ web-sh  1│ 💸 Run "T1" paused    vibemob  3h │ Links: Discord ↗ · Task — · PR —   │
+│ blog    0│ REVIEW · 3                    ▾   │ Trail: proposed → in review (1h)   │
+│          │ ✅ "Fix pager" finished blog  20m │                                   │
+│          │ FYI · 46            [Clear all] ▸ │ [Approve] [Ask for info] [Reject]  │
+│          │ WORKING · 5 sessions, 1 run    ▸  │ [Make Task] [Build in chat]        │
+└──────────┴──────────────────────────────────┴───────────────────────────────────┘
+```
+
+Project page (desktop: click a project in the sidebar; phone: project chip → page):
+```
+┌────────────────────────────────────────────────────────────┐
+│ web-shop                                   last activity 5m │
+│ Needs you 1 · Runs 0 active · Sessions 3 live               │
+├──────────────────────────┬─────────────────────────────────┤
+│ TICKETS                  │ RUNS / SESSIONS                  │
+│ Proposed 8   ▸           │ ● "nightly ci" working   12m     │
+│ Approved 14  ▸           │ ● "lead" idle            2h      │
+│ In progress 1 ▸          │ Old sessions (12)  ▸             │
+│ Ready for review 1 ▸     │                                  │
+├──────────────────────────┴─────────────────────────────────┤
+│ Tasks · Notes · Settings (test command) · Discord admin     │
+└────────────────────────────────────────────────────────────┘
+```
+Sample text and names in the wireframes are made up.
+
 **Steps:** (a) wireframes for phone and desktop → owner sign-off; (b) daemon: `GET /inbox` joins
 title + context, `priority` column, ticket link table, `ticket_urgent` producer; (c) app: sections,
 rows, filters, actions, swipe/keys; (d) project page. Each a run after 78 O5. Acceptance: widget
