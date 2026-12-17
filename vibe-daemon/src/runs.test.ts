@@ -13,6 +13,7 @@ const ROOT = mkdtempSync(join(tmpdir(), "vibe-runs-"));
 process.env.VIBE_PROJECT_ROOTS = ROOT;
 process.env.VIBE_CLAUDE_PROJECTS_DIR = "/nonexistent/vibe-test-claude-projects";
 process.env.VIBE_RUN_START_GAP_MS = "5"; // one start per admit check, then this gap (runs.ts)
+process.env.VIBE_MAX_CLAUDE = "10"; // finished workers stay live here (no-op start, never retired); don't hit the default cap of 6
 
 import { openDb } from "./db.js";
 import { buildApp } from "./app.js";
