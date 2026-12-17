@@ -35,6 +35,7 @@ import '../data/attachment_api.dart';
 import '../data/draft_store.dart';
 import '../data/fork_api.dart';
 import '../data/project_tree_api.dart';
+import '../data/rollover_api.dart';
 import '../data/transcript_cache.dart';
 import 'chat_image.dart';
 import '../domain/chat_message.dart';
@@ -90,6 +91,7 @@ class ChatScreen extends ConsumerStatefulWidget {
     this.onOpenSession,
     this.initialDraft,
     this.onMenu,
+    this.rolloverApi,
   });
 
   final Creds creds;
@@ -118,6 +120,9 @@ class ChatScreen extends ConsumerStatefulWidget {
   /// the session's shared controller from [chatControllerPoolProvider], so a tab,
   /// a grid tile and an expanded view of one session ride one socket.
   final ChatSessionController? controller;
+
+  /// Injected rollover client (tests); null → the real one for [creds].
+  final RolloverApi? rolloverApi;
 
   /// Optional first user turn (e.g. a filled prompt from the library).
   final String? initialMessage;
@@ -759,17 +764,39 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   bool _rollover = false;
   int _handoffFrom = 0; // first message of the handoff turn
 
-  /// Why "start fresh" is off here (worktree sessions until 81 H3), or null.
-  late final String? _freshBlocked = freshBlockedReason(widget.session);
+  /// Why a NEW session can't resume this one (worktree sessions), or null: gates the H1 fallback
+  /// and "Resume handoff". The in-place rollover works for every Claude session (81 H3).
+  late final String? _newSessionBlocked = newSessionBlockedReason(widget.session);
 
-  /// ADR 0028: have this session write a Handoff, then (when that turn ends) open a fresh
-  /// chat that resumes from it — a deliberate, lossless alternative to auto-compaction.
-  void _startFresh() {
-    if (_controller.busy || _rollover || _freshBlocked != null) return;
-    _rollover = true;
-    _handoffFrom = _controller.messages.length;
-    _controller.sendUser(handoffInstruction);
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Writing the handoff — a fresh chat opens when it is done.')));
+  /// ADR 0028: have this session write a Handoff, clear its context and resume from the file — a
+  /// deliberate, lossless alternative to auto-compaction. The daemon runs it in place (81 H3); a
+  /// daemon without the route (404) gets the H1 path: a new chat opens when the handoff turn ends.
+  Future<void> _startFresh() async {
+    if (_controller.busy || _rollover) return;
+    final msg = ScaffoldMessenger.of(context);
+    RolloverResult r;
+    try {
+      r = await (widget.rolloverApi ?? RolloverApi(dioFor(widget.creds))).start(widget.session.id);
+    } catch (e) {
+      if (mounted) msg.showSnackBar(SnackBar(content: Text('Could not start fresh: ${friendlyError(e)}')));
+      return;
+    }
+    if (!mounted) return;
+    switch (r.status) {
+      case RolloverStart.started:
+        msg.showSnackBar(const SnackBar(content: Text('Writing the handoff — this chat then clears and resumes from it.')));
+      case RolloverStart.refused:
+        msg.showSnackBar(SnackBar(content: Text('Could not start fresh: ${r.error}')));
+      case RolloverStart.unsupported:
+        if (_newSessionBlocked != null) {
+          msg.showSnackBar(SnackBar(content: Text('Start fresh: $_newSessionBlocked on this server version.')));
+          return;
+        }
+        _rollover = true;
+        _handoffFrom = _controller.messages.length;
+        _controller.sendUser(handoffInstruction);
+        msg.showSnackBar(const SnackBar(content: Text('Writing the handoff — a fresh chat opens when it is done.')));
+    }
   }
 
   /// Text of the last assistant reply at or after message [from].
@@ -1470,13 +1497,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                 ContextStrip(
                   usage: _controller.context!,
                   onFresh: _controller.busy ? null : _startFresh,
-                  freshBlocked: _freshBlocked,
                   onTap: () => showContextSheet(
                     context,
                     usage: _controller.context!,
                     onCompact: _controller.busy ? null : _controller.compact,
                     onFresh: _startFresh,
-                    freshBlocked: _freshBlocked,
                   ),
                 ),
               ComposerSuggestions(actions: _suggestions()),
@@ -1484,8 +1509,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                 mode: _controller.external == null ? _controller.mode : null, // a mirrored CLI owns its own mode
                 onModeTap: _pickMode,
                 onImprove: _improveDraft,
-                onResumeHandoff: _freshBlocked == null ? _openFresh : null,
-                resumeBlocked: _freshBlocked,
+                onResumeHandoff: _newSessionBlocked == null ? _openFresh : null,
+                resumeBlocked: _newSessionBlocked,
                 controller: _input,
                 inputFormatters: [PasteCollapseFormatter(_pastes)],
                 onTapField: _openPasteAtCaret,

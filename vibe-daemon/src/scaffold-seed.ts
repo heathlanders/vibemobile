@@ -202,7 +202,8 @@ idea done on purpose: short, curated, in a file, read by a clean session.
 - Send exploration to the \`scoper\` subagent and big well-defined edits to \`implementer\`, so file
   reads stay out of the main context.
 - At about 60% of the way to the compaction point the app offers **Write handoff & start fresh**:
-  the session writes a Handoff, then a new chat resumes from it. Prefer it to "Compact now".
+  the session writes a Handoff, clears its context and resumes from that file in the same chat.
+  Prefer it to "Compact now".
 
 ## Documentation depth
 - A **Proposal** records what was built in its *What shipped* section (surface, files, tests).

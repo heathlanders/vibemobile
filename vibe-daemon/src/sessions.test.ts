@@ -13,7 +13,7 @@ import { buildApp } from "./app.js";
 import { createPairingCode } from "./auth.js";
 import { encodeProjectPath } from "./discover.js";
 import type { Tmux } from "./tmux.js";
-import type { ClaudeRegistry } from "./claude.js";
+import { ClaudeSession, type ClaudeRegistry } from "./claude.js";
 import { clearPresetCache, installedPresets } from "./presets.js";
 
 // In-memory fake: tracks which session ids "exist" in tmux. `live` is exposed so
@@ -315,6 +315,34 @@ test("POST /sessions/:id/stop ends the engine but keeps the row (stale), refuses
   assert.equal((db.prepare("SELECT status FROM sessions WHERE id = ?").get(id) as any).status, "stale", "kept, out of the live cap");
   assert.equal((await stop()).statusCode, 204, "idempotent with no engine");
   assert.equal((await app.inject({ method: "POST", url: "/sessions/nope/stop", headers: auth })).statusCode, 404);
+});
+
+test("POST /sessions/:id/rollover (81 H3): 202 started, 409 mid-turn or not running, 400 native, 404, needs a token", async () => {
+  const { db, app, auth, registry } = await setup();
+  const { id } = (await post(app, auth, { project_id: "p_ok", kind: "claude" })).json();
+  const roll = (h: Record<string, string> = auth, sid = id) => app.inject({ method: "POST", url: `/sessions/${sid}/rollover`, headers: h });
+  assert.equal((await roll({})).statusCode, 401);
+  assert.equal((await roll(auth, "nope")).statusCode, 404);
+  assert.equal((await roll()).statusCode, 409, "no engine running");
+  registry.set(id, { busy: () => false } as any);
+  assert.equal((await roll()).statusCode, 400, "not a Claude engine");
+  // A fake SDK that never answers: the handoff turn stays running.
+  const seen: string[] = [];
+  const idle = (p: { prompt: AsyncIterable<any> }) =>
+    (async function* () {
+      for await (const m of p.prompt) seen.push(m.message.content);
+    })();
+  const s = new ClaudeSession(db, id, REPO_DIR, idle as any);
+  registry.set(id, s);
+  s.start();
+  const ok = await roll();
+  assert.equal(ok.statusCode, 202);
+  assert.deepEqual(ok.json(), { status: "started" });
+  assert.equal((await roll()).statusCode, 409, "mid-turn (the handoff turn is running)");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /^Write a Handoff/);
+  s.stop();
 });
 
 test("POST /devices/fcm stores the caller's token and moves it off any other device", async () => {

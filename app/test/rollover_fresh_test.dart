@@ -1,13 +1,11 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:vibemobile/features/chat/domain/context_usage.dart';
 import 'package:vibemobile/features/chat/domain/rollover.dart';
 import 'package:vibemobile/features/chat/domain/session_mode.dart';
-import 'package:vibemobile/features/chat/presentation/context_sheet.dart';
 import 'package:vibemobile/features/sessions/domain/session.dart';
 
 // Proposal 81 H1: the fresh session reads the exact handoff path, keeps mode, model and effort,
-// the old session stops once the new one is live, and worktree sessions can't start fresh yet.
+// the old session stops once the new one is live. Since 81 H3 this is the fallback for an older
+// daemon, and a worktree session can't take it (the in-place rollover covers those).
 
 /// Records create/stop calls in order; the create returns a session with [status].
 class Recorder {
@@ -26,9 +24,6 @@ class Recorder {
 
 const old = Session(id: 's1', projectId: 'p1', kind: 'claude', status: 'live', createdAt: '2026-12-17T00:00:00Z', model: 'opus');
 const worktreeOld = Session(id: 's1', projectId: 'p1', kind: 'claude', status: 'live', createdAt: '2026-12-17T00:00:00Z', worktreeBranch: 'vibe/s1');
-
-Map<String, dynamic> frame(int tokens) =>
-    {'t': 'context', 'tokens': tokens, 'max': 2000, 'percent': 0, 'autoCompactAt': 1000, 'categories': <dynamic>[], 'model': 'm'};
 
 void main() {
   group('handoffPathFrom', () {
@@ -94,36 +89,8 @@ void main() {
     expect(s.id, 's2');
   });
 
-  test('worktree sessions are blocked with a reason', () {
-    expect(freshBlockedReason(old), isNull);
-    expect(freshBlockedReason(worktreeOld), 'not yet for worktree sessions');
-  });
-
-  testWidgets('worktree session: sheet button disabled with the reason', (t) async {
-    var taps = 0;
-    await t.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: ContextSheet(
-          usage: ContextUsage.fromFrame(frame(700)),
-          onCompact: () {},
-          onFresh: () => taps++,
-          freshBlocked: freshBlockedReason(worktreeOld),
-        ),
-      ),
-    ));
-    final button = t.widget<ButtonStyleButton>(find.widgetWithText(OutlinedButton, 'Write handoff & start fresh'));
-    expect(button.onPressed, isNull);
-    expect(find.textContaining('not yet for worktree sessions'), findsOneWidget);
-    expect(taps, 0);
-  });
-
-  testWidgets('worktree session: strip shows the reason, not the nudge', (t) async {
-    await t.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: ContextStrip(usage: ContextUsage.fromFrame(frame(700)), onTap: () {}, onFresh: () {}, freshBlocked: 'not yet for worktree sessions'),
-      ),
-    ));
-    expect(find.textContaining('Fresh session ›'), findsNothing);
-    expect(find.text('Fresh session: not yet for worktree sessions'), findsOneWidget);
+  test('worktree sessions: only the new-session path (H1 fallback) is blocked', () {
+    expect(newSessionBlockedReason(old), isNull);
+    expect(newSessionBlockedReason(worktreeOld), 'not for worktree sessions');
   });
 }

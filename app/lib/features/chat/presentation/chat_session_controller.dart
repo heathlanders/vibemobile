@@ -301,6 +301,11 @@ class ChatSessionController extends ChangeNotifier with WidgetsBindingObserver {
         // The SDK summarized earlier turns. A persisted notice row replays this after a
         // reattach (history), so the live frame and the replay never both show.
         messages.add(ChatMessage(role: ChatRole.notice, text: f['text'] as String? ?? 'Context compacted'));
+      case 'rolled_over':
+        // In-place handoff rollover (81 H3): the conversation was cleared; the window reading is stale.
+        // Same notice text as the persisted row, so a reattach replays it.
+        messages.add(ChatMessage(role: ChatRole.notice, text: 'Handed off → ${f['path']}'));
+        context = null;
       case 'user_ack':
         // Daemon row id of the turn we just sent (FIFO: newest user bubble without
         // one) — enables "rewind files to here" without a reattach.
