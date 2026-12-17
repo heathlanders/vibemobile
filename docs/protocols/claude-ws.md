@@ -45,7 +45,7 @@ auto-allow / deny / timeout / audit rules below are identical regardless of engi
 | WS connect | row exists & `kind=claude`? no → close `4404`. Resuming a non-live row (discovered/stale) when live claude rows are already at `VIBE_MAX_CLAUDE` → `error` frame + close `4429` (client stops, no retry). yes → get-or-start the `ClaudeSession` from the in-daemon registry (resume the Agent SDK via `claude_session_id` if seen before), `attach(ws)` |
 | WS close | **detach** — the SDK query loop keeps running for the next reattach. Never stop here. Several clients may be attached at once (phone + desktop) and **every attached client receives every frame**; `detach(ws)` removes only that socket |
 | `DELETE /sessions/:id` | `ClaudeSession.stop(4404)` (abort the SDK, close every attached socket) + remove rows |
-| `stop()` | Closes every attached socket so no client keeps talking to a dead session: `1012` (default — idle reaper, Mirror takeover; the client retries and resumes), `4404` (session deleted; client stops), `4404` also for a worktree missing (4410 would make the client retry) |
+| `stop()` | Closes every attached socket so no client keeps talking to a dead session: `1012` (default — idle reaper, Mirror takeover; the client retries and resumes), `4404` (session deleted; client stops), `4404` also for a worktree missing (4410 would make the client retry), `1000` when the SDK `init` reports a model API key instead of the subscription (`apiKeySource` not `none`; an `error` frame first, row set `stale`, run step fails; client stops; [ADR 0037](../decisions/0037-subscription-only-no-model-api-keys.md)) |
 
 Durability differs from tmux: the loop lives **in the daemon process**, not a
 detached server process. Reconnect within the daemon's lifetime re-attaches the
@@ -336,7 +336,8 @@ WS control-frame ping/pong, same as the terminal (server 15 s heartbeat; client
 
 ## Gotchas
 
-- WS close = **detach**, never stop. Stopping is only `DELETE /sessions/:id`.
+- WS close = **detach**, never stop. The client stops a session only with `DELETE /sessions/:id`;
+  the daemon also stops one itself (idle reaper, crash, and a model API key at `init`, close `1000`).
 - The `id` is the **stable** sessions-row id; reuse it across reconnects (a new id
   starts a fresh SDK session and orphans the old one).
 - `delta` frames are transient (not persisted); the finalized `assistant` frame is

@@ -32,7 +32,7 @@ type PromptBody = {
   always_apply?: boolean;
 };
 
-export function registerPromptRoutes(app: FastifyInstance, db: DB, improve: ImproveFn = (text, cwd, mode) => improvePrompt(text, cwd, undefined, mode)): void {
+export function registerPromptRoutes(app: FastifyInstance, db: DB, improve: ImproveFn = (text, cwd, mode) => improvePrompt(text, cwd, undefined, mode, db)): void {
   // Create. project_id null = global; if set it must exist.
   app.post("/prompts", async (req, reply) => {
     const { title, body, tags, project_id, vars_json, always_apply } = (req.body ?? {}) as PromptBody;
