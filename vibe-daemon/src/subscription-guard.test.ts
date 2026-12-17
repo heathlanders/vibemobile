@@ -2,6 +2,9 @@
 // SDK queries (titler, prompt-improve, verify reviewers). Fake query functions; no real CLI, no spend.
 
 import test from "node:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { openDb } from "./db.js";
 import { accountProblem, blockedKeySource, checkAccount, guardQuery, guardedOneShot, API_KEY_ALERT_TARGET } from "./subscription-guard.js";
@@ -209,7 +212,7 @@ test("guardedOneShot: a timeout during the account check is not reported as a fi
 
 test("verify reviewers run on the scrubbed env", async () => {
   await withKeys(async () => {
-    const env = reviewerOptions({ worktree: "/tmp/w", projectPath: "/tmp/p" }, "sys", {}, 1, new AbortController()).env as NodeJS.ProcessEnv;
+    const env = reviewerOptions({ worktree: mkdtempSync(join(tmpdir(), "w-")), projectPath: mkdtempSync(join(tmpdir(), "p-")) }, "sys", {}, 1, new AbortController()).env as NodeJS.ProcessEnv;
     for (const k of MODEL_KEY_VARS) assert.equal(env[k], undefined, k);
     assert.equal(env.PATH, process.env.PATH);
   });
