@@ -237,19 +237,24 @@ engine routing — and the daemon never auto-fetches; it degrades to a single
 
 ```json
 { "models": [ { "id": "claude-opus-4-8", "label": "Opus 4.8", "provider": "anthropic" },
-              { "id": "gpt-4o", "label": "GPT-4o", "provider": "openai" } ] }
+              { "id": "ollama:llama3:8b", "label": "llama3:8b", "provider": "ollama" } ] }
 ```
 
 **Native providers + discovery (ADR 0016).** In direct mode the list also holds
 every configured native provider's models, discovered live and namespaced
-`provider:model` (`openai:gpt-5`, `google:gemini-2.5-pro`, `ollama:llama3:8b`).
+`provider:model` (`ollama:llama3:8b`). Since ADR 0037 (subscription only) that is
+**Ollama only** (`VIBE_OLLAMA_URL` set): providers that need an API key (OpenAI,
+Google, xAI, Mistral, DeepSeek, Groq, OpenRouter) are never configured, probed or
+listed, even with their key in the daemon's env, and a session on one (a stored
+`openai:…` id, or an operator entry whose `provider` is one of them) ends its turn
+with an `error` frame ("disabled: it bills an API key") without calling the provider.
 Entries may carry optional hints from the operator models file
-(`~/.config/vibe-daemon/models.json`) or OpenRouter: `price` (`{in,out}` USD per
-1M tokens), `context` (tokens), `tags` (strings).
+(`~/.config/vibe-daemon/models.json`): `price` (`{in,out}` USD per 1M tokens),
+`context` (tokens), `tags` (strings).
 
 ```json
-{ "id": "openai:gpt-5", "label": "gpt-5", "provider": "openai",
-  "price": { "in": 1.25, "out": 10 }, "context": 400000, "tags": ["coding"] }
+{ "id": "ollama:qwen2.5-coder:14b", "label": "qwen2.5-coder:14b", "provider": "ollama",
+  "context": 32768, "tags": ["coding", "local"] }
 ```
 
 ## GET /projects
