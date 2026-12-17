@@ -93,12 +93,13 @@ Notes:
   an unmapped guild returns `unknown_guild`.
 - `triage` runs a local Ollama call (ADR 0034 §5): plain `POST ${VIBE_OLLAMA_URL}/api/chat`,
   `stream:false`, no `tools`, `format` = the verdict JSON schema, a string system prompt that
-  frames the post and candidates as untrusted data, `keep_alive` 1 m, 20 s timeout, one call
+  frames the post and candidates as untrusted data, `keep_alive` 1 m, 45 s timeout (ADR 0036), one call
   in flight (excess returns `busy`), 10 calls/min across all connections. Model:
   `VIBE_TRIAGE_MODEL`, default `qwen3.5:9b`. Output is validated (title ≤120, summary ≤1000,
   `missing` ≤5 short strings); a `ref` that is not one of the candidates shown downgrades the
   verdict to `new`; `matches` also needs that ticket to be open (non-terminal) and `done`
-  closed (terminal), else the verdict becomes `new` with `ref` null. Unset `VIBE_OLLAMA_URL`, an HTTP error, a timeout or invalid output all
+  closed (terminal), else the verdict becomes `new` with `ref` null. An empty summary is
+  replaced by the post's first three non-empty lines, cleaned (300 chars max). Unset `VIBE_OLLAMA_URL`, an HTTP error, a timeout or invalid output all
   return `triage_unavailable`. Candidates: FTS keyword pre-filter over the project's open
   tickets and those closed in the last 90 days, top 8, sent as number/title/summary/state
   only. Titles and summaries from the model are cleaned like those at `ticket.create`
@@ -360,9 +361,10 @@ Pinned by step B2 (`vibe-discord/`), where the protocol above is silent.
   1 s to 60 s jittered backoff), control (requests from Discord events and the close flow) and
   mirror (`event.append` only), plus one `attachment.put` connection at a time. Two concurrent
   uploads do not fit: 3 long-lived connections leave 1 slot.
-- **Timeouts.** Requests time out after 10 s; `triage` after 30 s (the daemon's Ollama call may
-  take 20 s). A triage timeout, `triage_unavailable`, `busy` and `rate_limited` all offer
-  "Create untriaged".
+- **Timeouts.** Requests time out after 10 s; `triage` after 60 s (the daemon's Ollama call may
+  take 45 s). A triage timeout, `triage_unavailable`, `busy` and `rate_limited` all offer
+  "Create untriaged", with the post's first three non-empty lines as the summary (also used
+  when triage returns an empty summary).
 - **Guild gate.** `server.lookup` runs for every server the bot is in at start and again on every
   control and stream (re)connect for servers not yet allowed; while the daemon is unreachable it
   is retried with backoff (1 s to 60 s). `unknown` or any `unknown_guild` leaves the server.

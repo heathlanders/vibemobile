@@ -8,7 +8,7 @@ import { z } from "zod";
 import type { DB } from "./db.js";
 import { cleanText, ftsQuery, TERMINAL, TYPES, type State, type TicketType } from "./tickets.js";
 
-// ADR 0034 said 20 s; a cold load of qwen3.5:9b from disk took 34 s on the box (76 T2 spike),
+// ADR 0036 (was 20 s in ADR 0034): a cold load of qwen3.5:9b from disk took 34 s on the box (76 T2 spike),
 // so the first post after an idle minute always came back untriaged with no summary.
 export const TRIAGE_TIMEOUT_MS = 45_000;
 const CANDIDATES = 8;

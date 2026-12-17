@@ -15,8 +15,8 @@ Date: 2026-12-17. Proposal: [76](../proposals/76-ticket-trail-and-review.md) T2.
   triaged tickets were mostly copy changes and `update` fitted most of them.
 
 ## Fix
-- Daemon timeout 20 s → 45 s (bot waits 60 s). Still bounded and one call in flight; the gap
-  from ADR 0034 §5 is deliberate and recorded here.
+- Daemon timeout 20 s → 45 s (bot waits 60 s). Still bounded and one call in flight; recorded
+  in [ADR 0036](../decisions/0036-triage-timeout-cold-load.md), superseding ADR 0034 §5's 20 s.
 - Prompt defines the three types and asks for a non-empty summary.
 - Fallback summary from the post's first three non-empty lines (cleaned, 300 chars) when triage
   returns none (daemon) or is unavailable (bot).
