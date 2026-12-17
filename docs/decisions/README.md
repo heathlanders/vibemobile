@@ -40,6 +40,6 @@ Status: `Accepted` until superseded.
 | 0033 | [Inbox and push targets](0033-inbox-and-push-targets.md) | Proposed |
 | 0034 | [vibe-discord talks to the daemon over a dedicated Unix socket](0034-vibe-discord-daemon-socket.md) | Proposed |
 | 0035 | [Approve everything setting](0035-approve-everything-setting.md) | Accepted |
-| 0036 | [Triage timeout covers a cold model load](0036-triage-timeout-cold-load.md) | Proposed |
+| 0036 | [Triage timeout covers a cold model load](0036-triage-timeout-cold-load.md) | Accepted |
 
 New decision? Copy the shape of an existing ADR, bump the number, add a row.
