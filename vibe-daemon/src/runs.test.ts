@@ -618,6 +618,17 @@ test("a deferral carries the governor's reason; a changed reason is logged and a
   assert.match(notices()[1].text, /swap 80% used/);
   assert.equal(deferred().length, 2);
   assert.ok(s.db.prepare("SELECT 1 FROM inbox WHERE kind = 'run_stalled' AND done_at IS NULL").get(), "the new reason did not restart the 10 minute clock");
+
+  // Two limits taking turns: each reason is announced once per wait, not on every flip.
+  s.ctl.reason = "plan 5-hour window 93% (resets 14:00 UTC)";
+  await startReadySteps(s.db, rid);
+  s.ctl.reason = "swap 80% used (limit 50%) and moving 500 pages/s (limit 100)";
+  await startReadySteps(s.db, rid);
+  assert.equal(notices().length, 2, "a reason seen earlier in this wait is not announced again");
+  assert.equal(deferred().length, 2, "nor logged again");
+  s.ctl.reason = "swap 88.6% used (limit 50%) and moving 1284 pages/s (limit 100)";
+  await startReadySteps(s.db, rid);
+  assert.equal(notices().length, 2, "the same reason with new readings is not announced again");
 });
 
 test("a spawn refused with 429 (session cap) is announced once, not on every retry", async () => {
