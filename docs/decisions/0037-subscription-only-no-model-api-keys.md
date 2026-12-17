@@ -22,9 +22,11 @@ login (`~/.claude/.credentials.json`, a file, not env). Two guards enforce it, p
    (chat sessions and run workers, including a worker's own env, verify reviewers, the titler,
    prompt-improve) and the tmux server and clients behind terminals (`tmux.ts`; `ensureGlobals()`
    also drops them from an already running tmux server). `CLAUDE_CODE_OAUTH_TOKEN` is kept: it is a
-   subscription token, not an API key. In the owner's gateway mode (`VIBE_GATEWAY_URL` set, ADR 0007)
-   the gateway's loopback `ANTHROPIC_BASE_URL` and its shared-secret `ANTHROPIC_AUTH_TOKEN` are kept;
-   provider keys live only in the gateway's own config.
+   subscription token, not an API key. The scrub removes these whatever the mode. In the owner's
+   gateway mode (`VIBE_GATEWAY_URL` set, ADR 0007) `sessionEnv()` then sets only the gateway's own
+   values (`VIBE_GATEWAY_URL` as `ANTHROPIC_BASE_URL`, `VIBE_GATEWAY_TOKEN` or its default as
+   `ANTHROPIC_AUTH_TOKEN`), never ones from the daemon's env; terminals get neither. Provider keys
+   live only in the gateway's own config.
 2. **Kill switch.** Every SDK query's `system/init` frame carries `apiKeySource`. Anything but
    `"none"` stops the query before a turn uses it (`subscription-guard.ts`): a chat session or worker
    is aborted, leaves the registry (a run step fails), its row goes `stale` and clients get close

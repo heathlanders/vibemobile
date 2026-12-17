@@ -64,8 +64,7 @@ export function realTmux(socket = process.env.VIBE_TMUX_SOCKET ?? "vibe"): Tmux 
     async ensureGlobals() {
       await tmux(["set-option", "-g", "history-limit", "10000"]);
       await tmux(["setw", "-g", "aggressive-resize", "on"]);
-      const drop = process.env.VIBE_GATEWAY_URL ? MODEL_KEY_VARS : [...MODEL_KEY_VARS, "ANTHROPIC_BASE_URL"];
-      for (const k of drop) await tmux(["set-environment", "-g", "-u", k]);
+      for (const k of [...MODEL_KEY_VARS, "ANTHROPIC_BASE_URL"]) await tmux(["set-environment", "-g", "-u", k]);
     },
 
     async createSession(id, cwd, command) {

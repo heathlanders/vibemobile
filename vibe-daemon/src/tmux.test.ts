@@ -92,10 +92,16 @@ test("tmux terminals start without model API keys", { skip: !tmuxInstalled }, as
   });
   const name = "OPENAI_API_KEY";
   const saved = process.env[name];
+  const savedGw = process.env.VIBE_GATEWAY_URL;
+  const savedTok = process.env.ANTHROPIC_AUTH_TOKEN;
   process.env[name] = "fake-value";
+  // Gateway mode must not let the daemon env's own token into a terminal either.
+  process.env.VIBE_GATEWAY_URL = "http://127.0.0.1:4000";
+  process.env.ANTHROPIC_AUTH_TOKEN = "fake-value";
   try {
     await realTmux(fresh).createSession("s_keys", "/tmp");
     assert.equal(await globalVar(fresh, name), "(unset)", "a server forked by the daemon never had the key");
+    assert.equal(await globalVar(fresh, "ANTHROPIC_AUTH_TOKEN"), "(unset)", "nor the token, in gateway mode");
     assert.equal(await globalVar(fresh, "PATH"), `PATH=${process.env.PATH}`, "the rest of the env is kept");
 
     // A server started before this change, keys and all.
@@ -104,8 +110,10 @@ test("tmux terminals start without model API keys", { skip: !tmuxInstalled }, as
     await realTmux(old).ensureGlobals();
     assert.ok(["(unset)", `-${name}`].includes(await globalVar(old, name)), "dropped from the running server's global env");
   } finally {
-    if (saved === undefined) delete process.env[name];
-    else process.env[name] = saved;
+    for (const [k, v] of [[name, saved], ["VIBE_GATEWAY_URL", savedGw], ["ANTHROPIC_AUTH_TOKEN", savedTok]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 });
 

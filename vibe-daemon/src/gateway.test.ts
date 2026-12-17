@@ -109,13 +109,20 @@ test("sessionEnv strips model keys from process.env and from a worker's own env"
   });
 });
 
-test("gateway mode keeps the gateway's base URL and token, still strips every other key", () => {
-  withEnv({ ...KEYS, VIBE_GATEWAY_URL: "http://127.0.0.1:4000", VIBE_GATEWAY_TOKEN: "gw-secret" }, () => {
-    const env = sessionEnv();
+test("gateway mode: sessions get only the gateway's own URL and token, never the daemon env's", () => {
+  // The daemon's env holds a real token and another base URL; neither may survive.
+  withEnv({ ...KEYS, ANTHROPIC_BASE_URL: "https://elsewhere.example", VIBE_GATEWAY_URL: "http://127.0.0.1:4000", VIBE_GATEWAY_TOKEN: "gw-secret" }, () => {
+    const env = sessionEnv({ ANTHROPIC_AUTH_TOKEN: "fake-value" });
     assert.equal(env.ANTHROPIC_BASE_URL, "http://127.0.0.1:4000");
     assert.equal(env.ANTHROPIC_AUTH_TOKEN, "gw-secret");
     assert.equal(env.VIBE_GATEWAY_URL, "http://127.0.0.1:4000");
     for (const k of MODEL_KEY_VARS.filter((k) => k !== "ANTHROPIC_AUTH_TOKEN")) assert.equal(env[k], undefined, k);
+    // Terminals scrub process.env directly: nothing survives, gateway mode or not.
+    const raw = scrubModelKeys(process.env);
+    for (const k of [...MODEL_KEY_VARS, "ANTHROPIC_BASE_URL"]) assert.equal(raw[k], undefined, k);
+  });
+  withEnv({ VIBE_GATEWAY_URL: "http://127.0.0.1:4000", VIBE_GATEWAY_TOKEN: undefined, ANTHROPIC_AUTH_TOKEN: "fake-value" }, () => {
+    assert.equal(sessionEnv().ANTHROPIC_AUTH_TOKEN, "vibe-gateway", "the gateway default, not the daemon env's token");
   });
 });
 

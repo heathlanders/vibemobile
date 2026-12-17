@@ -55,14 +55,11 @@ export const MODEL_KEY_VARS: readonly string[] = [
   "TOGETHER_API_KEY",
 ];
 
-// A copy of `env` without model API keys. ANTHROPIC_BASE_URL goes too, except in the owner's
-// gateway mode (VIBE_GATEWAY_URL set), where it and ANTHROPIC_AUTH_TOKEN are the gateway's own
-// loopback URL and shared secret, set by gatewayEnv() and kept.
+// A copy of `env` without model API keys or ANTHROPIC_BASE_URL, always. The owner's gateway mode
+// (ADR 0007) re-adds only its own loopback URL and shared secret afterwards, in sessionEnv().
 export function scrubModelKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = { ...env };
-  const gateway = !!process.env.VIBE_GATEWAY_URL;
-  for (const k of MODEL_KEY_VARS) if (!(gateway && k === "ANTHROPIC_AUTH_TOKEN")) delete out[k];
-  if (!gateway) delete out.ANTHROPIC_BASE_URL;
+  for (const k of [...MODEL_KEY_VARS, "ANTHROPIC_BASE_URL"]) delete out[k];
   return out;
 }
 
@@ -76,7 +73,9 @@ export function scrubModelKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 // the loader or git (PATH, LD_*, ANTHROPIC_*, ...) is dropped here even if a setting got past validation.
 export function sessionEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const safe = Object.fromEntries(Object.entries(extra ?? {}).filter(([k]) => k === "VIBE_PORT_BASE" || envNameError(k) === null));
-  return { ...scrubModelKeys({ ...(gatewayEnv() ?? process.env), ...safe }), CLAUDE_CODE_HARBOR_KITE: "0" };
+  const gw = gatewayEnv();
+  const viaGateway = gw ? { ANTHROPIC_BASE_URL: gw.ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN: gw.ANTHROPIC_AUTH_TOKEN } : {};
+  return { ...scrubModelKeys({ ...process.env, ...safe }), ...viaGateway, CLAUDE_CODE_HARBOR_KITE: "0" };
 }
 
 // price (USD/1M tokens), context (tokens) and tags ("coding", "fast", "cheap", …)
