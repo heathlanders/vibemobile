@@ -57,6 +57,8 @@ The first week on a real server (one collaborator, 11 tickets) showed four gaps:
   summary and a sensible type for a bug, a feature and an update sample. Deploy = daemon restart.
 
 ### T3 — Project-management review (doc only)
+- **2026-12-17: folded into [79 U1b](79-ui-overhaul.md)**: prior-art check done there; recommended
+  fields: priority + daemon-filled links, `type` as the only label. Owner decides there.
 - Prior-art check (Linear, GitHub Projects, Jira; minimal setups for a 1–3 person team) via the
   `researcher` subagent. Recommend the smallest field set (candidates: priority, due date,
   labels, size, assignee, links to build session / Task / commits) and where each is set

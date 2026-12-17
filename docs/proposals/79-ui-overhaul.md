@@ -34,6 +34,9 @@ O4 rather than replacing it.
 - **U1 information architecture:** fold Projects into the Workspace sidebar (Tasks, settings,
   Discord admin, tickets, notes per project); hide closed sessions behind "Old sessions";
   Discord admin reachable on the phone. Owner reviews a wireframe before code.
+- **U1b Inbox and project management:** see below. Owner, 2026-12-17: the Inbox hurts most;
+  design now (in parallel with 78 O5), build after O5 through the loop; phone and desktop
+  designed equally. Folds in 76 T3 (ticket fields) so tickets and the Inbox are designed once.
 - **U2 design pass:** visual system (spacing, type, color, density for desktop vs phone),
   consistent empty/loading/error states. Mockups for owner sign-off.
 - **U3 ticket view** = 76 T4 (list + detail, T3 fields).
@@ -41,7 +44,69 @@ O4 rather than replacing it.
 - **U5 performance pass:** fix whatever U0 shows (lists virtualized, rebuild scope, socket
   traffic), measured before/after.
 
+## U1b — Inbox and project management
+
+**Problem (owner, 2026-12-17):** the Inbox is "one giant list"; managing projects is a hassle; items
+carry too little information.
+
+**Today (live DB, 2026-12-17, counts only):** 60 open rows, 44 unread; 41 of them in one project.
+By kind: `ticket_reply` 23, `done` 23, `ticket_awaiting_approval` 8, the rest 1–2 each. About 10
+need a decision; the rest is FYI. One open row has stacked 782 times. Rows are grouped by project
+and sorted newest first (`app/lib/features/inbox/domain/inbox_item.dart:96`); ticket and other
+non-session rows show only the kind phrase, no title (`inbox_view.dart:55`). Actions: Done,
+Snooze 1 h / tomorrow. No filters, no sections, no bulk action. The daemon already supports
+`GET /inbox?state=&project=` and ticket search; the app uses neither.
+
+**What exists (researcher, 2026-12-17; links in the session record):** Claude Code agent view and
+Claude Projects overview group by **state** (ready for review / needs input / working / completed),
+with project as a toggle or filter, a one-line summary per row and a peek to answer in place.
+Linear Inbox splits Priority from Other, with keyboard and swipe triage; GitHub notifications group
+by repo or date with a few filters and Done. Orchestrator.inc lanes (already copied for Runs, 78
+O4). Height shut down 2025-09. Saved filters and many splits (GitHub, Superhuman) are overkill for
+one owner.
+
+**Diagnosis:** grouping by project already shipped and did not help. The cause is volume (FYI rows
+beside blocking ones) and rows without content.
+
+**Proposed design:**
+- **Sections by state**, top to bottom: **Needs you** (blocking: permission/question/cli_*,
+  merge_ready/bounced, budget_paused, verify_failed, limit_*, ticket_awaiting_approval,
+  ticket_still_broken, system_alert; permissions first, then oldest first) · **Review** (task_review,
+  done, tickets ready for review) · **FYI** (replies, confirmed, auto-closed, usage, headroom;
+  collapsed, one "Clear all") · **Working** (running sessions and runs, one expandable count line).
+  Snoozed hidden behind a count. One toggle: by state / by project. Reuse the Runs lane vocabulary
+  (`laneOf`), no third lane system.
+- **Rows:** line 1 icon + the target's title; line 2 project chip, kind-specific context, age.
+  Ticket: `#N`, type, author, first line of summary. Merge: branch, diffstat, test result. Run
+  checkpoint / verify failed: step and reviewer reason. Budget pause: spent / cap. Session: the
+  question or tool name. Needs `GET /inbox` to join the target's title and one-line context
+  (ADR 0033 keeps rows themselves text-free; push stays content-free).
+- **Filters:** project (multi-select) and section. Nothing saved.
+- **Actions:** the primary action inline (Approve / Answer / Raise / Merge), plus Done, Snooze,
+  Open; items still auto-resolve with their target.
+- **Phone:** one column; swipe right Done, left Snooze; tap opens a bottom-sheet peek with actions.
+- **Desktop:** list left, detail right; J/K move, E done, H snooze, Enter open, Space peek.
+- **Project page** (with U1's sidebar): per project, its open Needs-you count, tickets by state,
+  active runs, last activity. No project navigation inside the Inbox.
+- **Ticket fields (76 T3):** add **priority** (none / urgent / high / normal; owner sets it in the
+  app, Discord shows it read-only; a collaborator can only request urgent, which raises the
+  existing `ticket_urgent` kind for the owner to confirm) and **links** filled by the daemon
+  (build sessions via a new link table, Task via `task_id`, merge/commits from the merge queue).
+  `type` stays the only label. Skip due date, size, assignee (Q12 already rules out assignees).
+
+**Skip:** saved filters, splits, phone multi-select, labels, pinning.
+
+**Steps:** (a) wireframes for phone and desktop → owner sign-off; (b) daemon: `GET /inbox` joins
+title + context, `priority` column, ticket link table, `ticket_urgent` producer; (c) app: sections,
+rows, filters, actions, swipe/keys; (d) project page. Each a run after 78 O5. Acceptance: widget
+tests per section and row kind; owner checks on phone and Windows; open Needs-you rows readable
+without opening any target.
+
+**Open for the owner:** (1) Does the section split match how you triage? (2) Should `done`
+("a session finished") stay in Review or move to FYI? (3) Priority values as above, or add Low?
+(4) Keep the stacked 782-count row behaviour, or cap and roll it up?
+
 ## Decisions for the owner
 1. Wireframes/mockups before code for U1–U2 (recommended) or iterate in the app?
-2. Desktop-first or phone-first layout for the new IA?
+2. Desktop-first or phone-first layout for the new IA? **Decided 2026-12-17: both equally.**
 3. Keep the current theme or a new look?
