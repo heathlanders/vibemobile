@@ -80,23 +80,23 @@ void main() {
     await tester.pump();
     await tester.tap(rail('Search'));
     await tester.pump();
-    expect(selected(tester), 6);
+    expect(selected(tester), 4);
 
     await mouse(tester, kBackMouseButton);
-    expect(selected(tester), 5);
+    expect(selected(tester), 3);
     expect(find.byType(PromptListScreen), findsOneWidget);
     await mouse(tester, kBackMouseButton);
     expect(selected(tester), 0);
     await mouse(tester, kBackMouseButton); // history exhausted: no-op
     expect(selected(tester), 0);
     await mouse(tester, kForwardMouseButton);
-    expect(selected(tester), 5);
+    expect(selected(tester), 3);
 
     // A new selection clears the forward stack.
     await tester.tap(rail('Settings'));
     await tester.pump();
     await mouse(tester, kForwardMouseButton);
-    expect(selected(tester), 9);
+    expect(selected(tester), 7);
     await drain(tester);
   });
 
@@ -112,7 +112,7 @@ void main() {
     await mouse(tester, kBackMouseButton);
     await tester.pumpAndSettle();
     expect(find.text('pushed'), findsNothing);
-    expect(selected(tester), 5); // shell untouched
+    expect(selected(tester), 3); // shell untouched
 
     await mouse(tester, kBackMouseButton);
     expect(selected(tester), 0);

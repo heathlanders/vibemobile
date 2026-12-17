@@ -6,14 +6,27 @@ import '../../../core/widgets.dart';
 import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
 
+/// A page the palette can open besides sessions (e.g. Multi-chat, off the rail since 79 U1).
+class PaletteCommand {
+  const PaletteCommand(this.label, this.icon, this.run);
+  final String label;
+  final IconData icon;
+  final VoidCallback run;
+}
+
 /// Ctrl+K quick-open (ADR 0015): type to filter every openable session across
-/// projects (same matcher as session search); Enter or click returns it.
-Future<Session?> showCommandPalette(BuildContext context, Creds creds) =>
-    showDialog<Session>(context: context, builder: (_) => _CommandPalette(creds: creds));
+/// projects (same matcher as session search) and the [commands] (by label, listed
+/// first); Enter or click returns the session, or runs the command and returns null.
+Future<Session?> showCommandPalette(BuildContext context, Creds creds, {List<PaletteCommand> commands = const []}) async {
+  final picked = await showDialog<Object>(context: context, builder: (_) => _CommandPalette(creds: creds, commands: commands));
+  if (picked is PaletteCommand) picked.run();
+  return picked is Session ? picked : null;
+}
 
 class _CommandPalette extends StatefulWidget {
-  const _CommandPalette({required this.creds});
+  const _CommandPalette({required this.creds, required this.commands});
   final Creds creds;
+  final List<PaletteCommand> commands;
 
   @override
   State<_CommandPalette> createState() => _CommandPaletteState();
@@ -41,8 +54,12 @@ class _CommandPaletteState extends State<_CommandPalette> {
           future: _future,
           builder: (context, snap) {
             final (sessions, names) = snap.data ?? (const <Session>[], const <String, String>{});
-            final hits =
-                sessions.where((s) => sessionMatches(s, names[s.projectId] ?? s.projectId, _query)).toList();
+            final q = _query.trim().toLowerCase();
+            final commands = [for (final c in widget.commands) if (c.label.toLowerCase().contains(q)) c];
+            final hits = <Object>[
+              ...commands,
+              ...sessions.where((s) => sessionMatches(s, names[s.projectId] ?? s.projectId, _query)),
+            ];
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -61,14 +78,25 @@ class _CommandPaletteState extends State<_CommandPalette> {
                 const Divider(height: 1),
                 Flexible(
                   child: switch (snap) {
-                    AsyncSnapshot(hasError: true) => ErrorBody(message: '${snap.error}'),
-                    AsyncSnapshot(hasData: false) => const SkeletonList(rows: 4),
+                    AsyncSnapshot(hasError: true) when commands.isEmpty => ErrorBody(message: '${snap.error}'),
+                    AsyncSnapshot(hasData: false, hasError: false) when commands.isEmpty => const SkeletonList(rows: 4),
                     _ when hits.isEmpty => const EmptyState(icon: Icons.search_off_outlined, title: 'No matches'),
                     _ => ListView.builder(
                         shrinkWrap: true,
                         itemCount: hits.length,
                         itemBuilder: (context, i) {
-                          final s = hits[i];
+                          final h = hits[i];
+                          if (h is PaletteCommand) {
+                            return ListTile(
+                              dense: true,
+                              selected: i == 0,
+                              leading: Icon(h.icon),
+                              title: Text(h.label),
+                              subtitle: const Text('Page'),
+                              onTap: () => Navigator.pop(context, h),
+                            );
+                          }
+                          final s = h as Session;
                           return ListTile(
                             dense: true,
                             selected: i == 0, // what Enter opens

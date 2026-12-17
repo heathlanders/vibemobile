@@ -36,7 +36,7 @@ export function gatewayEnv(): NodeJS.ProcessEnv | undefined {
   };
 }
 
-// Model API credentials a child process must never see (ADR 0037, security.md #44): nothing the
+// Model API credentials a child process must never see (ADR 0037, security.md #45): nothing the
 // daemon starts may bill an API key; model work runs on the Claude subscription, i.e. the CLI's
 // own OAuth login in ~/.claude, which is a file and not in env. CLAUDE_CODE_OAUTH_TOKEN is kept:
 // it is a subscription token (`claude setup-token`), not an API key.

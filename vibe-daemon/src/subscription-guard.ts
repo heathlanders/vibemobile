@@ -1,4 +1,4 @@
-// Kill switch for model API billing (ADR 0037, security.md #44). Owner rule: nothing the daemon
+// Kill switch for model API billing (ADR 0037, security.md #45). Owner rule: nothing the daemon
 // starts may bill a model API key; all model work runs on the Claude subscription. The env scrub
 // (gateway.ts scrubModelKeys) is the first guard; this is the second. Every SDK query's
 // system/init frame carries `apiKeySource`, and anything but the subscription value stops the query.

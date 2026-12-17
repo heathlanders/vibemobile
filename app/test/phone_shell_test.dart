@@ -203,6 +203,55 @@ void main() {
     }
   });
 
+  // Proposal 79 U1: Home uses the Workspace's project and session menus and folders.
+  const projectItems = ['Overview', 'Tasks', 'Tickets', 'Notes', 'Files', 'Settings', 'Discord admin', 'New', 'Clean up old sessions'];
+  const sessionItems = ['Open', 'Rename', 'Edit tags', 'Copy session ID', 'Stop', 'Delete'];
+  void expectMenu(List<String> items) {
+    for (final i in items) {
+      expect(find.widgetWithText(MenuItemButton, i).evaluate().isNotEmpty || find.widgetWithText(SubmenuButton, i).evaluate().isNotEmpty,
+          isTrue,
+          reason: '"$i" in the menu');
+    }
+  }
+
+  testWidgets('Home: long-press and ⋮ on a project open the Workspace project menu', (tester) async {
+    await pumpShell(tester);
+    await tester.longPress(find.byTooltip('docs-site'));
+    await load(tester);
+    expectMenu(projectItems);
+    expect(find.text('Agent CLI'), findsNothing, reason: 'submenu closed');
+    await tester.tapAt(const Offset(5, 5)); // outside: closes it
+    await load(tester);
+    expect(find.widgetWithText(MenuItemButton, 'Overview'), findsNothing);
+
+    await tester.tap(find.byTooltip('Project actions'));
+    await load(tester);
+    expectMenu(projectItems);
+    await tester.tap(find.text('New'));
+    await load(tester);
+    expectMenu(['Claude', 'Isolated Claude (worktree)', 'Terminal', 'From template…']);
+  });
+
+  testWidgets('Home: live sessions only, the rest in Archived; long-press a session for its menu', (tester) async {
+    await pumpShell(tester);
+    expect(find.text('Login flow'), findsOneWidget);
+    expect(find.text('Old idea'), findsNothing);
+    expect(find.text('Archived sessions (1)'), findsOneWidget);
+    await tester.tap(find.text('Archived sessions (1)'));
+    await load(tester);
+    expect(find.text('Old idea'), findsOneWidget);
+
+    await tester.longPress(find.text('Login flow'));
+    await load(tester);
+    expectMenu(sessionItems);
+    expect(find.text('Open in new split'), findsNothing, reason: 'desktop-only item');
+    await tester.tapAt(const Offset(5, 5));
+    await load(tester);
+    await tester.tap(find.byTooltip('Session actions').first);
+    await load(tester);
+    expectMenu(sessionItems);
+  });
+
   testWidgets('empty content shows the hint once the panel is closed', (tester) async {
     await pumpShell(tester);
     await tester.tapAt(const Offset(412 - 20, 400));

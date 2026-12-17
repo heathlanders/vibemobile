@@ -10,16 +10,16 @@ import '../../chat/presentation/chat_screen.dart';
 import '../../inbox/data/inbox_notifier.dart';
 import '../../inbox/domain/inbox_item.dart';
 import '../../inbox/presentation/inbox_nav.dart';
-import '../../notes/presentation/notes_panel.dart';
-import '../../tickets/presentation/ticket_list_panel.dart';
 import '../../chat/presentation/file_browser_screen.dart';
 import '../../projects/presentation/new_project_screen.dart';
+import '../../projects/presentation/project_page.dart';
 import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
 import '../../sessions/presentation/model_picker.dart';
 import '../../sessions/presentation/session_search_screen.dart';
 import '../../terminal/presentation/terminal_screen.dart';
 import '../../usage/presentation/usage_screen.dart';
+import '../../workspace/presentation/project_menus.dart';
 import '../data/phone_prefs.dart';
 import 'phone_panel.dart';
 import 'you_screen.dart';
@@ -199,6 +199,35 @@ class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProvid
     }
   }
 
+  /// The Workspace's project menu (proposal 79 U1); New starts the session in that project.
+  ProjectMenuHost get _projectHost => ProjectMenuHost(
+        creds: widget.creds,
+        api: _api,
+        presets: _presets,
+        create: (p, kind, {String? preset, bool worktree = false}) {
+          _select(p.id);
+          _create(kind, preset: preset, worktree: worktree);
+        },
+        overview: (p) => openProjectPage(context, widget.creds, p, onOpenSession: (s) {
+          Navigator.of(context).pop();
+          _openSession(s);
+        }, onOpenArchivedSessions: (p) {
+          Navigator.of(context).pop(); // the panel holds the folder
+          _select(p.id);
+        }),
+        files: (p) => openProjectFiles(context, widget.creds, p),
+        changed: _fetch,
+      );
+
+  List<Widget> _sessionItems(Session s) => sessionMenuItems(
+        context,
+        s,
+        api: _api,
+        onOpen: _openSession,
+        onChanged: _fetch,
+        onDeleted: (s) => _closeSession(s.id),
+      );
+
   Future<void> _newProject() async {
     final project = await Navigator.of(context).push<Project>(sharedAxisRoute(NewProjectScreen(creds: widget.creds)));
     if (project == null || !mounted) return;
@@ -296,16 +325,14 @@ class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProvid
                             error: _error,
                             selected: _selected,
                             titles: _titles,
-                            presets: _presets,
                             activeSessionId: _session?.id,
                             onSelect: _select,
                             onOpen: _openSession,
                             onOpenItem: _openInboxItem,
                             onCreate: _create,
                             onNewProject: _newProject,
-                            onNotes: (p) => showProjectNotes(context, widget.creds, p),
-                            onTickets: (p) => showProjectTickets(context, widget.creds, p),
-                            onFiles: (p) => openProjectFiles(context, widget.creds, p),
+                            projectMenu: (p) => projectMenuItems(context, p, _projectHost),
+                            sessionMenu: _sessionItems,
                             onRefresh: _refresh,
                           ),
                         ),

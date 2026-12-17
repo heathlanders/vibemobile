@@ -19,6 +19,7 @@ import { governor, reapOneIdle } from "./governor.js";
 import { startMaintenance } from "./maintenance.js";
 import { sweepOrphans } from "./worker-db.js";
 import { startInboxMaintenance, resolveStaleOnStartup } from "./inbox.js";
+import { startTaskMergeWatch } from "./task-merge-watch.js";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT ?? 8787);
@@ -51,6 +52,7 @@ startHookSocket(db, registry); // CLI-session pushes via a Claude Code hook (ADR
 const discord = startDiscordSocket(db); // vibe-discord bot: allowlisted ticket ops, mode 600 (ADR 0034)
 const ticketAutoClose = startTicketAutoClose(db); // unconfirmed ready_for_review → done after 3 days (74 Q4)
 startInboxMaintenance(db); // wake snoozed inbox rows, purge old done ones (ADR 0033)
+startTaskMergeWatch(db); // review/ready tasks whose branch landed on origin outside the queue → done
 startMaintenance(db); // nightly event prune, vacuum, backup to VIBE_BACKUP_DIR (proposal 69 R7)
 console.log(`[vibe-daemon] listening http://${HOST}:${PORT} (localhost only)`);
 

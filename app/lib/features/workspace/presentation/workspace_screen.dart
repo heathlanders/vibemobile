@@ -15,27 +15,26 @@ import '../../chat/data/file_edits_api.dart';
 import '../../chat/presentation/changed_files_sheet.dart';
 import '../../chat/presentation/chat_screen.dart';
 import '../../dashboard/presentation/desktop_shell.dart';
-import '../../notes/presentation/notes_panel.dart';
-import '../../tickets/presentation/ticket_list_panel.dart';
 import '../../chat/presentation/file_browser_screen.dart';
 import '../../editor/presentation/code_editor_screen.dart';
 import '../../editor/presentation/editor_controller.dart';
 import '../../editor/presentation/editor_opener.dart';
 import '../../editor/window/editor_launcher.dart';
 import '../../files/data/project_files_api.dart';
+import '../../multichat/presentation/multi_chat_screen.dart';
 import '../../projects/data/git_api.dart';
+import '../../projects/presentation/new_project_screen.dart';
+import '../../projects/presentation/project_page.dart';
 import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
 import '../../sessions/presentation/model_picker.dart';
-import '../../sessions/presentation/session_actions.dart';
-import '../../tasks/data/task_api.dart';
-import '../../tasks/presentation/project_settings_dialog.dart';
-import '../../tasks/presentation/tasks_panel.dart';
-import '../../tickets/presentation/discord_admin_screen.dart';
 import '../../terminal/presentation/terminal_screen.dart';
+import '../../usage/presentation/plan_usage_meter.dart';
+import '../../usage/presentation/usage_screen.dart';
 import '../data/workspace_prefs.dart';
 import '../domain/work_tab.dart';
 import 'command_palette.dart';
+import 'project_menus.dart';
 
 /// Desktop workspace (ADR 0015, roadmap phase 1): projects + sessions on the
 /// left, sessions as tabs in the middle (optionally split in two), the active
@@ -47,8 +46,11 @@ import 'command_palette.dart';
 /// in tabs you can't see. A GlobalKey per tab lets a session move between the
 /// visible panes and the hidden stack without being rebuilt.
 class WorkspaceScreen extends StatefulWidget {
-  const WorkspaceScreen({super.key, required this.creds});
+  const WorkspaceScreen({super.key, required this.creds, this.onUsage});
   final Creds creds;
+
+  /// The sidebar's plan meter was tapped; null pushes the Usage screen.
+  final VoidCallback? onUsage;
 
   /// Open tabs cap — each one holds a live socket.
   static const maxTabs = 8;
@@ -60,7 +62,7 @@ class WorkspaceScreen extends StatefulWidget {
 class _WorkspaceScreenState extends State<WorkspaceScreen> {
   late final SessionApi _api = SessionApi(dioFor(widget.creds));
   late Future<List<Project>> _projects = _api.projects();
-  late Future<List<AgentPreset>> _presets = _api.presets().catchError((_) => <AgentPreset>[]);
+  List<AgentPreset> _presets = const [];
 
   final _tabs = <WorkTab>[];
   final _keys = <String, GlobalKey>{};
@@ -84,6 +86,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     super.initState();
     _poll;
     _lifecycle;
+    _loadPresets();
     DesktopNav.openInWorkspace = (s) {
       if (mounted) _open(s);
     };
@@ -98,11 +101,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     super.dispose();
   }
 
-  void _refreshSidebar() => setState(() {
-        _projects = _api.projects();
-        _presets = _api.presets().catchError((_) => <AgentPreset>[]);
-        _sidebarGen++;
-      });
+  void _refreshSidebar() {
+    setState(() {
+      _projects = _api.projects();
+      _sidebarGen++;
+    });
+    _loadPresets();
+  }
+
+  Future<void> _loadPresets() async {
+    final presets = await _api.presets().catchError((_) => <AgentPreset>[]);
+    if (mounted) setState(() => _presets = presets);
+  }
 
   Future<void> _restore() async {
     try {
@@ -232,46 +242,30 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     _persist();
   }
 
-  /// Sidebar right-click on a session tile.
-  Future<void> _sessionMenu(Session s, Offset at) async {
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
-    final isOpen = _tab(s.id) != null;
-    final action = await showMenu<String>(
-      context: context,
-      position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
-      items: [
-        const PopupMenuItem(value: 'split', child: Text('Open in new split')),
-        if (isOpen) const PopupMenuItem(value: 'close', child: Text('Close tab')),
-        const PopupMenuItem(value: 'rename', child: Text('Rename')),
-        const PopupMenuItem(value: 'tags', child: Text('Edit tags')),
-        const PopupMenuItem(value: 'copy', child: Text('Copy session ID')),
-        const PopupMenuDivider(),
-        PopupMenuItem(
-          value: 'kill',
-          child: Text('Kill session', style: TextStyle(color: Theme.of(context).colorScheme.error)),
-        ),
-      ],
-    );
-    if (!mounted) return;
-    switch (action) {
-      case 'split':
-        _openSplit(s);
-      case 'close':
-        _requestClose(s.id);
-      case 'rename':
-        if (await renameSession(context, _api, s)) setState(() => _sidebarGen++);
-      case 'tags':
-        if (await editSessionTags(context, _api, s)) setState(() => _sidebarGen++);
-      case 'copy':
-        await Clipboard.setData(ClipboardData(text: s.id));
-        _snack('Session ID copied');
-      case 'kill':
-        if (await killSession(context, _api, s)) {
-          _closeTab(s.id); // no-op if it wasn't open
+  /// The shared session menu (proposal 79 U1) plus the workspace's own split/close items.
+  List<Widget> _sessionItems(Session s) => sessionMenuItems(
+        context,
+        s,
+        api: _api,
+        onOpen: _open,
+        onChanged: () {
           if (mounted) setState(() => _sidebarGen++);
-        }
-    }
-  }
+        },
+        onDeleted: (s) => _closeTab(s.id), // no-op if it wasn't open
+        extra: [
+          MenuItemButton(
+            leadingIcon: const Icon(Icons.vertical_split_outlined, size: 18),
+            onPressed: () => _openSplit(s),
+            child: const Text('Open in new split'),
+          ),
+          if (_tab(s.id) != null)
+            MenuItemButton(
+              leadingIcon: const Icon(Icons.close, size: 18),
+              onPressed: () => _requestClose(s.id),
+              child: const Text('Close tab'),
+            ),
+        ],
+      );
 
   /// Drag-reorder in the tab strip. Order only — panes and active/split are
   /// keyed by id, so nothing remounts.
@@ -324,25 +318,55 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     }
   }
 
-  /// Opens a project's existing screens from its sidebar header (proposal 79 U1).
-  void _projectAction(Project p, _ProjectAction a) {
-    final creds = widget.creds;
-    switch (a) {
-      case _ProjectAction.tasks:
-        showProjectTasks(context, creds, p);
-      case _ProjectAction.settings:
-        showProjectSettings(context, TaskApi(dioFor(creds)), p, creds: creds);
-      case _ProjectAction.notes:
-        showProjectNotes(context, creds, p);
-      case _ProjectAction.tickets:
-        showProjectTickets(context, creds, p);
-      case _ProjectAction.discord:
-        Navigator.of(context).push(sharedAxisRoute(DiscordAdminScreen(creds: creds, project: p)));
-    }
+  /// The shared project menu (proposal 79 U1); files open as tabs here.
+  ProjectMenuHost get _projectHost => ProjectMenuHost(
+        creds: widget.creds,
+        api: _api,
+        presets: _presets,
+        create: _create,
+        overview: _overview,
+        files: (p) => openProjectFiles(context, widget.creds, p, onOpenFile: (api, path) {
+          Navigator.of(context).pop(); // the browser; the file opens as a tab behind it
+          _openFile(api, path);
+        }),
+        changed: () {
+          if (mounted) setState(() => _sidebarGen++);
+        },
+      );
+
+  /// The project page; a session picked there opens as a tab behind it.
+  void _overview(Project p) {
+    _scaffoldKey.currentState?.closeDrawer();
+    openProjectPage(
+      context,
+      widget.creds,
+      p,
+      onOpenSession: (s) {
+        Navigator.of(context).pop();
+        _open(s);
+      },
+      onOpenArchivedSessions: (_) => Navigator.of(context).pop(), // the sidebar holds the folder
+    );
+  }
+
+  /// '+ Project' (proposal 17): create one, then list it.
+  Future<void> _newProject() async {
+    final project = await Navigator.of(context).push<Project>(sharedAxisRoute(NewProjectScreen(creds: widget.creds)));
+    if (project != null && mounted) _refreshSidebar();
+  }
+
+  void _usage() {
+    final onUsage = widget.onUsage;
+    if (onUsage != null) return onUsage();
+    Navigator.of(context).push(sharedAxisRoute(UsageScreen(creds: widget.creds)));
   }
 
   Future<void> _palette() async {
-    final s = await showCommandPalette(context, widget.creds);
+    final s = await showCommandPalette(context, widget.creds, commands: [
+      // Off the rail since proposal 79 U1; reachable from here.
+      PaletteCommand('Multi-chat', Icons.grid_view_outlined,
+          () => Navigator.of(context).push(sharedAxisRoute(MultiChatScreen(creds: widget.creds)))),
+    ]);
     if (s != null && mounted) _open(s);
   }
 
@@ -400,22 +424,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   Widget build(BuildContext context) {
     final active = _tab(_active);
     final compact = _compact;
+    final host = _projectHost;
     final sidebar = _Sidebar(
+      creds: widget.creds,
       projects: _projects,
-      presets: _presets,
       api: _api,
       generation: _sidebarGen,
       openIds: {for (final t in _tabs) t.id},
       onOpen: _open,
-      onMenu: _sessionMenu,
-      onCreate: _create,
-      onNotes: (p) => showProjectNotes(context, widget.creds, p),
-      onTickets: (p) => showProjectTickets(context, widget.creds, p),
-      onFiles: (p) => openProjectFiles(context, widget.creds, p, onOpenFile: (api, path) {
-        Navigator.of(context).pop(); // the browser; the file opens as a tab behind it
-        _openFile(api, path);
-      }),
-      onAction: _projectAction,
+      projectMenu: (p) => projectMenuItems(context, p, host),
+      sessionMenu: _sessionItems,
+      onOverview: _overview,
+      onNewProject: _newProject,
+      onUsage: _usage,
       onRefresh: _refreshSidebar,
     );
     return CallbackShortcuts(
@@ -471,50 +492,33 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   }
 }
 
-typedef CreateSession = void Function(Project, String kind, {String? preset, bool worktree});
-typedef SessionMenu = void Function(Session, Offset globalPosition);
-
-enum _ProjectAction {
-  tasks('Tasks', Icons.checklist),
-  settings('Settings', Icons.tune),
-  notes('Notes', Icons.sticky_note_2_outlined),
-  tickets('Tickets', Icons.confirmation_number_outlined),
-  discord('Discord admin', Icons.forum_outlined);
-
-  const _ProjectAction(this.label, this.icon);
-  final String label;
-  final IconData icon;
-}
-
 class _Sidebar extends StatelessWidget {
   const _Sidebar({
+    required this.creds,
     required this.projects,
-    required this.presets,
     required this.api,
     required this.generation,
     required this.openIds,
     required this.onOpen,
-    required this.onMenu,
-    required this.onCreate,
-    required this.onNotes,
-    required this.onTickets,
-    required this.onFiles,
-    required this.onAction,
+    required this.projectMenu,
+    required this.sessionMenu,
+    required this.onOverview,
+    required this.onNewProject,
+    required this.onUsage,
     required this.onRefresh,
   });
 
+  final Creds creds;
   final Future<List<Project>> projects;
-  final Future<List<AgentPreset>> presets;
   final SessionApi api;
   final int generation;
   final Set<String> openIds;
   final void Function(Session) onOpen;
-  final SessionMenu onMenu;
-  final CreateSession onCreate;
-  final void Function(Project) onNotes;
-  final void Function(Project) onTickets;
-  final void Function(Project) onFiles;
-  final void Function(Project, _ProjectAction) onAction;
+  final List<Widget> Function(Project) projectMenu;
+  final List<Widget> Function(Session) sessionMenu;
+  final void Function(Project) onOverview;
+  final VoidCallback onNewProject;
+  final VoidCallback onUsage;
   final VoidCallback onRefresh;
 
   @override
@@ -523,7 +527,10 @@ class _Sidebar extends StatelessWidget {
       ListTile(
         dense: true,
         title: Text('Projects', style: Theme.of(context).textTheme.titleSmall),
-        trailing: IconButton(tooltip: 'Refresh', icon: const Icon(Icons.refresh, size: 18), onPressed: onRefresh),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          TextButton.icon(icon: const Icon(Icons.add, size: 16), label: const Text('Project'), onPressed: onNewProject),
+          IconButton(tooltip: 'Refresh', icon: const Icon(Icons.refresh, size: 18), onPressed: onRefresh),
+        ]),
       ),
       Expanded(
         child: FutureBuilder<List<Project>>(
@@ -533,49 +540,71 @@ class _Sidebar extends StatelessWidget {
             if (!snap.hasData) return const SkeletonList(rows: 5);
             return ListView(children: [
               for (final p in snap.data!)
-                ExpansionTile(
-                  key: PageStorageKey(p.id),
-                  dense: true,
-                  leading: const Icon(Icons.folder_outlined, size: 18),
-                  title: Text(p.label, overflow: TextOverflow.ellipsis),
-                  subtitle: p.gitBranch == null ? null : Text(p.gitBranch!, overflow: TextOverflow.ellipsis),
-                  trailing: PopupMenuButton<_ProjectAction>(
-                    tooltip: 'Project actions',
-                    icon: const Icon(Icons.more_vert, size: 18),
-                    onSelected: (a) => onAction(p, a),
-                    itemBuilder: (_) => [
-                      for (final a in _ProjectAction.values)
-                        PopupMenuItem(value: a, child: ListTile(dense: true, leading: Icon(a.icon, size: 18), title: Text(a.label))),
+                ActionMenu(
+                  key: ValueKey('project-${p.id}'),
+                  tooltip: 'Project actions',
+                  menuChildren: () => projectMenu(p),
+                  builder: (context, more) => ExpansionTile(
+                    key: PageStorageKey(p.id),
+                    dense: true,
+                    leading: const Icon(Icons.folder_outlined, size: 18),
+                    // The name opens the project page; the rest of the row expands it.
+                    title: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: InkWell(
+                        onTap: () => onOverview(p),
+                        child: Text(p.label, overflow: TextOverflow.ellipsis),
+                      ),
+                    ),
+                    subtitle: p.gitBranch == null ? null : Text(p.gitBranch!, overflow: TextOverflow.ellipsis),
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      more,
+                      const _ExpandIcon(),
+                    ]),
+                    children: [
+                      _ProjectSessions(
+                        key: ValueKey(p.id),
+                        generation: generation,
+                        project: p,
+                        api: api,
+                        openIds: openIds,
+                        onOpen: onOpen,
+                        sessionMenu: sessionMenu,
+                      ),
                     ],
                   ),
-                  children: [
-                    _ProjectSessions(
-                      key: ValueKey(p.id),
-                      generation: generation,
-                      project: p,
-                      api: api,
-                      presets: presets,
-                      openIds: openIds,
-                      onOpen: onOpen,
-                      onMenu: onMenu,
-                      onCreate: onCreate,
-                      onNotes: onNotes,
-                      onTickets: onTickets,
-                      onFiles: onFiles,
-                    ),
-                  ],
                 ),
             ]);
           },
         ),
       ),
+      const Divider(height: 1),
+      // Max-plan 5h/7d meters (ADR 0020); tap → Usage.
+      Padding(
+        padding: const EdgeInsets.all(Spacing.sm),
+        child: PlanUsageMeter(creds: creds, onTap: onUsage),
+      ),
     ]);
   }
 }
 
-/// A project's live sessions, the rest (dead/stale but resumable) in a
-/// collapsed, searchable "Archived sessions" folder (proposal 79 U1), plus
-/// new-session buttons.
+/// A custom ExpansionTile trailing replaces the default chevron; this puts it back,
+/// turning with the tile.
+class _ExpandIcon extends StatelessWidget {
+  const _ExpandIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = ExpansibleController.maybeOf(context);
+    if (c == null) return const Icon(Icons.expand_more);
+    return ListenableBuilder(
+      listenable: c,
+      builder: (_, _) => AnimatedRotation(turns: c.isExpanded ? 0.5 : 0, duration: Motion.fast, child: const Icon(Icons.expand_more)),
+    );
+  }
+}
+
+/// A project's live sessions, the rest in the "Archived sessions" folder (proposal 79 U1).
 /// Fetched when the tile is first expanded; refetched when [generation] changes,
 /// keeping the old list on screen meanwhile (no spinner flash on each poll).
 class _ProjectSessions extends StatefulWidget {
@@ -584,27 +613,17 @@ class _ProjectSessions extends StatefulWidget {
     required this.generation,
     required this.project,
     required this.api,
-    required this.presets,
     required this.openIds,
     required this.onOpen,
-    required this.onMenu,
-    required this.onCreate,
-    required this.onNotes,
-    required this.onTickets,
-    required this.onFiles,
+    required this.sessionMenu,
   });
 
   final int generation;
   final Project project;
   final SessionApi api;
-  final Future<List<AgentPreset>> presets;
   final Set<String> openIds;
   final void Function(Session) onOpen;
-  final SessionMenu onMenu;
-  final CreateSession onCreate;
-  final void Function(Project) onNotes;
-  final void Function(Project) onTickets;
-  final void Function(Project) onFiles;
+  final List<Widget> Function(Session) sessionMenu;
 
   @override
   State<_ProjectSessions> createState() => _ProjectSessionsState();
@@ -632,11 +651,13 @@ class _ProjectSessionsState extends State<_ProjectSessions> {
       builder: (context, snap) {
         if (snap.hasError) return ErrorBody(message: '${snap.error}');
         if (!snap.hasData) return const LinearProgressIndicator(minHeight: 2);
-        Widget tile(Session s) => GestureDetector(
-              onSecondaryTapUp: (d) => widget.onMenu(s, d.globalPosition),
-              child: ListTile(
+        Widget tile(Session s) => ActionMenu(
+              key: ValueKey('session-${s.id}'),
+              tooltip: 'Session actions',
+              menuChildren: () => widget.sessionMenu(s),
+              builder: (context, more) => ListTile(
                 dense: true,
-                contentPadding: const EdgeInsets.only(left: Spacing.xl, right: Spacing.sm),
+                contentPadding: const EdgeInsets.only(left: Spacing.xl, right: Spacing.xs),
                 selected: widget.openIds.contains(s.id),
                 leading: Icon(
                   s.kind == 'claude' ? Icons.smart_toy_outlined : Icons.terminal,
@@ -647,146 +668,16 @@ class _ProjectSessionsState extends State<_ProjectSessions> {
                 subtitle: s.externalStatus != null
                     ? const Text('on PC')
                     : (s.worktreeBranch != null ? Text('isolated · ${s.worktreeBranch}', overflow: TextOverflow.ellipsis) : null),
+                trailing: more,
                 onTap: () => widget.onOpen(s),
               ),
             );
-        final all = snap.data!;
-        final archived = [for (final s in all) if (!s.isLive) s];
-        return Column(children: [
-          for (final s in all)
-            if (s.isLive) tile(s),
-          if (archived.isNotEmpty)
-            // Collapsed ExpansionTile doesn't build its children, so the
-            // search + list only exist once the folder is opened.
-            ExpansionTile(
-              key: PageStorageKey('${widget.project.id}/archived'),
-              dense: true,
-              leading: const Icon(Icons.inventory_2_outlined, size: 16),
-              tilePadding: const EdgeInsets.only(left: Spacing.xl, right: Spacing.sm),
-              title: Text('Archived sessions (${archived.length})'),
-              // Own storage keys: the tile's PageStorageKey holds a bool that the
-              // nested scrollables would otherwise try to restore as an offset.
-              children: [_ArchivedSessions(key: PageStorageKey('${widget.project.id}/archived/body'), sessions: archived, tile: tile)],
-            ),
-          OverflowBar(alignment: MainAxisAlignment.start, children: [
-            TextButton.icon(
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text('Chat'),
-              onPressed: () => widget.onCreate(widget.project, 'claude'),
-            ),
-            TextButton.icon(
-              icon: const Icon(Icons.call_split, size: 16),
-              label: const Text('Isolated chat'),
-              onPressed: () => widget.onCreate(widget.project, 'claude', worktree: true),
-            ),
-            TextButton.icon(
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text('Terminal'),
-              onPressed: () => widget.onCreate(widget.project, 'terminal'),
-            ),
-            TextButton.icon(
-              icon: const Icon(Icons.sticky_note_2_outlined, size: 16),
-              label: const Text('Notes'),
-              onPressed: () => widget.onNotes(widget.project),
-            ),
-            TextButton.icon(
-              icon: const Icon(Icons.confirmation_number_outlined, size: 16),
-              label: const Text('Tickets'),
-              onPressed: () => widget.onTickets(widget.project),
-            ),
-            TextButton.icon(
-              icon: const Icon(Icons.folder_outlined, size: 16),
-              label: const Text('Files'),
-              onPressed: () => widget.onFiles(widget.project),
-            ),
-            FutureBuilder<List<AgentPreset>>(
-              future: widget.presets,
-              builder: (context, snap) {
-                final presets = snap.data ?? const <AgentPreset>[];
-                if (presets.isEmpty) return const SizedBox.shrink();
-                return PopupMenuButton<AgentPreset>(
-                  tooltip: 'Start an agent CLI',
-                  onSelected: (p) => widget.onCreate(widget.project, 'terminal', preset: p.id),
-                  itemBuilder: (_) => [for (final p in presets) PopupMenuItem(value: p, child: Text(p.label))],
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: Spacing.sm, vertical: Spacing.sm),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.add, size: 16),
-                      SizedBox(width: Spacing.xs),
-                      Text('Agent'),
-                    ]),
-                  ),
-                );
-              },
-            ),
-          ]),
-        ]);
+        if (snap.data!.isEmpty) {
+          return const Padding(padding: EdgeInsets.all(Spacing.sm), child: Text('No sessions · New in ⋮'));
+        }
+        return LiveAndArchivedSessions(projectId: widget.project.id, sessions: snap.data!, tile: tile);
       },
     );
-  }
-}
-
-/// The opened "Archived sessions" folder: a title filter over a lazily built
-/// list, so hundreds of old sessions cost only the rows on screen.
-class _ArchivedSessions extends StatefulWidget {
-  const _ArchivedSessions({super.key, required this.sessions, required this.tile});
-
-  final List<Session> sessions; // newest first
-  final Widget Function(Session) tile;
-
-  @override
-  State<_ArchivedSessions> createState() => _ArchivedSessionsState();
-}
-
-class _ArchivedSessionsState extends State<_ArchivedSessions> {
-  Timer? _debounce;
-  String _query = '';
-
-  @override
-  void dispose() {
-    _debounce?.cancel();
-    super.dispose();
-  }
-
-  void _onChanged(String q) {
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 150), () {
-      if (mounted) setState(() => _query = q.trim().toLowerCase());
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final shown = _query.isEmpty
-        ? widget.sessions
-        : [for (final s in widget.sessions) if (s.label.toLowerCase().contains(_query)) s];
-    return Column(children: [
-      Padding(
-        padding: const EdgeInsets.only(left: Spacing.xl, right: Spacing.sm, bottom: Spacing.xs),
-        child: TextField(
-          onChanged: _onChanged,
-          decoration: const InputDecoration(
-            isDense: true,
-            prefixIcon: Icon(Icons.search, size: 18),
-            hintText: 'Search archived',
-          ),
-        ),
-      ),
-      if (shown.isEmpty)
-        const Padding(padding: EdgeInsets.all(Spacing.sm), child: Text('No matches'))
-      else
-        // Bounded height inside the sidebar's scroll view; the shrink-wrapping
-        // viewport still builds only the rows that fit.
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 360),
-          child: ListView.builder(
-            key: const PageStorageKey('list'),
-            shrinkWrap: true,
-            itemCount: shown.length,
-            itemBuilder: (_, i) => widget.tile(shown[i]),
-          ),
-        ),
-    ]);
   }
 }
 
