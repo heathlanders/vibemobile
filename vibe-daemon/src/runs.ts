@@ -345,8 +345,11 @@ function deferStep(db: DB, run: RunRow, s: StepRow, reason: string): void {
   const wait = db
     .prepare("SELECT ts, data FROM run_events WHERE run_id = ? AND task_id = ? AND kind = 'step_deferred' AND id > COALESCE((SELECT MAX(id) FROM run_events WHERE run_id = ? AND task_id = ? AND kind != 'step_deferred'), 0) ORDER BY id")
     .all(run.id, s.id, run.id, s.id) as { ts: string; data: string }[];
-  const lastReason = wait.length ? (JSON.parse(wait[wait.length - 1].data) as { reason?: string }).reason : undefined;
-  if (!wait.length || lastReason !== text) {
+  // Each reason once per wait: two limits taking turns (swap, then the swarm cap) must not re-announce every
+  // flip, and live readings in a reason ("swap 85.4% … 705 pages/s") are compared with their numbers masked.
+  const shape = (r: string | undefined) => (r ?? "").replace(/\d+(\.\d+)?/g, "#");
+  const seen = wait.some((w) => shape((JSON.parse(w.data) as { reason?: string }).reason) === shape(text));
+  if (!seen) {
     appendEvent(db, run.id, "step_deferred", s.id, { key: s.step_key, reason: text });
     inject(db, run, `Step '${s.step_key}' (${oneLine(s.title, 100)}) cannot start yet: ${text}. It is retried automatically.`, "");
   }
