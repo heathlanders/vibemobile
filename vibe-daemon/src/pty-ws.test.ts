@@ -19,6 +19,23 @@ import { realTmux } from "./tmux.js";
 
 const execFileP = promisify(execFile);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Poll until `ok()` holds or the deadline passes (generous: a loaded box can take
+// seconds to start a shell). Fixed sleeps made these tests flaky under load.
+async function waitFor(ok: () => boolean | Promise<boolean>, ms = 20_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await ok()) && Date.now() < end) await sleep(50);
+}
+
+// The route adds its message listener after async tmux calls; frames sent before
+// that are dropped. Resend a good resize until `ok()` (default: the PTY drew).
+async function resizeUntil(ws: WebSocket, ok: () => boolean, ms = 20_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!ok() && Date.now() < end) {
+    ws.send(frame(OP_RESIZE, JSON.stringify({ cols: 100, rows: 30 })));
+    await sleep(100);
+  }
+}
 const tmuxInstalled = await execFileP("tmux", ["-V"]).then(() => true, () => false);
 
 const SOCK = "vibewstest-" + randomBytes(4).toString("hex");
@@ -79,15 +96,16 @@ test("PTY WS: attach → type → drop → reattach survives", { skip: !tmuxInst
   // First attach: send resize, then a marker command.
   const a = attach(port, id, token);
   await a.opened;
-  a.ws.send(frame(OP_RESIZE, JSON.stringify({ cols: 100, rows: 30 })));
-  await sleep(200);
+  await resizeUntil(a.ws, () => a.out.text.length > 0);
   a.ws.send(frame(OP_INPUT, "echo WIRE_$((6*7))\n"));
-  await sleep(600);
+  await waitFor(() => /WIRE_42/.test(a.out.text));
   assert.match(a.out.text, /WIRE_42/, "marker echoed back over the wire");
 
   // Drop the socket (simulating IP roam). Session must survive (detach ≠ kill).
   a.ws.close();
-  await sleep(400);
+  const inputEnded = () =>
+    !!db.prepare("SELECT 1 FROM events WHERE kind = 'terminal.input.end'").get();
+  await waitFor(inputEnded);
   // Input is audited by size and time only — the typed text never reaches events.
   const ev = db.prepare("SELECT kind, detail, device_id FROM events WHERE kind LIKE 'terminal.input%' ORDER BY rowid").all() as any[];
   assert.deepEqual(ev.map((e) => e.kind), ["terminal.input.start", "terminal.input.end"]);
@@ -99,8 +117,7 @@ test("PTY WS: attach → type → drop → reattach survives", { skip: !tmuxInst
   // Reattach SAME id: tmux redraws scrollback (the marker is still there).
   const b = attach(port, id, token);
   await b.opened;
-  b.ws.send(frame(OP_RESIZE, JSON.stringify({ cols: 100, rows: 30 })));
-  await sleep(600);
+  await resizeUntil(b.ws, () => /WIRE_42/.test(b.out.text));
   assert.match(b.out.text, /WIRE_42/, "reattach redraws prior scrollback — same shell");
   b.ws.close();
   await sleep(200);
@@ -133,20 +150,14 @@ test("PTY WS: malformed resize frames are ignored, socket keeps working", { skip
 
   const a = attach(port, id, token);
   await a.opened;
-  // The route adds its message listener after async tmux calls; frames sent
-  // before that are dropped, so resend a good resize until the PTY draws.
-  for (let i = 0; i < 40 && !a.out.text; i++) {
-    a.ws.send(frame(OP_RESIZE, JSON.stringify({ cols: 100, rows: 30 })));
-    await sleep(100);
-  }
+  await resizeUntil(a.ws, () => a.out.text.length > 0);
   assert.ok(a.out.text, "PTY drew after a valid resize");
   for (const bad of ["not json", "", "null", "{}", '{"cols":-1,"rows":5}', '{"cols":"x","rows":"y"}', '{"cols":1e9,"rows":1e9}']) {
     a.ws.send(frame(OP_RESIZE, bad));
   }
   a.ws.send(Buffer.alloc(0)); // empty frame
-  await sleep(200);
   a.ws.send(frame(OP_INPUT, "echo ALIVE_$((6*7))\n"));
-  await sleep(600);
+  await waitFor(() => /ALIVE_42/.test(a.out.text));
   assert.match(a.out.text, /ALIVE_42/, "socket still serves input after bad frames");
   a.ws.close();
   await sleep(200);
@@ -180,10 +191,7 @@ test("PTY WS: revoking the device closes its socket 4401 and drops later frames"
 
   const a = attach(port, id, x.token);
   await a.opened;
-  for (let i = 0; i < 40 && !a.out.text; i++) {
-    a.ws.send(frame(OP_RESIZE, JSON.stringify({ cols: 100, rows: 30 })));
-    await sleep(100);
-  }
+  await resizeUntil(a.ws, () => a.out.text.length > 0);
   const closed = new Promise<number>((resolve) => a.ws.on("close", (c) => resolve(c)));
 
   const del = await app.inject({
