@@ -160,10 +160,13 @@ export async function enqueue(deps: Deps, taskId: string, deviceId: string | nul
 
 // Per DB, so two daemons in one process (tests) don't share worker slots.
 const runningByDb = new WeakMap<DB, Set<string>>();
+// The deps the queue last ran with, so the merge watch (which has only the DB) can wake the worker.
+const depsByDb = new WeakMap<DB, Deps>();
 
 // Start (or wake) the project's worker. One item at a time; it also waits while an item is
 // awaiting approval, so the next rebase starts from the target the phone just approved.
 export function kick(deps: Deps, projectId: string): void {
+  depsByDb.set(deps.db, deps);
   const running = runningByDb.get(deps.db) ?? runningByDb.set(deps.db, new Set()).get(deps.db)!;
   if (running.has(projectId)) return;
   running.add(projectId);
@@ -560,12 +563,46 @@ export async function approve(deps: Deps, itemId: string, sha: unknown, deviceId
   return out;
 }
 
+// ---- merged outside the queue -------------------------------------------------------------
+
+// States the merge watch may close: not in flight (rebasing/testing/merging are the worker's or approve's).
+export const CLOSABLE_STATES = ["queued", "awaiting_approval", "bounced"] as const;
+
+/** The item's work landed on the target outside the queue (task-merge-watch.ts): close it as merged, mark its
+ * task done, resolve its Inbox rows and let the next item become the head. `false` if it was in flight or gone. */
+export function closeMergedElsewhere(db: DB, itemId: string, sha: string | null): boolean {
+  const item = getItem(db, itemId);
+  if (!item) return false;
+  let taskDone = false;
+  const closed = db.transaction(() => {
+    const r = db
+      .prepare(`UPDATE merge_queue SET state='merged', result=?, updated_at=? WHERE id=? AND state IN (${inSql(CLOSABLE_STATES)})`)
+      .run(JSON.stringify({ merged_elsewhere: true, sha }), nowIso(), item.id);
+    if (r.changes !== 1) return false;
+    taskDone = db.prepare("UPDATE tasks SET state='done', updated_at=? WHERE id=? AND state IN ('review','ready')").run(nowIso(), item.task_id).changes === 1;
+    return true;
+  })();
+  if (!closed) return false;
+  rmPin(db, item);
+  resolveInbox(db, { targetKind: "merge", targetId: item.id }); // merge_ready / merge_bounced, as on a normal merge
+  if (taskDone) resolveInbox(db, { targetKind: "task", targetId: item.task_id, kind: "task_review" });
+  logEvent(db, "merge.closed_elsewhere", null, `${item.id}:${sha ?? "-"}`);
+  const deps = depsByDb.get(db);
+  if (deps) {
+    const t = taskDone ? getTask(db, item.task_id) : null;
+    if (t) void broadcastTaskDone(db, deps.registry, t).catch(() => {});
+    kick(deps, item.project_id); // the worker stopped at this item if it was awaiting approval
+  }
+  return true;
+}
+
 // ---- startup recovery -----------------------------------------------------------------
 
 // Items the last process left in rebasing/testing: drop the scratch worktree (and any
 // stopped rebase in it) and the pin, and put them back in the queue (ADR 0032 §3).
 export async function recoverMergeQueue(deps: Deps): Promise<void> {
   const { db } = deps;
+  depsByDb.set(db, deps);
   const stuck = db.prepare("SELECT * FROM merge_queue WHERE state IN ('rebasing','testing')").all() as ItemRow[];
   const dir = mergeDir();
   for (const item of stuck) {

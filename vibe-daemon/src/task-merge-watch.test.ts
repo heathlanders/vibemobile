@@ -66,7 +66,18 @@ function setup() {
   const stateOf = (id: string) => (db.prepare("SELECT state FROM tasks WHERE id = ?").get(id) as { state: string }).state;
   const openInbox = (kind: string, id: string) =>
     db.prepare("SELECT COUNT(*) AS c FROM inbox WHERE target_kind = ? AND target_id = ? AND done_at IS NULL").get(kind, id) as { c: number };
-  return { dir, origin, db, task, mergeOnOrigin, stateOf, openInbox };
+  const itemState = (id: string) => (db.prepare("SELECT state FROM merge_queue WHERE id = ?").get(id) as { state: string }).state;
+  let q = 0;
+  // A merge queue item for task `t`, oldest first by insertion.
+  function item(t: { id: string; sid: string }, state: string, testedSha: string | null = null) {
+    const id = `m${++q}`;
+    const ts = new Date(Date.now() + q).toISOString();
+    db.prepare("INSERT INTO merge_queue (id, project_id, task_id, session_id, target, state, tested_sha, created_at, updated_at) VALUES (?,'p1',?,?,'main',?,?,?,?)").run(
+      id, t.id, t.sid, state, testedSha, ts, ts,
+    );
+    return id;
+  }
+  return { dir, origin, seed, db, task, mergeOnOrigin, stateOf, openInbox, itemState, item };
 }
 
 test("a review task whose branch was merged on origin becomes done; its Inbox rows resolve", async () => {
@@ -94,8 +105,8 @@ test("a review task whose branch was merged on origin becomes done; its Inbox ro
   assert.deepEqual(await sweepMergedTasks(db), []); // done tasks are not candidates again
 });
 
-test("unmerged stays review, running untouched, no-work and missing branches skipped, active queue item left to the queue", async () => {
-  const { dir, db, task, mergeOnOrigin, stateOf } = setup();
+test("unmerged stays review, running untouched, no-work and missing branches skipped, in-flight queue item left to the queue", async () => {
+  const { dir, db, task, mergeOnOrigin, stateOf, itemState } = setup();
   const unmerged = await task("review");
   const running = await task("running");
   const empty = await task("review", { commit: false }); // tip == base_ref, an ancestor of main by construction
@@ -103,7 +114,7 @@ test("unmerged stays review, running untouched, no-work and missing branches ski
   const queued = await task("review");
   mergeOnOrigin(running.wt.branch);
   mergeOnOrigin(queued.wt.branch);
-  db.prepare("INSERT INTO merge_queue (id, project_id, task_id, session_id, target, state, created_at, updated_at) VALUES ('mq','p1',?,?, 'main','awaiting_approval',?,?)").run(
+  db.prepare("INSERT INTO merge_queue (id, project_id, task_id, session_id, target, state, created_at, updated_at) VALUES ('mq','p1',?,?, 'main','testing',?,?)").run(
     queued.id, queued.sid, new Date().toISOString(), new Date().toISOString(),
   );
   git(dir, "worktree", "remove", "--force", missing.wt.path);
@@ -115,6 +126,7 @@ test("unmerged stays review, running untouched, no-work and missing branches ski
   assert.equal(stateOf(empty.id), "review");
   assert.equal(stateOf(missing.id), "review");
   assert.equal(stateOf(queued.id), "review");
+  assert.equal(itemState("mq"), "testing");
 });
 
 test("a ready task merged via origin's copy of the branch (local branch gone) is done", async () => {
@@ -199,4 +211,73 @@ test("agent-written remote config cannot make the fetch run a command", async ()
     git(dir, "remote", "set-url", "origin", good);
     assert.equal(await originUrl(dir), good);
   }
+});
+
+const closedEvents = (db: ReturnType<typeof openDb>) =>
+  (db.prepare("SELECT detail FROM events WHERE kind = 'merge.closed_elsewhere' ORDER BY id").all() as { detail: string }[]).map((e) => e.detail);
+const resultOf = (db: ReturnType<typeof openDb>, id: string) => JSON.parse((db.prepare("SELECT result FROM merge_queue WHERE id = ?").get(id) as { result: string }).result);
+
+test("queue: an awaiting_approval head whose task is done closes as merged; its merge_ready row resolves; the next item stays queued", async () => {
+  const { db, task, openInbox, itemState, item } = setup();
+  const a = await task("done");
+  const b = await task("review");
+  const head = item(a, "awaiting_approval", "a".repeat(40));
+  const next = item(b, "queued");
+  notify(db, { kind: "merge_ready", projectId: "p1", target: { kind: "merge", id: head }, sessionId: a.sid }, async () => {});
+  assert.deepEqual(await sweepMergedTasks(db), []);
+  assert.equal(itemState(head), "merged");
+  assert.deepEqual(resultOf(db, head), { merged_elsewhere: true, sha: "a".repeat(40) });
+  assert.equal(openInbox("merge", head).c, 0);
+  assert.equal(itemState(next), "queued"); // b is not merged anywhere
+  assert.deepEqual(closedEvents(db), [`${head}:${"a".repeat(40)}`]);
+});
+
+test("queue: an item whose branch is on origin/main closes even while its task is review; bounced too; in-flight untouched", async () => {
+  const { db, task, mergeOnOrigin, stateOf, openInbox, itemState, item } = setup();
+  const a = await task("review");
+  const b = await task("review");
+  const c = await task("review");
+  const d = await task("review");
+  const e = await task("review");
+  const queued = item(a, "queued");
+  const bounced = item(b, "bounced");
+  const testing = item(c, "testing");
+  const merging = item(d, "merging");
+  const unmerged = item(e, "queued");
+  notify(db, { kind: "merge_bounced", projectId: "p1", target: { kind: "merge", id: bounced }, sessionId: b.sid }, async () => {});
+  for (const t of [a, b, c, d]) mergeOnOrigin(t.wt.branch);
+
+  await sweepMergedTasks(db);
+  assert.equal(itemState(queued), "merged");
+  assert.equal(stateOf(a.id), "done", "closing the item finishes its task");
+  assert.equal(itemState(bounced), "merged");
+  assert.equal(stateOf(b.id), "done");
+  assert.equal(openInbox("merge", bounced).c, 0);
+  assert.equal(itemState(testing), "testing");
+  assert.equal(itemState(merging), "merging");
+  assert.equal(stateOf(c.id), "review");
+  assert.equal(stateOf(d.id), "review");
+  assert.equal(itemState(unmerged), "queued");
+  assert.equal(stateOf(e.id), "review");
+  const tipA = git(a.wt.path, "rev-parse", "HEAD");
+  assert.ok(closedEvents(db).includes(`${queued}:${tipA}`));
+  assert.equal(closedEvents(db).length, 2);
+  await sweepMergedTasks(db);
+  assert.equal(closedEvents(db).length, 2, "closed items are not candidates again");
+});
+
+test("queue: a tested_sha already on origin/main closes the item though the branch is not merged", async () => {
+  const { dir, seed, db, task, itemState, item } = setup();
+  const a = await task("review");
+  // The tested (rebased) commit: here, a commit on origin/main that the branch does not reach.
+  writeFileSync(join(seed, "x.txt"), "x\n");
+  git(seed, "add", "-A");
+  git(seed, "commit", "-q", "-m", "landed");
+  git(seed, "push", "-q", "origin", "main");
+  const landed = git(seed, "rev-parse", "HEAD");
+  git(dir, "fetch", "-q", "origin", "main");
+  const id = item(a, "awaiting_approval", landed);
+  await sweepMergedTasks(db);
+  assert.equal(itemState(id), "merged");
+  assert.deepEqual(resultOf(db, id), { merged_elsewhere: true, sha: landed });
 });
