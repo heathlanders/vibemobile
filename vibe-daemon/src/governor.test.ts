@@ -56,7 +56,7 @@ test("parsers: PSI some avg10, cgroup v2 path, env thresholds with defaults", ()
   assert.equal(parsePsi("garbage"), null);
   assert.equal(parseCgroupPath("0::/user.slice/vibe-daemon.service\n"), "/user.slice/vibe-daemon.service");
   assert.equal(parseCgroupPath("12:memory:/old\n"), null);
-  assert.deepEqual(thresholds({}), { minAvailGb: 4, maxSwapPct: 85, maxMemPsi: 20, heavySlots: 2, taskUsd: 5, maxPlanPct: 90 });
+  assert.deepEqual(thresholds({}), { minAvailGb: 4, maxSwapPct: 90, swapMinAvailGb: 8, maxMemPsi: 20, heavySlots: 2, taskUsd: 5, maxPlanPct: 90 });
   const t = thresholds({ VIBE_GOV_MIN_AVAIL_GB: "8", VIBE_GOV_HEAVY_SLOTS: "3", VIBE_GOV_MAX_PLAN_PCT: "oops" });
   assert.equal(t.minAvailGb, 8);
   assert.equal(t.heavySlots, 3);
@@ -85,7 +85,7 @@ test("each signal blocks admission on its own", () => {
     ["daemon cgroup PSI", { ...GOOD(), ...cg({ current: 5, anon: 2, psi: 25 }) }, /^daemon memory pressure 25 \(limit 20\)$/],
     ["pinned memory", { ...GOOD(), ...cg({ current: 9.5, high: String(10 * GIB), anon: 7, shmem: 0.5, kernel: 0.5, file: 1.5 }) },
       /^daemon pinned memory 8\.0 GB \(anon\+shmem\+kernel\) at 80% of its limit \(limit 80%\)$/],
-    ["swap backstop", { ...GOOD(), "/proc/meminfo": meminfo(10, 85) }, /^swap 85% used \(limit 85%\)$/],
+    ["swap backstop", { ...GOOD(), "/proc/meminfo": meminfo(7.5, 90) }, /^swap 90% used \(limit 90%\) with available memory 7\.5 GB under 8 GB$/],
   ];
   for (const [name, files, re] of cases) {
     const { g } = box(files);
@@ -95,7 +95,24 @@ test("each signal blocks admission on its own", () => {
   }
   assert.equal(box(GOOD()).g.admit("t").ok, true);
   assert.equal(box({ ...GOOD(), ...cg({ current: 5, anon: 4, high: "max" }) }).g.admit("t").ok, true, "memory.high=max means no limit");
-  assert.equal(box({ ...GOOD(), "/proc/meminfo": meminfo(10, 84.9) }).g.admit("t").ok, true, "swap under the backstop");
+  assert.equal(box({ ...GOOD(), "/proc/meminfo": meminfo(7.5, 89.9) }).g.admit("t").ok, true, "swap under the backstop");
+  assert.equal(box({ ...GOOD(), "/proc/meminfo": meminfo(8, 99) }).g.admit("t").ok, true, "full swap with 8 GB available");
+});
+
+test("swap: full swap of cold pages alone never blocks; full swap with low available memory does", () => {
+  // Live box reading 2026-12-17: swap 95.5% used for hours, MemAvailable 17 GB, memory PSI 0.4.
+  const live = box({ ...GOOD(), "/proc/meminfo": meminfo(17, 95.5), "/proc/pressure/memory": psi(0.4) });
+  assert.deepEqual(live.g.admit("t"), { ok: true });
+  const squeezed = box({ ...GOOD(), "/proc/meminfo": meminfo(3, 95) });
+  const a = squeezed.g.admit("t");
+  assert.equal(a.ok, false);
+  assert.deepEqual((a as { reason: string }).reason.split("; "), [
+    "available memory 3.0 GB is under 4 GB",
+    "swap 95% used (limit 90%) with available memory 3.0 GB under 8 GB",
+  ]);
+  // The box's VIBE_GOV_MAX_SWAP_PCT=85 keeps meaning the swap-used threshold inside the rule.
+  const env85 = box({ ...GOOD(), "/proc/meminfo": meminfo(6, 86) }, { VIBE_GOV_MAX_SWAP_PCT: "85", VIBE_GOV_SWAP_MIN_AVAIL_GB: "7" });
+  assert.match((env85.g.admit("t") as { reason: string }).reason, /^swap 86% used \(limit 85%\) with available memory 6\.0 GB under 7 GB$/);
 });
 
 test("2026-12-17 incident: memory.current 98% of high but mostly page cache, swap 51%, PSI 0 -> admits", () => {
@@ -113,12 +130,12 @@ test("2026-12-17 incident: memory.current 98% of high but mostly page cache, swa
   assert.equal(v.readings.cgroup?.swapMax, "max");
   assert.equal(v.readings.cgroup?.psi, 0);
   assert.equal(v.thresholds.pinnedPct, 80);
-  assert.equal(v.thresholds.maxSwapPct, 85);
+  assert.equal(v.thresholds.maxSwapPct, 90);
 });
 
 test("a real squeeze blocks with every reason named", () => {
   const files = {
-    "/proc/meminfo": meminfo(10, 90),
+    "/proc/meminfo": meminfo(6, 95),
     "/proc/pressure/memory": psi(35),
     "/proc/pressure/cpu": psi(0),
     ...cg({ current: 10.9, anon: 8.5, file: 1, kernel: 0.6, shmem: 0.3, psi: 40, swapMax: String(2 * GIB) }),
@@ -128,7 +145,7 @@ test("a real squeeze blocks with every reason named", () => {
   assert.equal(a.ok, false);
   const reasons = (a as { reason: string }).reason.split("; ");
   assert.deepEqual(reasons, [
-    "swap 90% used (limit 85%)",
+    "swap 95% used (limit 90%) with available memory 6.0 GB under 8 GB",
     "memory pressure 35 (limit 20)",
     "daemon memory pressure 40 (limit 20)",
     "daemon pinned memory 9.4 GB (anon+shmem+kernel) at 85% of its limit (limit 80%)",
@@ -559,7 +576,7 @@ test("hermetic: the box's VIBE_GOV_* / VIBE_BUDGET_* env is read only by start()
   try {
     const g = new Governor({ src: fakeSrc(GOOD()), usage: () => null });
     g.enable(openDb(":memory:"));
-    assert.equal(g.th.maxSwapPct, 85, "defaults, not the ambient env");
+    assert.equal(g.th.maxSwapPct, 90, "defaults, not the ambient env");
     assert.equal(g.th.taskUsd, 5);
     const stop = g.start(openDb(":memory:"));
     stop();
