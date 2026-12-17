@@ -28,10 +28,13 @@ const PING_STATES = new Set(["approved", "rejected", "needs_info", "ready_for_re
 
 export type StatusData = { number: number; type: string; title: string; summary: string; state: string };
 
+/** Every open ticket also offers "Request urgent" (79 U1b): it only asks the owner, never sets priority. */
+const URGENT = "urgent";
+
 export function statusOut(d: StatusData): Out {
   const rows: Component[][] = [];
-  const b = BUTTONS[d.state];
-  if (b) rows.push(b.map(([op, label, style]) => ({ kind: "button" as const, id: `st:${d.number}:${op}`, label, style })));
+  const b = [...(BUTTONS[d.state] ?? []), ...(isTerminal(d.state) ? [] : [[URGENT, "Request urgent", "secondary"] as const])];
+  if (b.length) rows.push(b.map(([op, label, style]) => ({ kind: "button" as const, id: `st:${d.number}:${op}`, label, style })));
   return {
     embed: {
       title: `#${d.number} ${d.title}`.slice(0, 256),
@@ -296,6 +299,7 @@ export class Tickets {
     const number = Number(n);
     const cur = parseStatus(p.message);
     if (!Number.isInteger(number) || !op || !cur || cur.number !== number) return void (await p.followUp("This button is out of date."));
+    if (op === URGENT) return this.requestUrgent(p, number);
     let r;
     try {
       r = await this.d.rpc.request("ticket.state", { guild: p.guildId, number, state: op, actor: p.userId });
@@ -313,6 +317,27 @@ export class Tickets {
       ...(poster ? { mentions: [poster] } : {}),
     });
     if (isTerminal(state)) void this.close({ guild: p.guildId, number, channel: p.message.channelId, title: cur.title, state });
+  }
+
+  /**
+   * "Request urgent": the daemon raises one Inbox row for the owner (collaborators only; the owner
+   * sets priority in the app). The reply is ephemeral; nothing is posted in the channel, so no pings.
+   */
+  private async requestUrgent(p: Press, number: number): Promise<void> {
+    let r;
+    try {
+      r = await this.d.rpc.request("ticket.urgent", { guild: p.guildId, number, actor: p.userId });
+    } catch (e) {
+      const code = e instanceof OpFailed ? e.code : "";
+      if (!code || !["forbidden", "bad_transition", "not_found", "rate_limited"].includes(code)) this.log.error("ticket.urgent failed", { number, error: code || String((e as Error)?.message) });
+      return void (await p.followUp(
+        code === "forbidden" ? "Only collaborators can request urgent; an owner sets priority in the VibeMobile app." :
+        code === "bad_transition" || code === "not_found" ? "This ticket is closed." :
+        code === "rate_limited" ? "Too many requests. Try again in a minute." :
+        "Could not reach the ticket backend. Try again.",
+      ));
+    }
+    await p.followUp(r.raised ? `Asked the owner to make #${number} urgent.` : `#${number} is already urgent.`);
   }
 
   /** `/merge from into`: the daemon enforces the owner role. Replies are visible to the caller only. */

@@ -66,7 +66,7 @@ test("list: 404 project, open + 14-day window, rejected only on request, stillBr
   assert.equal(byTitle("Fix the button").stillBroken, false);
   assert.equal(byTitle("Fix the button").hasChannel, true);
   assert.equal(byTitle("sb").hasChannel, false);
-  assert.deepEqual(Object.keys(byTitle("sb")).sort(), ["createdAt", "hasChannel", "id", "mergedInto", "number", "state", "stillBroken", "title", "type", "updatedAt"]);
+  assert.deepEqual(Object.keys(byTitle("sb")).sort(), ["createdAt", "hasChannel", "id", "mergedInto", "number", "priority", "state", "stillBroken", "title", "type", "updatedAt"]);
   const all = (await get(app, auth, "/projects/p1/tickets?include=rejected")).json() as any[];
   assert.deepEqual(all.map((r) => r.title).sort(), ["Fix the button", "done", "rej", "sb"]);
   // back in progress after a later ready_for_review again: no longer stillBroken
@@ -105,7 +105,7 @@ test("detail: 400/404, events newest-last with before cursor, attachment metadat
   assert.equal(full.ticket.summary, "s");
   assert.equal(full.ticket.text, "body");
   assert.equal(full.ticket.author, COL);
-  assert.deepEqual(full.ticket.links, { related: null, regressionOf: null });
+  assert.deepEqual(full.ticket.links, { related: null, regressionOf: null, sessions: [], merges: [], task: null });
   assert.equal(full.events.length, 7);
   assert.equal(full.hasMore, false);
   assert.deepEqual(full.events.map((e: any) => e.id), [...full.events.map((e: any) => e.id)].sort((a, b) => a - b));
