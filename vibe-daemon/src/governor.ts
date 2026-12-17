@@ -31,6 +31,7 @@ const WARN_EVERY_MS = 60_000;
 export type Thresholds = {
   minAvailGb: number;
   maxSwapPct: number;
+  minSwapPagesS: number;
   maxMemPsi: number;
   heavySlots: number;
   taskUsd: number;
@@ -45,6 +46,7 @@ export function thresholds(env: NodeJS.ProcessEnv = process.env): Thresholds {
   return {
     minAvailGb: num("VIBE_GOV_MIN_AVAIL_GB", 4),
     maxSwapPct: num("VIBE_GOV_MAX_SWAP_PCT", 50),
+    minSwapPagesS: num("VIBE_GOV_MIN_SWAP_PAGES_S", 100),
     maxMemPsi: num("VIBE_GOV_MAX_MEM_PSI", 20),
     heavySlots: Math.floor(num("VIBE_GOV_HEAVY_SLOTS", 2, 1)),
     taskUsd: num("VIBE_BUDGET_TASK_USD", 5),
@@ -58,6 +60,8 @@ export type Readings = {
   memTotal: number | null; // bytes
   memAvailable: number | null;
   swapUsedPct: number | null; // null when there is no swap
+  swapPages: number | null; // /proc/vmstat pswpin + pswpout, a running total
+  swapPagesPerS: number | null; // pages swapped in+out per second since the previous reading (the Governor fills it); null = unknown
   memPsi: number | null; // /proc/pressure/memory "some avg10"
   cpuPsi: number | null; // /proc/pressure/cpu "some avg10"
   cgroup: { current: number; high: number | null } | null; // the daemon's own cgroup (v2)
@@ -75,6 +79,18 @@ const kb = (t: string, k: string): number | null => {
   const m = new RegExp(`^${k}:\\s+(\\d+)`, "m").exec(t);
   return m ? Number(m[1]) * 1024 : null;
 };
+
+/** pswpin + pswpout from /proc/vmstat text, else null. */
+export function swapPages(text: string | null): number | null {
+  if (!text) return null;
+  const v = (k: string) => {
+    const m = new RegExp(`^${k}\\s+(\\d+)`, "m").exec(text);
+    return m ? Number(m[1]) : null;
+  };
+  const a = v("pswpin");
+  const b = v("pswpout");
+  return a === null || b === null ? null : a + b;
+}
 
 export function readReadings(src: Sources): Readings {
   const get = (p: string): string | null => {
@@ -102,6 +118,8 @@ export function readReadings(src: Sources): Readings {
     memTotal: mem ? kb(mem, "MemTotal") : null,
     memAvailable: mem ? kb(mem, "MemAvailable") : null,
     swapUsedPct: swapTotal && swapFree !== null ? Math.round(((swapTotal - swapFree) / swapTotal) * 1000) / 10 : null,
+    swapPages: swapPages(get("/proc/vmstat")),
+    swapPagesPerS: null,
     memPsi: psi("memory"),
     cpuPsi: psi("cpu"),
     cgroup,
@@ -114,7 +132,11 @@ export function memoryReasons(r: Readings, t: Thresholds): string[] {
   if (r.memAvailable !== null && r.memAvailable < t.minAvailGb * GIB) {
     out.push(`available memory ${(r.memAvailable / GIB).toFixed(1)} GB is under ${t.minAvailGb} GB`);
   }
-  if (r.swapUsedPct !== null && r.swapUsedPct >= t.maxSwapPct) out.push(`swap ${r.swapUsedPct}% used (limit ${t.maxSwapPct}%)`);
+  // Swap that is full but still (idle containers park pages there and never give them back) is not pressure:
+  // it counts only while pages are moving. No rate yet (first reading, no /proc/vmstat) never blocks.
+  if (r.swapUsedPct !== null && r.swapUsedPct >= t.maxSwapPct && r.swapPagesPerS !== null && r.swapPagesPerS >= t.minSwapPagesS) {
+    out.push(`swap ${r.swapUsedPct}% used (limit ${t.maxSwapPct}%) and moving ${Math.round(r.swapPagesPerS)} pages/s (limit ${t.minSwapPagesS})`);
+  }
   if (r.memPsi !== null && r.memPsi >= t.maxMemPsi) out.push(`memory pressure ${r.memPsi} (limit ${t.maxMemPsi})`);
   if (r.cgroup?.high && r.cgroup.current >= (r.cgroup.high * CGROUP_PCT) / 100) {
     out.push(`daemon memory at ${Math.round((r.cgroup.current / r.cgroup.high) * 100)}% of its limit`);
@@ -198,6 +220,8 @@ export class Governor {
   private reap: Reap | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private cached: { at: number; r: Readings } | null = null;
+  private swapPrev: { at: number; pages: number } | null = null;
+  private swapRate: number | null = null;
   private queue: Queued[] = [];
   private heavyUsed = 0;
   private heavyWaiters: { go: () => void; onAbort: () => void }[] = [];
@@ -251,8 +275,25 @@ export class Governor {
 
   readings(): Readings {
     const t = this.now();
-    if (!this.cached || t - this.cached.at >= CACHE_MS) this.cached = { at: t, r: readReadings(this.src) };
+    if (!this.cached || t - this.cached.at >= CACHE_MS) {
+      const r = readReadings(this.src);
+      this.cached = { at: t, r: { ...r, swapPagesPerS: this.swapRateAt(t, r.swapPages) } };
+    }
     return this.cached.r;
+  }
+
+  /** Pages/s swapped in+out between this reading and the last one; null until there are two samples. */
+  private swapRateAt(t: number, pages: number | null): number | null {
+    if (pages === null) {
+      this.swapPrev = null;
+      return (this.swapRate = null);
+    }
+    const p = this.swapPrev;
+    this.swapPrev = { at: t, pages };
+    if (!p) return (this.swapRate = null);
+    if (pages < p.pages) return (this.swapRate = null); // counter reset
+    if (t <= p.at) return this.swapRate;
+    return (this.swapRate = (pages - p.pages) / ((t - p.at) / 1000));
   }
 
   /** The plan's 5-hour and weekly usage, from the cached meter (no network). */

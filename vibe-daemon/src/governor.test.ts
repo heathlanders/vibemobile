@@ -56,7 +56,7 @@ test("parsers: PSI some avg10, cgroup v2 path, env thresholds with defaults", ()
   assert.equal(parsePsi("garbage"), null);
   assert.equal(parseCgroupPath("0::/user.slice/vibe-daemon.service\n"), "/user.slice/vibe-daemon.service");
   assert.equal(parseCgroupPath("12:memory:/old\n"), null);
-  assert.deepEqual(thresholds({}), { minAvailGb: 4, maxSwapPct: 50, maxMemPsi: 20, heavySlots: 2, taskUsd: 5, maxPlanPct: 90 });
+  assert.deepEqual(thresholds({}), { minAvailGb: 4, maxSwapPct: 50, maxMemPsi: 20, heavySlots: 2, taskUsd: 5, maxPlanPct: 90, minSwapPagesS: 100 });
   const t = thresholds({ VIBE_GOV_MIN_AVAIL_GB: "8", VIBE_GOV_HEAVY_SLOTS: "3", VIBE_GOV_MAX_PLAN_PCT: "oops" });
   assert.equal(t.minAvailGb, 8);
   assert.equal(t.heavySlots, 3);
@@ -71,7 +71,6 @@ test("each signal blocks admission on its own", () => {
   });
   const cases: [string, Record<string, string>, RegExp][] = [
     ["available memory", { ...GOOD(), "/proc/meminfo": meminfo(3.9) }, /available memory 3\.9 GB is under 4 GB/],
-    ["swap", { ...GOOD(), "/proc/meminfo": meminfo(10, 50) }, /swap 50% used/],
     ["memory PSI", { ...GOOD(), "/proc/pressure/memory": psi(20) }, /memory pressure 20/],
     ["daemon cgroup", { ...GOOD(), ...cg(9.1 * GIB, String(10 * GIB)) }, /daemon memory at 91% of its limit/],
   ];
@@ -86,10 +85,48 @@ test("each signal blocks admission on its own", () => {
   assert.equal(box({ ...GOOD(), ...cg(5 * GIB, "max") }).g.admit("t").ok, true, "memory.high=max means no limit");
 });
 
+const vmstat = (pages: number) => `pgfault 1\npswpin ${Math.floor(pages / 2)}\npswpout ${pages - Math.floor(pages / 2)}\n`;
+
+test("swap: full but idle does not block; full and moving does; the first sample never blocks", () => {
+  const full = { ...GOOD(), "/proc/meminfo": meminfo(10, 80), "/proc/vmstat": vmstat(1000) };
+  const { g, src, advance } = box(full);
+  assert.equal(g.readings().swapPagesPerS, null, "no previous sample");
+  assert.equal(g.admit("t").ok, true, "first sample does not block");
+  src.files["/proc/vmstat"] = vmstat(1000); // nothing moved over the next 10 s
+  advance(10_000);
+  assert.equal(g.readings().swapPagesPerS, 0);
+  assert.equal(g.admit("t").ok, true, "swap 80% used but idle");
+  src.files["/proc/vmstat"] = vmstat(1000 + 5000); // 500 pages/s over 10 s
+  advance(10_000);
+  const a = g.admit("t");
+  assert.equal(a.ok, false);
+  assert.match((a as { reason: string }).reason, /swap 80% used \(limit 50%\) and moving 500 pages\/s \(limit 100\)/);
+  src.files["/proc/vmstat"] = vmstat(1000 + 5000 + 100); // calms down: 10 pages/s
+  advance(10_000);
+  assert.equal(g.admit("t").ok, true);
+});
+
+test("swap: activity alone (swap under the limit) or no /proc/vmstat never blocks; VIBE_GOV_MIN_SWAP_PAGES_S is honoured", () => {
+  const busy = box({ ...GOOD(), "/proc/meminfo": meminfo(10, 10), "/proc/vmstat": vmstat(0) });
+  busy.g.readings();
+  busy.src.files["/proc/vmstat"] = vmstat(100_000);
+  busy.advance(10_000);
+  assert.equal(busy.g.admit("t").ok, true, "swap only 10% used");
+  const noVm = box({ ...GOOD(), "/proc/meminfo": meminfo(10, 90) });
+  noVm.g.readings();
+  noVm.advance(10_000);
+  assert.equal(noVm.g.admit("t").ok, true, "no vmstat: unknown never blocks");
+  const t = box({ ...GOOD(), "/proc/meminfo": meminfo(10, 90), "/proc/vmstat": vmstat(0) }, { VIBE_GOV_MIN_SWAP_PAGES_S: "5" });
+  t.g.readings();
+  t.src.files["/proc/vmstat"] = vmstat(100); // 10 pages/s
+  t.advance(10_000);
+  assert.equal(t.g.admit("t").ok, false);
+});
+
 test("missing files never block", () => {
   const { g } = box({});
   const r = g.readings();
-  assert.deepEqual(r, { memTotal: null, memAvailable: null, swapUsedPct: null, memPsi: null, cpuPsi: null, cgroup: null });
+  assert.deepEqual(r, { memTotal: null, memAvailable: null, swapUsedPct: null, memPsi: null, cpuPsi: null, cgroup: null, swapPages: null, swapPagesPerS: null });
   assert.equal(g.admit("t").ok, true);
   const half = readReadings(fakeSrc({ "/proc/meminfo": meminfo(10) })); // meminfo but no PSI / cgroup
   assert.equal(memoryReasons(half, thresholds({})).length, 0);
@@ -474,6 +511,6 @@ test("inactive governor (tests, tools) never gates", () => {
 });
 
 test("memoryReasons ignores nulls individually", () => {
-  const r: Readings = { memTotal: null, memAvailable: 1 * GIB, swapUsedPct: null, memPsi: null, cpuPsi: 99, cgroup: null };
+  const r: Readings = { memTotal: null, memAvailable: 1 * GIB, swapUsedPct: null, swapPages: null, swapPagesPerS: null, memPsi: null, cpuPsi: 99, cgroup: null };
   assert.equal(memoryReasons(r, thresholds({})).length, 1, "only the memory reading speaks; CPU PSI is reported, not gating");
 });

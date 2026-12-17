@@ -262,7 +262,7 @@ obsidian-skills: not relevant.
    $5 per task, $40 per day; at a cap, pause and raise an Inbox item ("raise?"), never kill a
    running turn. The whole box counts (system-wide /proc readings), so terminals, Docker, VMs
    and Ollama reduce headroom. Every threshold is per box via env (`VIBE_GOV_*`, `VIBE_BUDGET_*`).
-   **2026-12-17 (O5):** day $ cap replaced by plan-limit gate (owner on Max; cost_usd is API-equivalent, not billed); swap gate requires swap activity.
+   **2026-12-17 (O5):** day $ cap replaced by plan-limit gate (owner on Max; cost_usd is API-equivalent, not billed); swap gate requires swap activity (full swap blocks only while `pswpin`+`pswpout` move at least `VIBE_GOV_MIN_SWAP_PAGES_S`, 100 pages/s; on this box idle containers park pages there and the rate is about 0).
    Automatic starts now wait while the plan's 5-hour or weekly window is at or above `VIBE_GOV_MAX_PLAN_PCT` (90); the per-task $ cap stays as the runaway guard.
 4. Autonomy ceiling: never auto-merge (today) or allow L3/L4 per project later.
    **Decided 2026-12-16:** never auto-merge today; design so a project can later opt in to auto-merge after tests and reviewers pass (O8); default off. Nothing is built for it in O2.
