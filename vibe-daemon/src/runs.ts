@@ -380,7 +380,6 @@ async function startStep(db: DB, run: RunRow, s: StepRow, mode: SessionMode): Pr
     if (poor) return deferStep(db, run, s, `can't afford verification (${poor})`), false;
     const r = reserveTask(db, s.id, null, { run: true });
     if (!r.ok) return deferStep(db, run, s, r.error), false;
-    appendEvent(db, run.id, "step_dispatched", s.id, { key: s.step_key, mode });
     // Always a fresh session in its own worktree, in the orchestrator's mode (never more permissive).
     const res = await rt!
       .spawn({ project_id: run.project_id, kind: "claude", title: s.title, initialPrompt: stepPrompt({ ...s, body: s.body }), worktree: true, mode, stack })
@@ -390,6 +389,8 @@ async function startStep(db: DB, run: RunRow, s: StepRow, mode: SessionMode): Pr
       if (res.status === 429 || res.status === 507) return deferStep(db, run, s, res.error), false; // box full: try again later
       return failStep(db, run, s, res.error, false), false;
     }
+    // Logged only once a session exists: a refused spawn must not end the deferral window (one notice per reason).
+    appendEvent(db, run.id, "step_dispatched", s.id, { key: s.step_key, mode });
     bindSession(db, s.id, res.body.id);
     db.prepare("UPDATE tasks SET step_state='running' WHERE id=?").run(s.id);
     logEvent(db, "run.step.start", null, `${run.id}:${s.id}:${res.body.id}`);
