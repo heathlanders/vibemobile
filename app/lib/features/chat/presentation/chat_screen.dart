@@ -803,7 +803,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
           if (r.effort != null) pending[s.id] = r.effort!;
           return s;
         },
-        stopOld: stopOld ? () => api.delete(widget.session.id) : null, // DELETE: the only stop a client has
+        stopOld: stopOld ? () => api.stop(widget.session.id) : null, // stop, not delete: the old chat stays (archived)
       );
       if (!mounted) return;
       final open = widget.onOpenSession;

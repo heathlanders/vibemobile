@@ -135,6 +135,12 @@ class SessionApi {
     return res.statusCode == 200 && d != null && d['kept'] == true ? WorktreeKept.fromJson(d) : null;
   }
 
+  /// Ends the session's engine but keeps it (it lists as archived; opening it again revives it).
+  /// The daemon refuses mid-turn (409).
+  Future<void> stop(String sessionId) async {
+    await _dio.post<void>('/sessions/$sessionId/stop');
+  }
+
   /// Bulk-delete a project's stale sessions (optionally only those older than
   /// [olderThanDays]). Returns how many were removed; transcripts stay on disk.
   Future<int> pruneStale(String projectId, {int? olderThanDays}) async {

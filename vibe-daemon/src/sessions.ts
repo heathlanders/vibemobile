@@ -344,6 +344,20 @@ export function registerSessionRoutes(app: FastifyInstance, db: DB, tmux: Tmux, 
     return reply.code(204).send();
   });
 
+  // Stop without deleting (81 H1 "start fresh"): the engine ends, the row stays (status 'stale', so it leaves the
+  // live cap and lists as archived; attaching revives it), its worktree and runs are untouched. Refused mid-turn.
+  app.post("/sessions/:id/stop", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!db.prepare("SELECT 1 FROM sessions WHERE id = ?").get(id)) return reply.code(404).send({ error: "not found" });
+    const s = registry.get(id);
+    if (s?.busy?.()) return reply.code(409).send({ error: "the session is mid-turn" });
+    s?.stop(4410, "session stopped");
+    registry.delete(id);
+    db.prepare("UPDATE sessions SET status = 'stale' WHERE id = ? AND status = 'live'").run(id);
+    logEvent(db, "session.stop", (req as { device?: Device }).device?.id ?? null, id);
+    return reply.code(204).send();
+  });
+
   app.post("/sessions/:id/dialog", async (req, reply) => {
     const { id } = req.params as { id: string };
     const { dialogId, completed, result } = (req.body ?? {}) as { dialogId?: unknown; completed?: unknown; result?: unknown };

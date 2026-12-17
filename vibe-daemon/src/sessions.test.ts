@@ -296,6 +296,27 @@ test("pending + REST answers: 204 when waiting, 410 once resolved, device attrib
   assert.equal((await app.inject({ method: "GET", url: "/sessions/nope/pending", headers: auth })).statusCode, 404);
 });
 
+test("POST /sessions/:id/stop ends the engine but keeps the row (stale), refuses mid-turn, needs a token", async () => {
+  const { db, app, auth, registry } = await setup();
+  const { id } = (await post(app, auth, { project_id: "p_ok", kind: "claude" })).json();
+  db.prepare("UPDATE sessions SET status = 'live' WHERE id = ?").run(id);
+  let busy = true;
+  const stops: unknown[][] = [];
+  registry.set(id, { busy: () => busy, stop: (...a: unknown[]) => void stops.push(a) } as any);
+  const stop = (h: Record<string, string> = auth) => app.inject({ method: "POST", url: `/sessions/${id}/stop`, headers: h });
+
+  assert.equal((await stop({})).statusCode, 401);
+  assert.equal((await stop()).statusCode, 409, "mid-turn");
+  assert.equal(stops.length, 0);
+  busy = false;
+  assert.equal((await stop()).statusCode, 204);
+  assert.equal(stops.length, 1);
+  assert.equal(registry.has(id), false);
+  assert.equal((db.prepare("SELECT status FROM sessions WHERE id = ?").get(id) as any).status, "stale", "kept, out of the live cap");
+  assert.equal((await stop()).statusCode, 204, "idempotent with no engine");
+  assert.equal((await app.inject({ method: "POST", url: "/sessions/nope/stop", headers: auth })).statusCode, 404);
+});
+
 test("POST /devices/fcm stores the caller's token and moves it off any other device", async () => {
   const { db, app, auth } = await setup();
   const me = (db.prepare("SELECT id FROM devices").get() as { id: string }).id;
