@@ -20,16 +20,23 @@ destination in `DesktopShell`. The shell keeps it mounted while other pages
 show.
 
 - **Sidebar:** projects as expandable tiles. Each lists its openable sessions
-  (CLI sessions marked "on PC") and has **+ Chat** and **+ Terminal** buttons.
-  New chats use the default model; the model picker arrives with phase 2's
-  registry.
+  (CLI sessions marked "on PC"). Since proposal 79 U1 (2026-12-17) the
+  Workspace is the only project home on the desktop: the rail has no Projects
+  (or Multi-chat) page, the header has **+ Project**, and the footer shows the
+  plan usage meter.
   - Only live sessions are listed (2026-12-17, proposal 79 U1 slice). Every
     other session sits in a collapsed **Archived sessions (N)** folder at the
     bottom; opening it shows a title search (case-insensitive, 150 ms debounce,
     newest first) over a lazily built list, so hundreds of old sessions don't
     slow the sidebar. Nothing is deleted on the server.
-  - A **Project actions** menu (⋮) on each project tile opens its Tasks,
-    Settings, Notes, Tickets and Discord admin screens directly.
+  - One project menu per tile, opened by right-click or ⋮: Overview, Tasks,
+    Tickets, Notes, Files, Settings, Discord admin, New ▸ (Claude, Isolated
+    Claude, Terminal, From template…, Agent CLI ▸), Clean up old sessions ▸.
+    Clicking the project name opens Overview (the project page).
+  - One session menu per row, opened by right-click or ⋮: Open, Open in new
+    split, Close tab, Rename, Edit tags, Copy session ID, Stop (keeps it; it
+    moves to Archived), Delete. The phone's Home uses the same two menus
+    (`project_menus.dart`); see 79 U1.
 - **Tabs:** up to 8 open sessions, each a full `ChatScreen` or `TerminalScreen`.
   - Closing a tab only detaches. Close inside the session deletes it, then
     closes the tab through the new `onClose` hook, because a tab isn't a route
@@ -51,7 +58,7 @@ show.
 
   | Key | Action |
   |---|---|
-  | Ctrl+K | Quick-open palette |
+  | Ctrl+K | Quick-open palette (sessions, plus Multi-chat) |
   | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
   | Ctrl+W | Close tab |
   | Ctrl+\ | Split |

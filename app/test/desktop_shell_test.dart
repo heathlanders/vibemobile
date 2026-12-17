@@ -9,6 +9,7 @@ import 'package:vibemobile/features/dashboard/presentation/desktop_shell.dart';
 import 'package:vibemobile/features/inbox/data/inbox_notifier.dart';
 import 'package:vibemobile/features/inbox/presentation/inbox_screen.dart';
 import 'package:vibemobile/features/prompts/presentation/prompt_list_screen.dart';
+import 'package:vibemobile/features/usage/presentation/usage_screen.dart';
 import 'package:vibemobile/features/workspace/presentation/workspace_screen.dart';
 
 import 'inbox_fakes.dart';
@@ -50,7 +51,7 @@ void main() {
     await drainRequests(tester);
   });
 
-  testWidgets('rail swaps pages in place; dashboard drops its duplicate actions', (tester) async {
+  testWidgets('rail swaps pages in place; no Projects or Multi-chat page (79 U1)', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(const ProviderScope(child: MaterialApp(home: DesktopShell(creds: creds))));
@@ -58,11 +59,12 @@ void main() {
     expect(find.byType(NavigationRail), findsOneWidget);
     Finder rail(String label) => find.descendant(of: find.byType(NavigationRail), matching: find.text(label));
     expect(find.byType(WorkspaceScreen), findsOneWidget); // home page
-
-    await tester.tap(rail('Projects'));
-    await tester.pump();
-    expect(find.byType(DashboardScreen), findsOneWidget);
-    expect(find.byTooltip('Prompt library'), findsNothing); // rail owns it now
+    // The Workspace is the only project home; Multi-chat lives in the Ctrl+K palette.
+    expect(rail('Projects'), findsNothing);
+    expect(rail('Multi-chat'), findsNothing);
+    for (final label in ['Workspace', 'Inbox', 'Runs', 'Prompts', 'Search', 'Usage', 'System', 'Settings']) {
+      expect(rail(label), findsOneWidget, reason: label);
+    }
 
     await tester.tap(rail('Prompts'));
     await tester.pump();
@@ -71,6 +73,10 @@ void main() {
     expect(find.byType(BackButton), findsNothing); // a page, not a pushed route
     // The workspace stays mounted (offstage) so its tabs keep their sockets.
     expect(find.byType(WorkspaceScreen, skipOffstage: false), findsOneWidget);
+
+    await tester.tap(rail('Usage'));
+    await tester.pump();
+    expect(find.byType(UsageScreen), findsOneWidget);
 
     await drainRequests(tester);
   });

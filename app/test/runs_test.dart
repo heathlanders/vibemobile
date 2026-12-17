@@ -512,15 +512,16 @@ void main() {
       expect(find.byType(RunsScreen), findsOneWidget);
 
       // The meter's tap still lands on Usage, not on the page that shifted into its old index.
-      tester.widget<PlanUsageMeter>(find.byType(PlanUsageMeter)).onTap!();
+      // (The rail's meter; the Workspace sidebar has its own since 79 U1.)
+      tester.widget<PlanUsageMeter>(find.descendant(of: find.byType(NavigationRail), matching: find.byType(PlanUsageMeter))).onTap!();
       await tester.pump();
       expect(find.byType(UsageScreen), findsOneWidget);
-      expect(tester.widget<NavigationRail>(find.byType(NavigationRail)).selectedIndex, 7);
+      expect(tester.widget<NavigationRail>(find.byType(NavigationRail)).selectedIndex, 5);
 
       await tester.tap(rail('System'));
       await tester.pump();
       expect(find.byType(RunsScreen), findsNothing);
-      expect(tester.widget<NavigationRail>(find.byType(NavigationRail)).selectedIndex, 8);
+      expect(tester.widget<NavigationRail>(find.byType(NavigationRail)).selectedIndex, 6);
 
       await drain(tester);
     });

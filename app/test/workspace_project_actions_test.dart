@@ -132,7 +132,7 @@ void main() {
     testWidgets('$name: only live sessions listed; the rest in a searchable Archived folder', (t) async {
       final creds = await startServer(t);
       await pumpWorkspace(t, creds, size);
-      await t.tap(find.text('Project One'));
+      await t.tap(find.byIcon(Icons.expand_more).first); // the name itself opens the project page
       await settle(t);
 
       expect(find.text('title-live1'), findsOneWidget);
@@ -180,7 +180,7 @@ void main() {
             createdAt: '2026-01-01T00:00:${(i % 60).toString().padLeft(2, '0')}Z'),
     ]);
     await pumpWorkspace(t, creds, desktop);
-    await t.tap(find.text('Project One'));
+    await t.tap(find.byIcon(Icons.expand_more).first); // the name itself opens the project page
     await settle(t);
     expect(find.text('Archived sessions (300)'), findsOneWidget);
     expect(find.textContaining('archived '), findsNothing);
