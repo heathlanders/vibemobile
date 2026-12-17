@@ -84,7 +84,7 @@ final _sessions = [
   _session('s4', 'exited', title: 'older one'),
 ];
 
-Future<_FakeTickets> _pump(WidgetTester tester, Size size, {bool runsFail = false, void Function(Project)? onArchived}) async {
+Future<_FakeTickets> _pump(WidgetTester tester, Size size, {bool runsFail = false, void Function(Project)? onArchived, void Function(Session)? onSession}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -94,6 +94,7 @@ Future<_FakeTickets> _pump(WidgetTester tester, Size size, {bool runsFail = fals
       creds: _creds,
       project: _project,
       onOpenArchivedSessions: onArchived,
+      onOpenSession: onSession,
       inboxApi: _FakeInbox([
         _inbox('a', 'p1'),
         _inbox('b', 'p1'),
@@ -188,6 +189,14 @@ void main() {
     await tester.tap(find.text('Old sessions (2)'));
     await tester.pump();
     expect(opened?.id, 'p1');
+  });
+
+  testWidgets('tapping a live session calls the host session opener', (tester) async {
+    Session? opened;
+    await _pump(tester, _phone, onSession: (s) => opened = s);
+    await tester.tap(find.text('lead'));
+    await tester.pump();
+    expect(opened?.id, 's1');
   });
 
   testWidgets('a failing source blanks only its count', (tester) async {

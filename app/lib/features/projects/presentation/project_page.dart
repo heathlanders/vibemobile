@@ -24,9 +24,6 @@ import '../domain/project_overview.dart';
 
 /// Push the Project page for [project]. The Inbox project chip and the Projects list call
 /// this; the host passes how a session opens and where the archived sessions live.
-///
-/// Not wired yet: the dashboard Projects list (dashboard_screen.dart, `_go(ProjectSessionsScreen(..))`
-/// on card tap) and the Inbox chip belong to other U1b steps and still need to call this.
 Future<void> openProjectPage(
   BuildContext context,
   Creds creds,
@@ -62,7 +59,7 @@ class ProjectPage extends StatefulWidget {
   final Creds creds;
   final Project project;
 
-  /// Open a live session; null leaves its row untappable.
+  /// Open a live session; null opens the project's session list.
   final void Function(Session)? onOpenSession;
 
   /// Open the non-live sessions (the Workspace "Archived sessions" folder); null opens the
@@ -114,10 +111,19 @@ class _ProjectPageState extends State<ProjectPage> {
     if (mounted) _reload();
   }
 
+  void _openSessionList() =>
+      Navigator.of(context).push(sharedAxisRoute(ProjectSessionsScreen(creds: widget.creds, project: widget.project)));
+
   void _openArchived() {
     final open = widget.onOpenArchivedSessions;
     if (open != null) return open(widget.project);
-    Navigator.of(context).push(sharedAxisRoute(ProjectSessionsScreen(creds: widget.creds, project: widget.project)));
+    _openSessionList();
+  }
+
+  void _openSession(Session s) {
+    final open = widget.onOpenSession;
+    if (open != null) return open(s);
+    _openSessionList();
   }
 
   @override
@@ -136,7 +142,7 @@ class _ProjectPageState extends State<ProjectPage> {
             final work = _WorkSection(
               overview: o,
               onRun: (r) => Navigator.of(context).push(sharedAxisRoute(RunDetailScreen(creds: widget.creds, runId: r.id))),
-              onSession: widget.onOpenSession,
+              onSession: _openSession,
               onArchived: _openArchived,
             );
             return LayoutBuilder(
@@ -242,7 +248,7 @@ class _WorkSection extends StatelessWidget {
   const _WorkSection({required this.overview, required this.onRun, required this.onSession, required this.onArchived});
   final ProjectOverview overview;
   final void Function(RunSummary) onRun;
-  final void Function(Session)? onSession;
+  final void Function(Session) onSession;
   final VoidCallback onArchived;
 
   @override
@@ -275,7 +281,7 @@ class _WorkSection extends StatelessWidget {
             title: Text(s.label, overflow: TextOverflow.ellipsis),
             subtitle: Text([s.kind, ?s.externalStatus].join(' · ')),
             trailing: Text(relativeAge(DateTime.tryParse(s.createdAt))),
-            onTap: onSession == null ? null : () => onSession!(s),
+            onTap: () => onSession(s),
           ),
         if ((o.oldSessions ?? 0) > 0)
           ListTile(
