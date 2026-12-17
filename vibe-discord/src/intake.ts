@@ -98,8 +98,8 @@ export type IntakeDeps = {
   throttleMs?: number;
 };
 
-// Triage runs a local model (20 s limit on the daemon side): wait longer than that for the answer.
-export const TRIAGE_TIMEOUT_MS = 30_000;
+// Triage runs a local model (45 s limit on the daemon side): wait longer than that for the answer.
+export const TRIAGE_TIMEOUT_MS = 60_000;
 
 export class Intake {
   private log: Logger;
@@ -151,13 +151,13 @@ export class Intake {
       const v = triageSchema.parse(r);
       const ref = parseRef(v.ref);
       const verdict = v.verdict !== "new" && !ref ? "new" : v.verdict;
-      return { verdict, ref: verdict === "new" ? null : ref, type: v.type, title: v.title || untitled(text), summary: v.summary, missing: v.missing.slice(0, 5) };
+      return { verdict, ref: verdict === "new" ? null : ref, type: v.type, title: v.title || untitled(text), summary: v.summary || firstLines(text), missing: v.missing.slice(0, 5) };
     } catch (e) {
       const soft =
         (e instanceof OpFailed && ["triage_unavailable", "busy", "rate_limited"].includes(e.code)) ||
         (e instanceof ConnError && e.reason === "timeout");
       if (!soft && !(e instanceof z.ZodError)) throw e;
-      return { verdict: "untriaged", ref: null, type: "bug", title: untitled(text), summary: "", missing: [] };
+      return { verdict: "untriaged", ref: null, type: "bug", title: untitled(text), summary: firstLines(text), missing: [] };
     }
   }
 
@@ -223,4 +223,9 @@ export class Intake {
 function untitled(text: string): string {
   const line = text.split("\n").find((l) => l.trim()) ?? "";
   return line.trim().slice(0, 100) || "Untitled post";
+}
+
+/** Summary when triage gives none: the post's first non-empty lines. */
+function firstLines(text: string): string {
+  return text.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 3).join(" ").slice(0, 300);
 }
