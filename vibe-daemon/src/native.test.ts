@@ -5,6 +5,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { dirname } from "node:path";
 import { openDb } from "./db.js";
 import { NativeSession, replayHistory, toolNote } from "./native.js";
 import { buildNativeTools } from "./native-tools.js";
@@ -20,6 +21,9 @@ process.env.VIBE_AUTO_TITLE_LLM = "0";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // The fake streamText ignores the model, but building it needs a configured provider.
 process.env.OPENAI_API_KEY ??= "sk-test";
+// The read_file tests read this checkout's package.json; the merge queue runs them in a scratch
+// checkout outside $HOME (the default roots), with no VIBE_* vars.
+process.env.VIBE_PROJECT_ROOTS = dirname(process.cwd());
 async function waitFor(fn: () => boolean, ms = 1500) {
   const t0 = Date.now();
   while (Date.now() - t0 < ms) {
