@@ -175,6 +175,11 @@ export function renderBrief(raw: unknown): { body: string; data: string } | { er
   return { body: parts.filter(([, v]) => v).map(([h, v]) => `## ${h}\n${v}`).join("\n\n"), data };
 }
 
+/** Owner rule (ADR 0037) in every worker brief; the daemon's env scrub and kill switch enforce it. */
+export const SUBSCRIPTION_RULE =
+  "Model work runs on the Claude subscription only. Never use, load or export a model API key or a project .env/production key; " +
+  "mock paid APIs in tests; if a script needs a paid key, stop and report.";
+
 /** The worker's first prompt: the assignment, then the fixed DATA marker, then the framed data. */
 export function stepPrompt(t: { id: string; title: string; body: string; scope: string[]; brief_data: string | null }): string {
   return [
@@ -183,6 +188,7 @@ export function stepPrompt(t: { id: string; title: string; body: string; scope: 
     `\nScope (the files and directories you may change; other workers hold the rest): ${t.scope.join(", ") || "(no exclusive files)"}`,
     "\nWork only within that scope. Commit your work on the branch your worktree is already on; do not create or switch branches " +
       "(verification and the merge queue take only that branch).",
+    SUBSCRIPTION_RULE,
     "When you are done, call the complete_task tool with this task's id " +
       `(${t.id}) and a summary of at most about 1500 tokens: what you changed, where, how you checked it, and anything left open.`,
     `\n${DATA_MARKER}`,

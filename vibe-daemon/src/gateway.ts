@@ -36,8 +36,79 @@ export function gatewayEnv(): NodeJS.ProcessEnv | undefined {
   };
 }
 
+// Model API credentials a child process must never see (ADR 0037, security.md #45): nothing the
+// daemon starts may bill an API key; model work runs on the Claude subscription, i.e. the CLI's
+// own OAuth login in ~/.claude, which is a file and not in env. CLAUDE_CODE_OAUTH_TOKEN is kept:
+// it is a subscription token (`claude setup-token`), not an API key.
+export const MODEL_KEY_VARS: readonly string[] = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "OPENAI_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "MISTRAL_API_KEY",
+  "GROQ_API_KEY",
+  "OPENROUTER_API_KEY",
+  "COHERE_API_KEY",
+  "XAI_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "TOGETHER_API_KEY",
+];
+
+// The CLI's subscription token (`claude setup-token`): the one credential-shaped name that stays.
+const SUBSCRIPTION_TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN";
+// Any key- or token-shaped name (a model key under a name not in the list above, e.g.
+// GOOGLE_GENERATIVE_AI_API_KEY), every Anthropic base URL, and the CLI's cloud-provider routes
+// (Bedrock, Vertex, Foundry, Mantle, Anthropic on AWS / Google Cloud, enterprise gateway): their
+// switches, skip-auth switches, endpoints and credentials, as named in the bundled CLI (0.3.291).
+// Generic cloud credentials (AWS_ACCESS_KEY_ID, GOOGLE_APPLICATION_CREDENTIALS) stay: projects use
+// them for their own work, and without a switch the CLI never routes to that cloud.
+const CREDENTIAL_PATTERNS: readonly RegExp[] = [
+  /_API_KEY$|_API_TOKEN$|_AUTH_TOKEN$/,
+  /^ANTHROPIC_\w*BASE_URL$/,
+  /^ANTHROPIC_(BEDROCK|VERTEX|FOUNDRY|AWS|GOOGLE_CLOUD)_/,
+  /^CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS|ANTHROPIC_GOOGLE_CLOUD|GATEWAY)$/,
+  /^CLAUDE_CODE_SKIP_\w+_AUTH$/,
+  /^AWS_BEARER_TOKEN_BEDROCK$/,
+];
+
+// True for a name scrubModelKeys removes.
+export function isModelCredentialVar(name: string): boolean {
+  if (name === SUBSCRIPTION_TOKEN_VAR) return false;
+  return MODEL_KEY_VARS.includes(name) || CREDENTIAL_PATTERNS.some((re) => re.test(name));
+}
+
+// A copy of `env` without model API keys, base URLs or cloud-provider routes, always. The owner's
+// gateway mode (ADR 0007) re-adds only its own loopback URL and shared secret afterwards, in sessionEnv().
+export function scrubModelKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !isModelCredentialVar(k)));
+}
+
+// Gateway mode (ADR 0007) sends SDK sessions to VIBE_GATEWAY_URL with a bearer token, and the
+// subscription check (subscription-guard.ts) can't tell a local gateway from a paid remote API that
+// takes a token. So the gateway must be on this machine: http(s) on 127.0.0.1, localhost or ::1.
+// Returns the reason it is refused, or null when unset or loopback. Logged once when the daemon loads
+// this module, and sessionEnv() throws for a refused URL, so no SDK query starts until it is fixed.
+export function gatewayUrlError(url = process.env.VIBE_GATEWAY_URL): string | null {
+  if (!url) return null;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return "VIBE_GATEWAY_URL is not a URL";
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return "VIBE_GATEWAY_URL must be http(s)";
+  if (!["127.0.0.1", "localhost", "[::1]"].includes(u.hostname)) {
+    return "VIBE_GATEWAY_URL must be a loopback host (127.0.0.1, localhost or ::1): gateway mode is refused";
+  }
+  return null;
+}
+
+const startupGatewayError = gatewayUrlError();
+if (startupGatewayError) console.error(`[vibe-daemon] ${startupGatewayError}; every Claude session will fail to start until it is fixed`);
+
 // Env for every daemon-started Claude subprocess: gatewayEnv() (or a copy of
-// process.env when no gateway) plus CLAUDE_CODE_HARBOR_KITE=0, which turns off the
+// process.env when no gateway; a non-loopback gateway URL throws), minus model API keys, plus CLAUDE_CODE_HARBOR_KITE=0, which turns off the
 // CLI's built-in cross-session messaging (ListAgents/SendMessage and the inbox
 // socket), so a session is neither listed to nor reachable by other local sessions.
 // The daemon's own vibe-peers tools are separate and unaffected (security.md #38).
@@ -46,7 +117,11 @@ export function gatewayEnv(): NodeJS.ProcessEnv | undefined {
 // the loader or git (PATH, LD_*, ANTHROPIC_*, ...) is dropped here even if a setting got past validation.
 export function sessionEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const safe = Object.fromEntries(Object.entries(extra ?? {}).filter(([k]) => k === "VIBE_PORT_BASE" || envNameError(k) === null));
-  return { ...(gatewayEnv() ?? process.env), ...safe, CLAUDE_CODE_HARBOR_KITE: "0" };
+  const gwError = gatewayUrlError();
+  if (gwError) throw new Error(gwError);
+  const gw = gatewayEnv();
+  const viaGateway = gw ? { ANTHROPIC_BASE_URL: gw.ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN: gw.ANTHROPIC_AUTH_TOKEN } : {};
+  return { ...scrubModelKeys({ ...process.env, ...safe }), ...viaGateway, CLAUDE_CODE_HARBOR_KITE: "0" };
 }
 
 // price (USD/1M tokens), context (tokens) and tags ("coding", "fast", "cheap", …)

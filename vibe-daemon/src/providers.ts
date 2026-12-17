@@ -3,9 +3,9 @@
 // discover its model list. Claude stays on the Agent SDK and is not listed here.
 //
 // Security (security.md #11): keys come ONLY from the daemon's env (systemd unit);
-// never on the wire, never in GET /models. A provider is "configured" only when its
-// key env is set (Ollama: when VIBE_OLLAMA_URL is set), so nothing is probed or
-// offered for a provider the operator hasn't opted into.
+// never on the wire, never in GET /models. Since ADR 0037 (subscription only) no keyed
+// provider is ever "configured", even with its key in env: only Ollama (when
+// VIBE_OLLAMA_URL is set) is probed or offered.
 //
 // Model ids: discovered models are namespaced `provider:model` (e.g. `openai:gpt-5`,
 // `ollama:llama3:8b` — split at the FIRST colon), so routing (providerFor) stays a
@@ -86,11 +86,12 @@ export function isNativeProvider(provider: string): boolean {
   return Object.hasOwn(PROVIDERS, provider);
 }
 
+// Subscription only (ADR 0037, security.md #45): a provider that needs an API key bills that key,
+// so it is never configured, whatever the daemon's env holds. Only keyless Ollama (local) runs.
 function keyFor(provider: string): string | null {
   const spec = PROVIDERS[provider];
-  if (!spec) return null;
-  if (!spec.keyEnv) return ollamaBase() ? "" : null;
-  return process.env[spec.keyEnv] || null;
+  if (!spec || spec.keyEnv) return null;
+  return ollamaBase() ? "" : null;
 }
 
 export function isConfigured(provider: string): boolean {
@@ -113,6 +114,9 @@ export function splitModelId(id: string): { provider: string; model: string } | 
 // Build the AI SDK model for a native session. Throws when the provider has no key,
 // surfacing as a chat `error` frame rather than a silent empty-key request.
 export function nativeModel(provider: string, model: string): any {
+  if (PROVIDERS[provider]?.keyEnv) {
+    throw new Error(`provider ${providerLabel(provider)} is disabled: it bills an API key, and VibeMobile runs on the Claude subscription only`);
+  }
   const key = keyFor(provider);
   if (key === null) throw new Error(`provider ${providerLabel(provider)} is not configured on the server`);
   return PROVIDERS[provider].make(model, key);

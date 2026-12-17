@@ -45,14 +45,15 @@ access, and take yourself out of the loop.
   review or continue the work.
 - **Full agent on another vendor:** start its own CLI from the **Agent** menu
   (Codex, Gemini CLI, …). The native chat engine's non-Claude models only have
-  read-only tools.
+  read-only tools, and since ADR 0037 they are local Ollama models only: hosted
+  providers that need an API key are switched off.
 
 Add `tags` and `price` per model in `~/.config/vibe-daemon/models.json`, and
 the picker shows them:
 
 ```json
-[{ "id": "openai:gpt-5", "price": { "in": 1.25, "out": 10 }, "tags": ["reasoning", "coding"] },
- { "id": "groq:llama-3.3-70b-versatile", "tags": ["fast", "cheap"] }]
+[{ "id": "ollama:qwen2.5-coder:14b", "tags": ["coding", "local"] },
+ { "id": "ollama:llama3:8b", "tags": ["fast"] }]
 ```
 
 ## 3. Saving tokens

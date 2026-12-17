@@ -16,6 +16,7 @@ import { governor } from "./governor.js";
 import { getTestCommand, resolveRunner } from "./project-settings.js";
 import { runTestCommand, type TestRun } from "./merge-queue.js";
 import { recordUsage } from "./spend.js";
+import { guardedOneShot } from "./subscription-guard.js";
 
 type QueryFn = (params: { prompt: string; options: any }) => AsyncGenerator<any>;
 export type Severity = "high" | "medium" | "low";
@@ -283,6 +284,8 @@ type Asked<T> ={ ok: true; value: T } | { ok: false; why: "budget" | "unreadable
 
 class Run {
   cost = 0;
+  // Set once a reviewer was blocked as not the subscription: no later reviewer of this run is started.
+  blocked = false;
   constructor(readonly env: VerifyEnv, readonly i: VerifyInput) {}
 
   /** What the task can still pay for. */
@@ -297,6 +300,7 @@ class Run {
    */
   async ask<T>(system: string, prompt: string, schema: object, parse: (v: unknown) => T | null, share = 1): Promise<Asked<T>> {
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (this.blocked) return { ok: false, why: "unreadable" };
       const left = this.left();
       if (left <= 0) return { ok: false, why: "budget" };
       const ac = new AbortController();
@@ -304,16 +308,22 @@ class Run {
       timer.unref?.();
       let result: any = null;
       try {
-        const q = (this.env.queryFn ?? (sdkQuery as unknown as QueryFn))({
-          prompt,
-          options: reviewerOptions(this.i, system, schema, left * share, ac),
-        });
-        for await (const msg of q) if (msg?.type === "result") result = msg;
+        // Not the subscription stops the query, before the prompt is sent on the real SDK (subscription-guard.ts, ADR 0037).
+        const guarded = guardedOneShot(
+          this.env.queryFn ?? (sdkQuery as unknown as QueryFn),
+          { prompt, options: reviewerOptions(this.i, system, schema, left * share, ac) },
+          this.i.db,
+          `verify:${this.i.sessionId}`,
+          !this.env.queryFn,
+          () => (this.blocked = true),
+        );
+        for await (const msg of guarded) if (msg?.type === "result") result = msg;
       } catch {
         /* unreadable below */
       } finally {
         clearTimeout(timer);
       }
+      if (this.blocked) return { ok: false, why: "unreadable" }; // never retried: the same account would be used again
       if (result) this.cost += recordSpend(this.i.db, this.i.sessionId, result);
       if (result?.subtype === "error_max_budget_usd") return { ok: false, why: "budget" };
       const value = result?.subtype === "success" ? parse(result.structured_output) : null;

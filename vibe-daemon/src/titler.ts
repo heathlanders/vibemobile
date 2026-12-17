@@ -20,6 +20,7 @@ import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { sessionEnv } from "./gateway.js";
+import { guardedOneShot } from "./subscription-guard.js";
 
 type QueryFn = (params: { prompt: string | AsyncIterable<any>; options: any }) => AsyncGenerator<any>;
 type Emit = (frame: Record<string, unknown>) => void;
@@ -158,7 +159,8 @@ export async function refineTitle(
   const timer = setTimeout(() => ac.abort(), titleTimeoutMs());
   timer.unref?.();
   try {
-    const q = queryFn({
+    // The account check runs before the prompt is sent (subscription-guard.ts, ADR 0037).
+    const guarded = guardedOneShot(queryFn, {
       prompt:
         TITLE_PROMPT_HEAD +
         " 5 words max, imperative " +
@@ -190,9 +192,9 @@ export async function refineTitle(
         env: sessionEnv(),
         abortController: ac,
       },
-    });
+    }, db, `titler:${sessionId}`, queryFn === (sdkQuery as unknown));
     let out: string | null = null;
-    for await (const msg of q) {
+    for await (const msg of guarded) {
       if (msg?.type === "result" && msg.subtype === "success") out = msg.result ?? null;
     }
     const body = sanitizeLlmTitle(out);

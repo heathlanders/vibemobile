@@ -77,6 +77,54 @@ test("tmux session shell has cross-session messaging switched off", { skip: !tmu
   assert.equal(stdout.trim(), "CLAUDE_CODE_HARBOR_KITE=0");
 });
 
+// ADR 0037: a terminal never sees a model API key — neither from a server the daemon forks nor from
+// one already running with keys in its global environment.
+const globalVar = (sock: string, k: string) =>
+  execFileP("tmux", ["-L", sock, "show-environment", "-g", k]).then(
+    (r) => r.stdout.trim(),
+    () => "(unset)",
+  );
+test("tmux terminals start without model API keys", { skip: !tmuxInstalled }, async (t) => {
+  const fresh = SOCK + "-keys";
+  const old = SOCK + "-oldkeys";
+  t.after(async () => {
+    for (const s of [fresh, old]) await execFileP("tmux", ["-L", s, "kill-server"]).catch(() => {});
+  });
+  const name = "OPENAI_API_KEY";
+  const saved = process.env[name];
+  const savedGw = process.env.VIBE_GATEWAY_URL;
+  const savedTok = process.env.ANTHROPIC_AUTH_TOKEN;
+  process.env[name] = "fake-value";
+  // Caught by pattern, not by the fixed list (ADR 0037): any key-shaped name and the cloud-provider switches.
+  const patterned = ["ACME_API_KEY", "CLAUDE_CODE_USE_BEDROCK"];
+  for (const k of patterned) process.env[k] = "1";
+  // Gateway mode must not let the daemon env's own token into a terminal either.
+  process.env.VIBE_GATEWAY_URL = "http://127.0.0.1:4000";
+  process.env.ANTHROPIC_AUTH_TOKEN = "fake-value";
+  try {
+    await realTmux(fresh).createSession("s_keys", "/tmp");
+    assert.equal(await globalVar(fresh, name), "(unset)", "a server forked by the daemon never had the key");
+    assert.equal(await globalVar(fresh, "ANTHROPIC_AUTH_TOKEN"), "(unset)", "nor the token, in gateway mode");
+    assert.equal(await globalVar(fresh, "PATH"), `PATH=${process.env.PATH}`, "the rest of the env is kept");
+
+    // A server started before this change, keys and all.
+    await execFileP("tmux", ["-L", old, "new-session", "-d", "-s", "pre"], { env: process.env });
+    assert.equal(await globalVar(old, name), `${name}=fake-value`);
+    await realTmux(old).ensureGlobals();
+    assert.ok(["(unset)", `-${name}`].includes(await globalVar(old, name)), "dropped from the running server's global env");
+    for (const k of patterned) {
+      assert.equal(await globalVar(fresh, k), "(unset)", k);
+      assert.ok(["(unset)", `-${k}`].includes(await globalVar(old, k)), k);
+    }
+  } finally {
+    for (const k of patterned) delete process.env[k];
+    for (const [k, v] of [[name, saved], ["VIBE_GATEWAY_URL", savedGw], ["ANTHROPIC_AUTH_TOKEN", savedTok]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
 // Proposal 69 R4: a tmux server forked by the daemon used to live in the daemon's
 // own cgroup, so `systemctl restart` (KillMode=control-group) killed every terminal.
 // Started inside its own `systemd-run --user --scope`, it outlives the service.

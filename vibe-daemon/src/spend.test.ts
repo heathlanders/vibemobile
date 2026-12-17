@@ -14,7 +14,7 @@ import { ClaudeSession } from "./claude.js";
 import { NativeSession } from "./native.js";
 import type { Tmux } from "./tmux.js";
 
-process.env.OPENAI_API_KEY ??= "sk-test";
+process.env.VIBE_OLLAMA_URL = "http://127.0.0.1:9/v1"; // keyless native provider (ADR 0037); never fetched
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn: () => boolean, ms = 1500) {
@@ -125,7 +125,7 @@ test("native turns record provider, uncached input and cache reads", async () =>
     })(),
     response: Promise.resolve({ messages: [] }),
   });
-  const s = new NativeSession(db, "s2", "/tmp", "openai:gpt-4o", stream as any);
+  const s = new NativeSession(db, "s2", "/tmp", "ollama:gpt-4o", stream as any);
   const ws = fakeWs();
   s.attach(ws);
   s.pushUser("hi");
@@ -133,7 +133,7 @@ test("native turns record provider, uncached input and cache reads", async () =>
   const row = db.prepare("SELECT * FROM usage_events").get() as any;
   assert.deepEqual(
     [row.provider, row.model, row.project_id, row.input_tokens, row.cache_read, row.output_tokens],
-    ["openai", "openai:gpt-4o", "p2", 200, 800, 10],
+    ["ollama", "ollama:gpt-4o", "p2", 200, 800, 10],
   );
   assert.ok(row.cost_usd > 0);
 });

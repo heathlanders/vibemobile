@@ -79,57 +79,56 @@ test("providerFor: prefix wins, else operator registry, else anthropic", async (
   assert.equal(isNativeProvider("anthropic"), false);
 });
 
-test("a provider is configured only by its key env (Ollama: by its URL)", async () => {
-  await withOnly({ XAI_API_KEY: "k" }, () => {
-    assert.equal(isConfigured("xai"), true);
-    assert.equal(isConfigured("openai"), false);
-    assert.equal(isConfigured("ollama"), false);
-    assert.throws(() => nativeModel("openai", "gpt-5"), /not configured/);
-    assert.ok(nativeModel("xai", "grok-4"));
-  });
-  await withOnly({ VIBE_OLLAMA_URL: "http://127.0.0.1:11434/v1" }, () => {
+const KEYED = ["openai", "google", "xai", "mistral", "deepseek", "groq", "openrouter"];
+// Every keyed provider's key set (fake values), as if the daemon's env held them all.
+const ALL_KEYS = Object.fromEntries(KEYS.filter((k) => k.endsWith("_KEY")).map((k) => [k, "fake-value"]));
+
+test("subscription only (ADR 0037): a keyed provider is refused even with its key in env; Ollama still runs", async () => {
+  await withOnly({ ...ALL_KEYS, VIBE_OLLAMA_URL: "http://127.0.0.1:11434/v1" }, () => {
+    for (const p of KEYED) {
+      assert.equal(isConfigured(p), false, p);
+      assert.throws(() => nativeModel(p, "m"), /disabled: it bills an API key/, p);
+    }
     assert.equal(isConfigured("ollama"), true);
+    assert.ok(nativeModel("ollama", "llama3:8b"));
+  });
+  await withOnly({}, () => {
+    assert.equal(isConfigured("ollama"), false);
+    assert.throws(() => nativeModel("ollama", "llama3:8b"), /not configured/);
   });
 });
 
-test("discovery: configured providers only, chat models only, namespaced ids, cached", async () => {
-  await withOnly({ OPENAI_API_KEY: "k1", GOOGLE_GENERATIVE_AI_API_KEY: "k2", OPENROUTER_API_KEY: "k3" }, async () => {
+test("discovery: keyed providers are never probed or offered, even with keys; Ollama is", async () => {
+  await withOnly({ ...ALL_KEYS, VIBE_OLLAMA_URL: "http://127.0.0.1:11434/v1" }, async () => {
     const seen: string[] = [];
     const f = fakeFetch(
       {
-        "https://api.openai.com/v1/models": { data: [{ id: "gpt-5" }, { id: "text-embedding-3-large" }, { id: "tts-1" }] },
-        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000": {
-          models: [
-            { name: "models/gemini-2.5-pro", displayName: "Gemini 2.5 Pro", inputTokenLimit: 1048576, supportedGenerationMethods: ["generateContent"] },
-            { name: "models/embedding-001", supportedGenerationMethods: ["embedContent"] },
-          ],
-        },
-        "https://openrouter.ai/api/v1/models": {
-          data: [{ id: "deepseek/deepseek-r1", name: "DeepSeek R1", context_length: 64000, pricing: { prompt: "0.00000055", completion: "0.00000219" } }],
-        },
+        "https://api.openai.com/v1/models": { data: [{ id: "gpt-5" }] },
+        "https://openrouter.ai/api/v1/models": { data: [{ id: "deepseek/deepseek-r1" }] },
+        "http://127.0.0.1:11434/v1/models": { data: [{ id: "llama3:8b" }, { id: "nomic-embed-text" }] },
       },
       seen,
     );
     const models = await discoverNativeModels(f);
-    assert.deepEqual(
-      models.map((m) => m.id),
-      ["openai:gpt-5", "google:gemini-2.5-pro", "openrouter:deepseek/deepseek-r1"],
-    );
-    const g = models.find((m) => m.provider === "google")!;
-    assert.equal(g.label, "Gemini 2.5 Pro");
-    assert.equal(g.context, 1048576);
-    const r = models.find((m) => m.provider === "openrouter")!;
-    assert.ok(Math.abs(r.price!.in - 0.55) < 1e-9 && Math.abs(r.price!.out - 2.19) < 1e-9);
-    assert.equal(seen.length, 3); // no xai/mistral/… probes without keys
+    assert.deepEqual(models.map((m) => m.id), ["ollama:llama3:8b"], "chat models only, namespaced");
+    assert.deepEqual(seen, ["http://127.0.0.1:11434/v1/models"], "no keyed provider is called");
 
     await discoverNativeModels(f);
-    assert.equal(seen.length, 3, "second call served from cache");
-    assert.ok(Math.abs(priceFor("openrouter:deepseek/deepseek-r1")!.in - 0.55) < 1e-9, "discovered price feeds the meter");
+    assert.equal(seen.length, 1, "second call served from cache");
+  });
+});
+
+test("listModels (direct mode) offers no keyed provider's models, even with keys in env", async () => {
+  await withOnly({ ...ALL_KEYS }, async () => {
+    const live = async () => [{ id: "claude-opus-4-8", label: "Claude Opus 4.8", provider: "anthropic" }];
+    const f = fakeFetch({ "https://api.openai.com/v1/models": { data: [{ id: "gpt-5" }] } });
+    const m = await listModels(live, () => discoverNativeModels(f));
+    assert.deepEqual(m.map((x) => x.id), ["claude-opus-4-8"]);
   });
 });
 
 test("discovery fails soft: a dead endpoint yields no models, not an error", async () => {
-  await withOnly({ MISTRAL_API_KEY: "k" }, async () => {
+  await withOnly({ VIBE_OLLAMA_URL: "http://127.0.0.1:11434/v1" }, async () => {
     const boom = (async () => {
       throw new Error("ECONNREFUSED");
     }) as unknown as typeof fetch;
