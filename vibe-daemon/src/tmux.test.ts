@@ -22,6 +22,12 @@ const tmuxInstalled = await execFileP("tmux", ["-V"]).then(
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Poll until `ok()` holds or the deadline passes; fixed sleeps flaked under load.
+async function waitFor(ok: () => boolean | Promise<boolean>, ms = 20_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await ok()) && Date.now() < end) await sleep(50);
+}
+
 test("tmux session: create → attach → detach (survives) → kill", { skip: !tmuxInstalled }, async (t) => {
   t.after(() => execFileP("tmux", ["-L", SOCK, "kill-server"]).catch(() => {}));
 
@@ -36,9 +42,9 @@ test("tmux session: create → attach → detach (survives) → kill", { skip: !
   const term = tmux.attach(id, 80, 24);
   let buf = "";
   term.onData((d) => (buf += d));
-  await sleep(300);
+  await waitFor(() => buf.length > 0); // the attach drew
   term.write("echo VIBE_MARKER_$((6*7))\n");
-  await sleep(500);
+  await waitFor(() => /VIBE_MARKER_42/.test(buf));
   assert.match(buf, /VIBE_MARKER_42/, "marker echoed back through the attach");
 
   // Kill the attach pty = detach. Session MUST survive.
@@ -50,7 +56,7 @@ test("tmux session: create → attach → detach (survives) → kill", { skip: !
   const term2 = tmux.attach(id, 80, 24);
   let buf2 = "";
   term2.onData((d) => (buf2 += d));
-  await sleep(500);
+  await waitFor(() => /VIBE_MARKER_42/.test(buf2));
   assert.match(buf2, /VIBE_MARKER_42/, "reattach redraws prior scrollback");
   term2.kill();
   await sleep(200);
