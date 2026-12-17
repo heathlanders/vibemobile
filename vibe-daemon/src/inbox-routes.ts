@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import type { DB } from "./db.js";
 import { taskSpend, thresholds } from "./governor.js";
 import { broadcast, getRow, toItem, type InboxRow } from "./inbox.js";
+import { INVISIBLE } from "./tickets.js";
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 200;
@@ -22,7 +23,7 @@ const FOUR_DIGIT_YEAR = /^\d{4}-\d{2}-\d{2}T/;
 // Ticket text is hostile: returned as data, like the ticket routes. A gone target = empty strings.
 
 const oneLine = (s: unknown, max = 120): string => {
-  const t = String(s ?? "").replace(/\s+/g, " ").trim();
+  const t = String(s ?? "").replace(INVISIBLE, "").replace(/\s+/g, " ").trim(); // no bidi/zero-width tricks in a row
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
 const join = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(" · ");
@@ -95,13 +96,19 @@ function describe(db: DB, r: InboxRow): Described {
     case "session": {
       const s = get<{ title: string | null }>("SELECT title FROM sessions WHERE id = ?", r.target_id);
       if (!s) break;
-      // The pending question or tool: the session's latest tool call (stored before its approval is asked).
+      // The pending question or tool. Parallel tool calls are stored together before any approval is asked,
+      // so only calls still without a result count, and the row names a tool only when exactly one waits:
+      // an Approve button must never sit next to the wrong tool's name.
       let context = "";
       if (r.kind === "question" || r.kind === "cli_question" || r.kind === "permission" || r.kind === "cli_permission") {
-        const tool = json(get<{ tool_json: string }>(
-          "SELECT tool_json FROM messages WHERE session_id = ? AND role = 'tool' ORDER BY ts DESC, rowid DESC LIMIT 1", r.target_id)?.tool_json);
-        const q = (tool.input as { questions?: { question?: unknown }[] } | undefined)?.questions?.[0]?.question;
-        context = r.kind.endsWith("question") && q ? oneLine(q) : oneLine(tool.name, 60);
+        const recent = (db.prepare("SELECT tool_json FROM messages WHERE session_id = ? AND role = 'tool' ORDER BY ts DESC, rowid DESC LIMIT 20")
+          .all(r.target_id) as { tool_json: string }[]).map((m) => json(m.tool_json));
+        const waiting = recent.filter((t) => !("result" in t));
+        if (r.kind.endsWith("question")) {
+          const q = (waiting.find((t) => t.name === "AskUserQuestion")?.input as { questions?: { question?: unknown }[] } | undefined)?.questions?.[0]?.question;
+          context = q ? oneLine(q) : "";
+        } else if (waiting.length === 1) context = oneLine(waiting[0].name, 60);
+        else if (waiting.length > 1) context = `${waiting.length} tools waiting`;
       }
       return { title: oneLine(s.title ?? ""), context };
     }

@@ -550,7 +550,7 @@ test("urgent request: a collaborator raises one ticket_urgent row (stacking), pr
     assert.equal(sent.filter((d) => d.type === "ticket_urgent").length, 1, "pushed once: repeats stack quietly while the row is open");
     assert.ok(sent.every((d) => !Object.values(d).some((v) => v.includes("button"))), "push stays content-free");
     assert.equal(row(db, t.id).priority, "none");
-    assert.ok(db.prepare("SELECT 1 FROM ticket_events WHERE ticket_id = ? AND kind = 'note' AND text = 'requested urgent' AND author = ?").get(t.id, COL));
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM ticket_events WHERE ticket_id = ? AND kind = 'note' AND text = 'requested urgent' AND author = ?").get(t.id, COL) as { n: number }).n, 1, "logged once while the row is open");
     // The owner path is setPriority; a closed or already-urgent ticket raises nothing.
     assert.deepEqual(requestUrgent(db, row(db, t.id), "owner", OWN), { ok: false, error: "forbidden" });
     db.prepare("UPDATE tickets SET priority = 'urgent' WHERE id = ?").run(t.id);

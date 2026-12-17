@@ -36,6 +36,7 @@ reached over the tailnet via `tailscale serve` (ADR 0005). Base:
 | `GET`  | `/sessions/:id` | One session's metadata + status |
 | `PATCH` | `/sessions/:id` | Rename / retag ([proposal 12](../proposals/12-session-rename-tags.md)). A `title` PATCH also pins it against the auto-titler. `continueAfterLimit: boolean` (Claude sessions only; audited as `session.continue_after_limit`) opts the session in to resuming after the 5-hour usage limit resets ([proposal 67](../proposals/67-continue-after-limit.md)); any change clears a stored wait and the in-a-row count. `GET /sessions` and `/sessions/:id` also return `continueAfterLimit` (bool) and `continueAt` (ISO\|null, the pending continuation). The daemon sends a fixed continue prompt at most 3 times in a row (a user turn resets the count), pushes `limit_paused` / `limit_continued` / `limit_gave_up`, and never changes the permission mode |
 | `DELETE` | `/sessions/:id` | End + remove a session |
+| `POST` | `/sessions/:id/stop` | End the engine but keep the session: row stays (`status` → `stale`, out of the live cap, attaching revives it), worktree and runs untouched. `409` mid-turn, `404` unknown, `204` otherwise (also with no engine running). Used by "Write handoff & start fresh" (proposal 81 H1) |
 | `POST` | `/sessions/prune` | Bulk-delete a project's `stale` rows: `{project_id, older_than_days?}` → `{deleted}` (plus `worktreesKept` when a stale worktree session had work to keep, ADR 0022). See [External sessions](#external-sessions-discovery) |
 | `POST` | `/sessions/:id/attachments` | Upload an image blob (raw image body) for a `kind=claude` turn → `{attachmentId, mediaType}` |
 | `GET`  | `/attachments/:id` | Fetch a stored blob (client thumbnail / history redraw) |
@@ -324,11 +325,13 @@ Bearer-gated like every route. Byte fields are bytes; nothing here carries promp
 
 ```json
 { "enabled": true,
-  "readings": { "memTotal": 33591689216, "memAvailable": 8095064064, "swapUsedPct": 14.8, "swapPagesPerS": 0,
-                "memPsi": 0, "cpuPsi": 9.44,
-                "cgroup": { "current": 5577478144, "high": 11811160064 }, "cgroupPct": 47 },
-  "thresholds": { "minAvailGb": 4, "maxSwapPct": 50, "minSwapPagesS": 100, "maxMemPsi": 20, "heavySlots": 2,
-                  "taskUsd": 5, "maxPlanPct": 90, "cgroupPct": 90 },
+  "readings": { "memTotal": 33591689216, "memAvailable": 8095064064, "swapUsedPct": 14.8,
+                "swapIn": 1203344, "swapInPerS": 0, "memPsi": 0, "cpuPsi": 9.44,
+                "cgroup": { "current": 5577478144, "high": 11811160064, "pinned": 2516582400,
+                            "psi": 0, "swapMax": "max" },
+                "cgroupPct": 47, "pinnedPct": 21 },
+  "thresholds": { "minAvailGb": 4, "maxSwapPct": 90, "swapMinAvailGb": 8, "maxMemPsi": 20, "heavySlots": 2,
+                  "taskUsd": 5, "maxPlanPct": 90, "pinnedPct": 80 },
   "headroom": { "ok": true, "reasons": [] },
   "plan": { "fiveHourPct": 42, "fiveHourResetsAt": "2026-12-17T14:00:00.000Z",
             "weeklyPct": 17, "weeklyResetsAt": "2026-12-21T09:00:00.000Z",
@@ -340,14 +343,20 @@ Bearer-gated like every route. Byte fields are bytes; nothing here carries promp
 ```
 
 A reading the box cannot give (`null`: no PSI, no cgroup v2, no swap) is ignored, never blocking.
-`headroom.ok` is false when available memory, swap (used at or above `maxSwapPct` **and** moving: `swapPagesPerS`, pages swapped in+out per second from `/proc/vmstat` between two readings, at or above `minSwapPagesS`; the first reading, with no previous sample, never blocks), memory PSI (`some avg10`) or the daemon's
-cgroup (≥ 90% of `memory.high`) is over its limit, or the plan's 5-hour or weekly usage window is
-at or above `maxPlanPct`; `reasons` says which (e.g. `plan 5-hour window 93% (resets 14:00 UTC)`).
+`headroom.ok` is false ([proposal 80](../proposals/80-governor-memory-signal-and-usage.md) G1) when
+available memory is under `minAvailGb`; swap is used at or above `maxSwapPct` **and** available memory
+is under `swapMinAvailGb` (swap used alone never blocks: idle services park cold pages there);
+system memory PSI or the daemon cgroup's own `memory.pressure` (`some avg10`) is at or above `maxMemPsi`;
+the daemon cgroup's pinned memory (`memory.stat` anon + shmem + kernel) is at or above `pinnedPct` of
+`memory.high`; or the plan's 5-hour or weekly usage window is at or above `maxPlanPct`.
+`cgroupPct` (`memory.current`, which page cache fills to `memory.high` by design) is display only.
+`swapInPerS` (`pswpin` pages per second from `/proc/vmstat` between two readings; `null` on the first)
+is display only. `cgroup.swapMax` is `memory.swap.max` (`"max"`, bytes, or `null`). `reasons` says which (e.g. `plan 5-hour window 93% (resets 14:00 UTC)`).
 `plan` is the Max meter's cached reading (`GET /usage/plan`; no extra network call): percent and
 reset time per window, `null` when unknown. Unknown usage never blocks, and a window past its
 reset time reads as unknown until the meter refreshes. `spend.day` is always `null` (the dollar
 day budget was replaced by the plan's own limits; the key stays for older apps). `cpuPsi` is shown, not gating. Thresholds come from env: `VIBE_GOV_MIN_AVAIL_GB` (4),
-`VIBE_GOV_MAX_SWAP_PCT` (50), `VIBE_GOV_MIN_SWAP_PAGES_S` (100), `VIBE_GOV_MAX_MEM_PSI` (20), `VIBE_GOV_HEAVY_SLOTS` (2),
+`VIBE_GOV_MAX_SWAP_PCT` (90), `VIBE_GOV_SWAP_MIN_AVAIL_GB` (8), `VIBE_GOV_MAX_MEM_PSI` (20), `VIBE_GOV_HEAVY_SLOTS` (2),
 `VIBE_GOV_MAX_PLAN_PCT` (90), `VIBE_BUDGET_TASK_USD` (5).
 
 `POST /governor/budget` raises a task's cap: `{scope:"task", taskId, usd}` (stored on the task).

@@ -71,6 +71,10 @@ import 'mode_widgets.dart';
 import 'rewind_sheet.dart';
 import '../../../core/errors.dart';
 
+/// Effort for fresh sessions by id (proposal 81 H1), set by their chat once the daemon reports
+/// its effort levels: POST /sessions takes no effort, so it goes over the socket.
+final pendingFreshEffortProvider = Provider<Map<String, String>>((ref) => {});
+
 /// A Claude chat for one session: streamed replies, tool-approval prompts, and
 /// the same reconnect resilience as the terminal. Close = DELETE /sessions/:id.
 class ChatScreen extends ConsumerStatefulWidget {
@@ -336,9 +340,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     // "Write handoff & start fresh": the handoff turn just finished → open the resuming chat.
     if (_rollover && _wasBusy && !_controller.busy) {
       _rollover = false;
-      unawaited(_openFresh());
+      unawaited(_openFresh(reply: _lastReply(from: _handoffFrom), stopOld: true));
     }
     _wasBusy = _controller.busy;
+    // A fresh session keeps the old one's effort: set it once the daemon reports the levels.
+    if (_controller.effortLevels.isNotEmpty) {
+      final effort = ref.read(pendingFreshEffortProvider).remove(widget.session.id);
+      if (effort != null && effort != _controller.effort) _controller.setEffort(effort);
+    }
     if (hasPrompt && !_promptNudged) {
       _promptNudged = true;
       if (!_atBottom) HapticFeedback.mediumImpact();
@@ -748,24 +757,53 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   }
 
   bool _rollover = false;
+  int _handoffFrom = 0; // first message of the handoff turn
+
+  /// Why "start fresh" is off here (worktree sessions until 81 H3), or null.
+  late final String? _freshBlocked = freshBlockedReason(widget.session);
 
   /// ADR 0028: have this session write a Handoff, then (when that turn ends) open a fresh
   /// chat that resumes from it — a deliberate, lossless alternative to auto-compaction.
   void _startFresh() {
-    if (_controller.busy || _rollover) return;
+    if (_controller.busy || _rollover || _freshBlocked != null) return;
     _rollover = true;
+    _handoffFrom = _controller.messages.length;
     _controller.sendUser(handoffInstruction);
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Writing the handoff — a fresh chat opens when it is done.')));
   }
 
-  Future<void> _openFresh() async {
+  /// Text of the last assistant reply at or after message [from].
+  String? _lastReply({int from = 0}) {
+    final msgs = _controller.messages;
+    for (var i = msgs.length - 1; i >= from && i >= 0; i--) {
+      if (msgs[i].role == ChatRole.assistant && msgs[i].text.isNotEmpty) return msgs[i].text;
+    }
+    return null;
+  }
+
+  /// Open a chat resuming from the handoff path named in [reply] (default: the last reply),
+  /// with this session's mode, model and effort; [stopOld] closes this session once the new one
+  /// is live. No path → an error, no new session (proposal 81 H1).
+  Future<void> _openFresh({String? reply, bool stopOld = false}) async {
     try {
-      final s = await SessionApi(dioFor(widget.creds)).create(
-        widget.session.projectId,
-        kind: 'claude',
-        model: widget.session.model,
+      final api = SessionApi(dioFor(widget.creds));
+      final pending = ref.read(pendingFreshEffortProvider);
+      final request = freshSessionRequest(
+        old: widget.session,
+        reply: reply ?? _lastReply(),
         title: '⟳ ${_controller.title ?? widget.session.label}',
-        initialPrompt: resumeInstruction,
+        mode: _controller.mode,
+        model: _controller.model,
+        effort: _controller.effort,
+      );
+      final s = await startFresh(
+        request,
+        create: (r) async {
+          final s = await api.create(r.projectId, kind: 'claude', title: r.title, model: r.model, mode: r.mode, initialPrompt: r.initialPrompt);
+          if (r.effort != null) pending[s.id] = r.effort!;
+          return s;
+        },
+        stopOld: stopOld ? () => api.stop(widget.session.id) : null, // stop, not delete: the old chat stays (archived)
       );
       if (!mounted) return;
       final open = widget.onOpenSession;
@@ -1432,11 +1470,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                 ContextStrip(
                   usage: _controller.context!,
                   onFresh: _controller.busy ? null : _startFresh,
+                  freshBlocked: _freshBlocked,
                   onTap: () => showContextSheet(
                     context,
                     usage: _controller.context!,
                     onCompact: _controller.busy ? null : _controller.compact,
                     onFresh: _startFresh,
+                    freshBlocked: _freshBlocked,
                   ),
                 ),
               ComposerSuggestions(actions: _suggestions()),
@@ -1444,7 +1484,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                 mode: _controller.external == null ? _controller.mode : null, // a mirrored CLI owns its own mode
                 onModeTap: _pickMode,
                 onImprove: _improveDraft,
-                onResumeHandoff: _openFresh,
+                onResumeHandoff: _freshBlocked == null ? _openFresh : null,
+                resumeBlocked: _freshBlocked,
                 controller: _input,
                 inputFormatters: [PasteCollapseFormatter(_pastes)],
                 onTapField: _openPasteAtCaret,
@@ -2169,6 +2210,7 @@ class _Composer extends StatelessWidget {
     required this.onModeTap,
     required this.onImprove,
     required this.onResumeHandoff,
+    this.resumeBlocked,
     required this.controller,
     required this.inputFormatters,
     required this.onTapField,
@@ -2186,7 +2228,8 @@ class _Composer extends StatelessWidget {
   final SessionMode? mode; // null → no chip (old daemon, or a mirrored CLI session)
   final VoidCallback onModeTap;
   final VoidCallback onImprove; // Improve / Go deeper on the draft (ADR 0018, proposal 61)
-  final VoidCallback onResumeHandoff; // new chat resuming from the newest Handoff (ADR 0028)
+  final VoidCallback? onResumeHandoff; // new chat resuming from the Handoff named in the last reply (ADR 0028)
+  final String? resumeBlocked; // why Resume handoff is off (worktree sessions, proposal 81 H1)
   final TextEditingController controller;
   final List<TextInputFormatter> inputFormatters;
   final VoidCallback onTapField; // taps on a paste chip open it (proposal 47)
@@ -2222,7 +2265,7 @@ class _Composer extends StatelessWidget {
                 TextButton.icon(
                   onPressed: onResumeHandoff,
                   icon: const Icon(Icons.open_in_new, size: 18),
-                  label: const Text('Resume handoff'),
+                  label: Text(resumeBlocked == null ? 'Resume handoff' : 'Resume handoff: $resumeBlocked'),
                 ),
               ]),
             ),

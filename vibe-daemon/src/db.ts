@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS run_events ( -- append-only run log: never updated, o
   data    TEXT NOT NULL DEFAULT '{}'    -- small JSON: keys, titles, states, cost; never prompt text
 );
 CREATE INDEX IF NOT EXISTS idx_run_events_run ON run_events(run_id, id);
+CREATE INDEX IF NOT EXISTS idx_run_events_task ON run_events(task_id, id); -- inbox verify_failed context
 
 CREATE TABLE IF NOT EXISTS project_settings ( -- per-project, phone-set only (ADR 0032 §5)
   project_id   TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,

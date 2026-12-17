@@ -20,9 +20,16 @@ destination in `DesktopShell`. The shell keeps it mounted while other pages
 show.
 
 - **Sidebar:** projects as expandable tiles. Each lists its openable sessions
-  (live ones first, CLI sessions marked "on PC") and has **+ Chat** and
-  **+ Terminal** buttons. New chats use the default model; the model picker
-  arrives with phase 2's registry.
+  (CLI sessions marked "on PC") and has **+ Chat** and **+ Terminal** buttons.
+  New chats use the default model; the model picker arrives with phase 2's
+  registry.
+  - Only live sessions are listed (2026-12-17, proposal 79 U1 slice). Every
+    other session sits in a collapsed **Archived sessions (N)** folder at the
+    bottom; opening it shows a title search (case-insensitive, 150 ms debounce,
+    newest first) over a lazily built list, so hundreds of old sessions don't
+    slow the sidebar. Nothing is deleted on the server.
+  - A **Project actions** menu (⋮) on each project tile opens its Tasks,
+    Settings, Notes, Tickets and Discord admin screens directly.
 - **Tabs:** up to 8 open sessions, each a full `ChatScreen` or `TerminalScreen`.
   - Closing a tab only detaches. Close inside the session deletes it, then
     closes the tab through the new `onClose` hook, because a tab isn't a route

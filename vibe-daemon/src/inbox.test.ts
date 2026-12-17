@@ -415,10 +415,10 @@ test("GET /events over plain HTTP is still the audit log", async () => {
 
 test("sectionOf: every kind maps to needs_you, review or fyi; done stays in review", () => {
   const review: InboxKind[] = ["task_review", "done"];
-  const fyi: InboxKind[] = ["ticket_reply", "ticket_confirmed", "ticket_auto_closed", "usage_reset", "headroom_wait"];
+  const fyi: InboxKind[] = ["ticket_reply", "ticket_confirmed", "ticket_auto_closed", "usage_reset", "headroom_wait", "limit_continued"];
   const needs: InboxKind[] = [
     "permission", "question", "cli_permission", "cli_question", "cli_waiting", "merge_ready", "merge_bounced", "budget_paused",
-    "verify_failed", "limit_paused", "limit_continued", "limit_gave_up", "ticket_awaiting_approval", "ticket_still_broken",
+    "verify_failed", "limit_paused", "limit_gave_up", "ticket_awaiting_approval", "ticket_still_broken",
     "ticket_urgent", "system_alert", "run_stalled",
   ];
   for (const k of review) assert.equal(sectionOf(k), "review", k);
@@ -486,6 +486,24 @@ test("GET /inbox joins the target's title and one-line context per kind; the row
   n("ticket_awaiting_approval", { kind: "ticket", id: String(tk.lastInsertRowid) });
   assert.equal(c.frames[0].item.section, "needs_you");
   assert.ok(!("title" in c.frames[0].item) && !("context" in c.frames[0].item), "frames stay text-free");
+});
+
+test("GET /inbox: a permission row names a tool only when exactly one call waits (parallel calls never show the wrong name)", async () => {
+  const { db, app, auth, send } = await setup();
+  const now = new Date().toISOString();
+  const tool = (id: string, j: object) => db.prepare("INSERT INTO messages (id, session_id, role, tool_json, ts) VALUES (?,?,?,?,?)").run(id, "s1", "tool", JSON.stringify(j), now);
+  // One assistant turn, two parallel calls: Read already ran, Bash waits for approval (stored after Read).
+  tool("m1", { id: "tu1", name: "Bash", input: { command: "rm -rf build" } });
+  tool("m2", { id: "tu2", name: "Read", input: { file_path: "x" }, result: "ok", isError: false });
+  const row = notify(db, { kind: "permission", projectId: "p1", target: sess("s1") }, send)!;
+  const ctx = async () => ((await app.inject({ method: "GET", url: "/inbox", headers: auth })).json() as any[]).find((r) => r.id === row.id).context;
+  assert.equal(await ctx(), "Bash", "the waiting call, not the newest row");
+  tool("m3", { id: "tu3", name: "Write", input: { file_path: "y" } });
+  assert.equal(await ctx(), "2 tools waiting", "two waiting: no single name");
+  // Invisible/bidi characters never reach a row.
+  db.prepare("UPDATE sessions SET title = ? WHERE id = 's1'").run("Rel\u202eease\u200b prep");
+  const t = ((await app.inject({ method: "GET", url: "/inbox", headers: auth })).json() as any[]).find((r) => r.id === row.id).title;
+  assert.equal(t, "Release prep");
 });
 
 test("GET /inbox: a row whose target is gone still lists with an empty title", async () => {
