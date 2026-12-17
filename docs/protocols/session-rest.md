@@ -95,8 +95,23 @@ its own task marked `done`, which lifts its scope lease early; it gains no code 
 (`<taskId>:<sha>`) is audited. No broadcast to other sessions (unlike `PUT state=done`), and a run step's
 `step_state` is left as it is.
 
+The same sweep closes **merge queue items merged outside the queue** (run steps are auto-enqueued, but the lead
+merges their PRs on GitHub; an `awaiting_approval` head would otherwise wait for the owner forever and block
+every item behind it). Per project, up to 50 items in `queued` / `awaiting_approval` / `bounced` (oldest first)
+are checked in the same locked pass with the same hardened fetch (no second network call): an item closes if
+its task is already `done` (no git needed; checked after the task pass, so a task it just finished counts), or
+if its `tested_sha` or its session branch tip (skipped when equal to `base_ref`) is an ancestor of
+`origin/<target>`. Closing (`closeMergedElsewhere` in `merge-queue.ts`) is a guarded
+`UPDATE … SET state='merged', result={"merged_elsewhere":true,"sha":…} WHERE state IN ('queued','awaiting_approval','bounced')`,
+so an item in `rebasing`/`testing`/`merging` (in flight) is never touched; in the same transaction the task goes
+`done` from `review`/`ready`. Then the pin ref is dropped, the item's open `merge_ready`/`merge_bounced` Inbox
+rows resolve (`inbox.remove` frames, as on a normal merge), the task's `task_review` row too if it just went
+done, other live sessions get the usual task-done broadcast, `merge.closed_elsewhere` (`<itemId>:<sha>`, `-` if
+the task was done and the item never got a tested sha) is audited, and the project's queue worker is kicked so
+the next `queued` item becomes the head. Unmerged items are left alone: the owner still approves those.
+
 Audit kinds: `task.create`, `task.update`, `task.delete`, `task.dispatch` (REST); `task.claim`,
-`task.complete`, `lease.deny` (sessions); `task.merged_elsewhere` (merge watch). Peer tools for the same list are in
+`task.complete`, `lease.deny` (sessions); `task.merged_elsewhere`, `merge.closed_elsewhere` (merge watch). Peer tools for the same list are in
 [proposal 30](../proposals/30-session-peer-tools.md#swarm-task-tools-proposal-65).
 
 ### Orchestration runs

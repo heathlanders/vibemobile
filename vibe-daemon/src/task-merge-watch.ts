@@ -1,7 +1,9 @@
 // Tasks merged outside the daemon (`gh pr merge`, a merge on GitHub): the merge queue never sees them,
 // so their task would stay in review/ready and keep holding its file scope. Every 2 minutes this fetches
 // each affected project's target branch from origin and marks a task done once its branch tip is an
-// ancestor of origin/<target>. Fetch only: nothing is pushed or written on the remote. This is the
+// ancestor of origin/<target>. Merge queue items waiting on the owner (queued / awaiting_approval / bounced)
+// whose task is done or whose work is on origin/<target> are closed the same way, so already-merged work
+// never asks for approval or blocks the items behind it. Fetch only: nothing is pushed or written on the remote. This is the
 // daemon's only network git call; see originUrl for how it is kept off agent-written config.
 
 import type { DB } from "./db.js";
@@ -9,7 +11,7 @@ import { gitRun } from "./git-run.js";
 import { withProjectLock } from "./project-lock.js";
 import { resolve as resolveInbox } from "./inbox.js";
 import { logEvent } from "./auth.js";
-import { ACTIVE_STATES } from "./merge-queue.js";
+import { ACTIVE_STATES, CLOSABLE_STATES, closeMergedElsewhere } from "./merge-queue.js";
 
 export const SWEEP_MS = 2 * 60_000;
 export const SWEEP_LIMIT = 50;
@@ -35,6 +37,28 @@ const candidates = (db: DB): Candidate[] =>
        ORDER BY t.updated_at LIMIT ${SWEEP_LIMIT}`,
     )
     .all() as Candidate[];
+
+type Item = { id: string; project_id: string; path: string; branch: string | null; base_ref: string | null; target: string; tested_sha: string | null };
+const closableSql = CLOSABLE_STATES.map((s) => `'${s}'`).join(",");
+
+// Queue items not in flight whose task is not done yet (those close without git, see doneItems).
+const itemCandidates = (db: DB): Item[] =>
+  db
+    .prepare(
+      `SELECT m.id, m.project_id, p.path, s.worktree_branch AS branch, s.base_ref, m.target, m.tested_sha
+       FROM merge_queue m
+       JOIN tasks t ON t.id = m.task_id
+       JOIN projects p ON p.id = m.project_id
+       LEFT JOIN sessions s ON s.id = m.session_id
+       WHERE m.state IN (${closableSql}) AND t.state != 'done'
+       ORDER BY m.created_at, m.rowid LIMIT ${SWEEP_LIMIT}`,
+    )
+    .all() as Item[];
+
+const doneItems = (db: DB): { id: string; tested_sha: string | null }[] =>
+  db
+    .prepare(`SELECT m.id, m.tested_sha FROM merge_queue m JOIN tasks t ON t.id = m.task_id WHERE m.state IN (${closableSql}) AND t.state = 'done' ORDER BY m.created_at, m.rowid`)
+    .all() as { id: string; tested_sha: string | null }[];
 
 const failing = new Set<string>(); // project ids whose last fetch failed: logged once until one succeeds
 
@@ -71,20 +95,25 @@ async function branchSha(path: string, branch: string): Promise<string | null> {
   return null;
 }
 
-/** One pass. Returns the ids of the tasks it marked done. */
+/** One pass. Returns the ids of the tasks it marked done (queue items it closes are audited, not returned). */
 export async function sweepMergedTasks(db: DB): Promise<string[]> {
-  const byProject = new Map<string, Candidate[]>();
+  const byProject = new Map<string, { path: string; list: Candidate[]; items: Item[] }>();
+  const slot = (projectId: string, path: string) => byProject.get(projectId) ?? byProject.set(projectId, { path, list: [], items: [] }).get(projectId)!;
   for (const c of candidates(db)) {
     if (!SAFE_REF.test(c.branch) || !SAFE_REF.test(c.target)) continue;
-    byProject.set(c.project_id, [...(byProject.get(c.project_id) ?? []), c]);
+    slot(c.project_id, c.path).list.push(c);
+  }
+  for (const m of itemCandidates(db)) {
+    if (!SAFE_REF.test(m.target) || (m.branch !== null && !SAFE_REF.test(m.branch))) continue;
+    slot(m.project_id, m.path).items.push(m);
   }
   const done: string[] = [];
-  for (const [projectId, list] of byProject) {
-    const path = list[0].path;
+  const landedItems: { id: string; sha: string }[] = [];
+  for (const [projectId, { path, list, items }] of byProject) {
     const merged = await withProjectLock(path, async () => {
       const out: { id: string; sha: string }[] = [];
       const fetched = new Set<string>();
-      for (const target of new Set(list.map((c) => c.target))) {
+      for (const target of new Set([...list.map((c) => c.target), ...items.map((m) => m.target)])) {
         try {
           const url = await originUrl(path);
           await gitRun(
@@ -107,6 +136,18 @@ export async function sweepMergedTasks(db: DB): Promise<string[]> {
         const ancestor = await gitRun(path, ["merge-base", "--is-ancestor", sha, `refs/remotes/origin/${c.target}`]).then(() => true, () => false);
         if (ancestor) out.push({ id: c.id, sha });
       }
+      // A queue item: its tested commit (if it got that far) or its branch tip, with work on it, on origin/<target>.
+      for (const m of items) {
+        if (!fetched.has(m.target)) continue;
+        const tip = m.branch ? await branchSha(path, m.branch) : null;
+        for (const sha of [m.tested_sha, tip === m.base_ref ? null : tip]) {
+          if (!sha || !/^[0-9a-f]{40}$/.test(sha)) continue;
+          if (await gitRun(path, ["merge-base", "--is-ancestor", sha, `refs/remotes/origin/${m.target}`]).then(() => true, () => false)) {
+            landedItems.push({ id: m.id, sha });
+            break;
+          }
+        }
+      }
       return out;
     }).catch(() => []);
     for (const { id, sha } of merged) {
@@ -119,6 +160,9 @@ export async function sweepMergedTasks(db: DB): Promise<string[]> {
       done.push(id);
     }
   }
+  // After the task pass, so an item whose task it just marked done closes in the same sweep.
+  for (const { id, sha } of landedItems) closeMergedElsewhere(db, id, sha);
+  for (const m of doneItems(db)) closeMergedElsewhere(db, m.id, m.tested_sha);
   return done;
 }
 

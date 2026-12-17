@@ -21,7 +21,7 @@ import { buildApp } from "./app.js";
 import { createPairingCode } from "./auth.js";
 import type { ClaudeRegistry } from "./claude.js";
 import { createWorktree } from "./worktree.js";
-import { approve as approveItem, bounceTask, enqueue as enqueueItem, kick, recoverMergeQueue, reject as rejectItem, runTestCommand } from "./merge-queue.js";
+import { approve as approveItem, bounceTask, closeMergedElsewhere, enqueue as enqueueItem, kick, recoverMergeQueue, reject as rejectItem, runTestCommand } from "./merge-queue.js";
 import { Governor } from "./governor.js";
 
 const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, stdio: "pipe" }).toString();
@@ -752,6 +752,37 @@ test("bounceTask: an active item for a task is bounced with the reason, through 
   assert.equal(db.prepare("SELECT 1 FROM inbox WHERE kind = 'merge_bounced'").get(), undefined, "the owner caused it: no push row");
   bounceTask(deps as any, a.taskId, "again"); // nothing active: no-op
   assert.equal(JSON.parse(row(id).result).reason, "a dependency was rejected");
+});
+
+test("closeMergedElsewhere: an awaiting_approval head merged outside the queue closes, and the next item becomes the head", async () => {
+  const { db, session, run, enqueue, state, row, taskState } = await setup(null);
+  const a = await session({ "ce1.txt": "a\n" });
+  const b = await session({ "ce2.txt": "b\n" });
+  const head = await run(a.taskId);
+  const r = await enqueue(b.taskId);
+  assert.equal(r.statusCode, 201, r.body);
+  const next = r.json().id as string;
+  await sleep(200);
+  assert.equal(state(next), "queued", "the worker waits behind the head awaiting approval");
+  assert.deepEqual(inboxRows(db, "merge_ready").map((x) => x.done_at), [null]);
+
+  db.prepare("UPDATE tasks SET state='done' WHERE id=?").run(a.taskId); // the lead merged its PR on GitHub
+  assert.equal(closeMergedElsewhere(db, head, row(head).tested_sha), true);
+  assert.equal(state(head), "merged");
+  assert.deepEqual(JSON.parse(row(head).result), { merged_elsewhere: true, sha: row(head).tested_sha });
+  assert.ok(inboxRows(db, "merge_ready")[0].done_at, "merge_ready resolved");
+  await waitFor(() => state(next) === "awaiting_approval"); // kicked: b is the head now
+  assert.equal(taskState(b.taskId), "review");
+  const ev = db.prepare("SELECT detail FROM events WHERE kind = 'merge.closed_elsewhere'").all() as { detail: string }[];
+  assert.deepEqual(ev.map((e) => e.detail), [`${head}:${row(head).tested_sha}`]);
+
+  // In flight: never closed.
+  for (const s of ["testing", "merging", "rebasing"]) {
+    db.prepare("UPDATE merge_queue SET state=? WHERE id=?").run(s, next);
+    assert.equal(closeMergedElsewhere(db, next, null), false, s);
+    assert.equal(state(next), s);
+  }
+  assert.equal(taskState(b.taskId), "review");
 });
 
 test("stacked worktrees: several deps are merged in; a conflict fails with a clear reason and leaves nothing behind", async () => {
