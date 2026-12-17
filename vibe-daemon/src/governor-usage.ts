@@ -8,7 +8,8 @@
 // Read-only: no kill, no push, nothing from environ is logged or returned beyond the two tags.
 
 import type { DB } from "./db.js";
-import { notify, resolve as resolveInbox, type InboxKind } from "./inbox.js";
+import { splitProcStat } from "./external.js";
+import { notify, resolve as resolveInbox } from "./inbox.js";
 import type { Sources } from "./system.js";
 
 export const SAMPLE_MS = 30_000;
@@ -17,23 +18,21 @@ const PAGE = 4096; // rss is in pages
 const ORPHAN_AGE_S = 3600;
 const ORPHAN_WINDOW_MS = 10 * 60_000;
 const ORPHAN_CPU_PCT = 50;
-// Not in InboxKind yet (inbox.ts is outside this change): feed-only, never pushed.
-const ORPHAN_KIND = "orphan_process" as string as InboxKind;
+const ORPHAN_KIND = "orphan_process"; // feed-only (fyi), never pushed
 const TAG = /^[0-9A-Za-z-]{8,64}$/;
 
 // ---- pure parsers ---------------------------------------------------------------------------
 
 export type Stat = { comm: string; ppid: number; ticks: number; start: number; rssPages: number };
 
-/** /proc/<pid>/stat -> the fields we use, else null. comm may hold spaces and ')': split after the LAST ')' (as external.ts does). */
+/** /proc/<pid>/stat -> the fields we use, else null (external.ts splits it). */
 export function parseStat(text: string): Stat | null {
-  const open = text.indexOf("(");
-  const close = text.lastIndexOf(")");
-  if (open < 0 || close < open) return null;
-  const f = text.slice(close + 2).split(" "); // f[0] = field 3 (state)
+  const s = splitProcStat(text);
+  if (!s) return null;
+  const f = s.f;
   const [ppid, utime, stime, start, rss] = [f[1], f[11], f[12], f[19], f[21]].map(Number);
   if (![ppid, utime, stime, start, rss].every(Number.isFinite)) return null;
-  return { comm: text.slice(open + 1, close), ppid, ticks: utime + stime, start, rssPages: rss };
+  return { comm: s.comm, ppid, ticks: utime + stime, start, rssPages: rss };
 }
 
 export type EnvTags = { sessionTag: string | null; claudePid: number | null };

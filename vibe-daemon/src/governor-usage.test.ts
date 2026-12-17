@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { openDb } from "./db.js";
 import { Governor } from "./governor.js";
+import { sectionOf } from "./inbox.js";
 import { envTags, parseStat, readProcs, SAMPLE_MS, UsageSampler } from "./governor-usage.js";
 import type { Sources } from "./system.js";
 
@@ -149,6 +150,7 @@ test("orphans: idle self-daemonized process is not flagged; a spinning one is fl
   assert.equal(rows[0].target_kind, "system");
   assert.equal(rows[0].target_id, "orphan:401:1000");
   assert.equal(rows[0].project_id, "p1");
+  assert.equal(sectionOf(rows[0].kind), "fyi");
   const o = s.view().orphans;
   assert.equal(o.length, 1);
   assert.deepEqual({ ...o[0], cpuPct: Math.round(o[0].cpuPct) }, { pid: 401, comm: "vitest-worker", sessionId: "s1", projectId: "p1", cpuPct: 100, rssBytes: 2000 * 4096, ageS: o[0].ageS, inboxTargetId: "orphan:401:1000" });
