@@ -1,7 +1,7 @@
 # 81 — Handoff rollover: fix the shipped flow, then opt-in automatic
 
-**Status:** accepted 2026-12-17 (owner asked for "auto handoff and clear within a session";
-recommended answers taken). Builds on [40](40-context-meter-compact.md) and
+**Status:** building — H1, H2, H3 shipped 2026-12-17; H4 open. Accepted 2026-12-17 (owner asked
+for "auto handoff and clear within a session"; recommended answers taken). Builds on [40](40-context-meter-compact.md) and
 [ADR 0028](../decisions/0028-work-management-standard.md) item 7.
 
 ## Why
@@ -36,7 +36,8 @@ no one is watching (overnight work, run workers).
 - **H1 — fix the shipped flow (app + daemon, small):** resume prompt reads the exact path the
   agent replied with (daemon checks it exists under the session cwd), not "the newest file"; the
   fresh session keeps mode, model and effort; the old session is stopped once the new one is
-  live; for worktree sessions "start fresh" is disabled with a reason until H3.
+  live; for worktree sessions "start fresh" is disabled with a reason until H3. (H3 lifted
+  it; the new-session path is now only the fallback for a daemon without the H3 route.)
 - **H2 — spike: in-place clear over the SDK.** Handoff turn → daemon sends `/clear` → expect
   `conversation_reset`, store `new_conversation_id`, notice row "Handed off → path", send the
   resume prompt. Confirms: it works, the id changes, resume after a daemon restart lands on the
@@ -57,3 +58,22 @@ no one is watching (overnight work, run workers).
 ## Owner decisions (2026-12-17, recommended taken)
 - Manual stays the default; automatic is opt-in per session.
 - Automatic handoffs are not committed.
+
+## What shipped
+- **H3 — in-place rollover (2026-12-17, PR #124).** `POST /sessions/:id/rollover` (bearer; `202`
+  started, `409` mid-turn or not running, `400` non-Claude, `404` unknown). The daemon sends the
+  handoff instruction as a turn, parses the `docs/handoffs/….md` path from the final reply (same
+  rule as the app's H1 parser), checks that the file exists under the session's cwd or worktree,
+  streams `/clear`, stores the notice `Handed off → <path>`, sends `{t:"rolled_over", path}` and
+  pushes `Read <path> and continue from it.`. The session row, worktree, mode, model, effort and
+  clients stay the same, so worktree sessions are supported. No path, a missing file or a failed
+  handoff turn sends `error` "Rollover stopped: …" and nothing is cleared. The resumable id stays
+  the post-reset `init` `session_id`, never `new_conversation_id` (H2); a test pins it.
+  Files: `vibe-daemon/src/rollover.ts`, `claude.ts` (`rollover()`, `afterRollTurn`), `sessions.ts`;
+  app `chat/data/rollover_api.dart`, `chat_screen.dart` (`_startFresh`; a `404` from an older
+  daemon falls back to H1, except for worktree sessions), `chat_session_controller.dart`
+  (`rolled_over` notice). Protocols: `claude-ws.md`, `session-rest.md`.
+  Tests: `claude.test.ts` (fake SDK stream: full flow, no path, missing file, busy),
+  `sessions.test.ts` (route), `rollover.test.ts`; app `rollover_inplace_test.dart`. Real check:
+  a real SDK session with Haiku in a scratch repo rolled over end to end, and the next turn read
+  the handoff file with an empty context.
