@@ -71,6 +71,10 @@ import 'mode_widgets.dart';
 import 'rewind_sheet.dart';
 import '../../../core/errors.dart';
 
+/// Effort for fresh sessions by id (proposal 81 H1), set by their chat once the daemon reports
+/// its effort levels: POST /sessions takes no effort, so it goes over the socket.
+final pendingFreshEffortProvider = Provider<Map<String, String>>((ref) => {});
+
 /// A Claude chat for one session: streamed replies, tool-approval prompts, and
 /// the same reconnect resilience as the terminal. Close = DELETE /sessions/:id.
 class ChatScreen extends ConsumerStatefulWidget {
@@ -341,7 +345,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     _wasBusy = _controller.busy;
     // A fresh session keeps the old one's effort: set it once the daemon reports the levels.
     if (_controller.effortLevels.isNotEmpty) {
-      final effort = pendingFreshEffort.remove(widget.session.id);
+      final effort = ref.read(pendingFreshEffortProvider).remove(widget.session.id);
       if (effort != null && effort != _controller.effort) _controller.setEffort(effort);
     }
     if (hasPrompt && !_promptNudged) {
@@ -782,15 +786,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   /// is live. No path → an error, no new session (proposal 81 H1).
   Future<void> _openFresh({String? reply, bool stopOld = false}) async {
     try {
-      final s = await createFreshSession(
-        SessionApi(dioFor(widget.creds)),
+      final api = SessionApi(dioFor(widget.creds));
+      final pending = ref.read(pendingFreshEffortProvider);
+      final request = freshSessionRequest(
         old: widget.session,
         reply: reply ?? _lastReply(),
         title: '⟳ ${_controller.title ?? widget.session.label}',
         mode: _controller.mode,
         model: _controller.model,
         effort: _controller.effort,
-        stopOld: stopOld,
+      );
+      final s = await startFresh(
+        request,
+        create: (r) async {
+          final s = await api.create(r.projectId, kind: 'claude', title: r.title, model: r.model, mode: r.mode, initialPrompt: r.initialPrompt);
+          if (r.effort != null) pending[s.id] = r.effort!;
+          return s;
+        },
+        stopOld: stopOld ? () => api.delete(widget.session.id) : null, // DELETE: the only stop a client has
       );
       if (!mounted) return;
       final open = widget.onOpenSession;

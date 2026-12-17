@@ -1,35 +1,27 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibemobile/features/chat/domain/context_usage.dart';
 import 'package:vibemobile/features/chat/domain/rollover.dart';
 import 'package:vibemobile/features/chat/domain/session_mode.dart';
 import 'package:vibemobile/features/chat/presentation/context_sheet.dart';
-import 'package:vibemobile/features/sessions/data/session_api.dart';
 import 'package:vibemobile/features/sessions/domain/session.dart';
 
 // Proposal 81 H1: the fresh session reads the exact handoff path, keeps mode, model and effort,
 // the old session stops once the new one is live, and worktree sessions can't start fresh yet.
 
-class FakeApi extends SessionApi {
-  FakeApi() : super(Dio());
-  final creates = <Map<String, Object?>>[];
-  final calls = <String>[]; // 'create' / 'delete:<id>', in order
+/// Records create/stop calls in order; the create returns a session with [status].
+class Recorder {
+  final calls = <String>[]; // 'create' / 'stop', in order
+  final requests = <FreshSessionRequest>[];
   String status = 'live';
 
-  @override
-  Future<Session> create(String projectId,
-      {String kind = 'terminal', String? title, String? initialPrompt, String? model, String? preset, SessionMode? mode, bool worktree = false}) async {
+  Future<Session> create(FreshSessionRequest r) async {
     calls.add('create');
-    creates.add({'project': projectId, 'kind': kind, 'title': title, 'prompt': initialPrompt, 'model': model, 'mode': mode, 'worktree': worktree});
-    return Session(id: 's2', projectId: 'p1', kind: 'claude', status: status, createdAt: '2026-12-17T00:00:00Z');
+    requests.add(r);
+    return Session(id: 's2', projectId: r.projectId, kind: 'claude', status: status, createdAt: '2026-12-17T00:00:00Z');
   }
 
-  @override
-  Future<WorktreeKept?> delete(String sessionId) async {
-    calls.add('delete:$sessionId');
-    return null;
-  }
+  Future<void> stop() async => calls.add('stop');
 }
 
 const old = Session(id: 's1', projectId: 'p1', kind: 'claude', status: 'live', createdAt: '2026-12-17T00:00:00Z', model: 'opus');
@@ -56,48 +48,50 @@ void main() {
     });
   });
 
-  test('fresh session carries the exact path, mode, model and effort', () async {
-    final api = FakeApi();
-    final s = await createFreshSession(api,
+  test('fresh session request carries the exact path, mode, model and effort', () {
+    final r = freshSessionRequest(
         old: old, reply: 'Done: `docs/handoffs/2026-12-17-x.md`', title: '⟳ t', mode: SessionMode.plan, model: 'sonnet', effort: 'high');
-    expect(s.id, 's2');
-    expect(api.creates, hasLength(1));
-    final c = api.creates.single;
-    expect(c['project'], 'p1');
-    expect(c['kind'], 'claude');
-    expect(c['mode'], SessionMode.plan);
-    expect(c['model'], 'sonnet');
-    expect(c['prompt'], contains('docs/handoffs/2026-12-17-x.md'));
-    expect(c['prompt'], isNot(contains('newest')));
-    expect(pendingFreshEffort.remove('s2'), 'high'); // applied by the new chat over its socket
+    expect(r.projectId, 'p1');
+    expect(r.title, '⟳ t');
+    expect(r.mode, SessionMode.plan);
+    expect(r.model, 'sonnet');
+    expect(r.effort, 'high');
+    expect(r.initialPrompt, contains('docs/handoffs/2026-12-17-x.md'));
+    expect(r.initialPrompt, isNot(contains('newest')));
+  });
+
+  test("model falls back to the old session's", () {
+    expect(freshSessionRequest(old: old, reply: 'docs/handoffs/a.md', title: 't').model, 'opus');
+  });
+
+  test('no path in the reply → error, no fresh session', () {
+    expect(() => freshSessionRequest(old: old, reply: 'Something went wrong.', title: 't'), throwsA(isA<NoHandoffPath>()));
   });
 
   test('old session is stopped only after the new one is live', () async {
-    final api = FakeApi();
-    await createFreshSession(api, old: old, reply: 'docs/handoffs/a.md', title: 't', stopOld: true);
-    expect(api.calls, ['create', 'delete:s1']);
+    final rec = Recorder();
+    final r = freshSessionRequest(old: old, reply: 'docs/handoffs/a.md', title: 't', effort: 'high');
+    final s = await startFresh(r, create: rec.create, stopOld: rec.stop);
+    expect(s.id, 's2');
+    expect(rec.calls, ['create', 'stop']);
+    expect(rec.requests.single, same(r));
   });
 
   test('old session kept when the new one is not live, or when not asked', () async {
-    final api = FakeApi()..status = 'dead';
-    await createFreshSession(api, old: old, reply: 'docs/handoffs/a.md', title: 't', stopOld: true);
-    final api2 = FakeApi();
-    await createFreshSession(api2, old: old, reply: 'docs/handoffs/a.md', title: 't');
-    expect(api.calls, ['create']);
-    expect(api2.calls, ['create']);
+    final r = freshSessionRequest(old: old, reply: 'docs/handoffs/a.md', title: 't');
+    final dead = Recorder()..status = 'dead';
+    await startFresh(r, create: dead.create, stopOld: dead.stop);
+    final notAsked = Recorder();
+    await startFresh(r, create: notAsked.create);
+    expect(dead.calls, ['create']);
+    expect(notAsked.calls, ['create']);
   });
 
-  test('model falls back to the old session\'s', () async {
-    final api = FakeApi();
-    await createFreshSession(api, old: old, reply: 'docs/handoffs/a.md', title: 't');
-    expect(api.creates.single['model'], 'opus');
-  });
-
-  test('no path in the reply → error, no fresh session', () async {
-    final api = FakeApi();
-    await expectLater(createFreshSession(api, old: old, reply: 'Something went wrong.', title: 't', stopOld: true),
-        throwsA(isA<NoHandoffPath>()));
-    expect(api.calls, isEmpty);
+  test('a failed stop still returns the fresh session', () async {
+    final rec = Recorder();
+    final r = freshSessionRequest(old: old, reply: 'docs/handoffs/a.md', title: 't');
+    final s = await startFresh(r, create: rec.create, stopOld: () async => throw Exception('net'));
+    expect(s.id, 's2');
   });
 
   test('worktree sessions are blocked with a reason', () {

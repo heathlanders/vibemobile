@@ -1,8 +1,7 @@
 // "Write handoff & start fresh" (ADR 0028): instead of letting a long session auto-compact
 // (lossy, at a full window), the session writes a Handoff file on purpose and a new chat
-// resumes from it. Strings + the create call → unit-tested (proposal 81 H1).
+// resumes from it. Pure → unit-tested (proposal 81 H1).
 
-import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
 import 'session_mode.dart';
 
@@ -43,40 +42,52 @@ class NoHandoffPath implements Exception {
   String toString() => 'The reply did not name a handoff file in docs/handoffs/.';
 }
 
-/// Effort for fresh sessions by id, set by the chat once the daemon reports its effort levels:
-/// POST /sessions takes no effort, so it goes over the socket like a manual change.
-final pendingFreshEffort = <String, String>{};
+/// What the fresh session is created with: the old session's project, mode, model and effort,
+/// and a first turn that reads the exact handoff file.
+class FreshSessionRequest {
+  const FreshSessionRequest({required this.projectId, required this.title, required this.initialPrompt, this.mode, this.model, this.effort});
+  final String projectId;
+  final String title;
+  final String initialPrompt;
+  final SessionMode? mode;
+  final String? model;
+  final String? effort;
+}
 
-/// Create the fresh session that resumes from the handoff named in [reply], keeping the old
-/// session's [mode], [model] and [effort]. With [stopOld], the old session is stopped once the
-/// new one is live (it would hold a session slot). Throws [NoHandoffPath] (without calling
-/// [api]) when [reply] names no path.
-Future<Session> createFreshSession(
-  SessionApi api, {
+/// The request for a fresh session resuming from the handoff named in [reply]. Throws
+/// [NoHandoffPath] when [reply] names none.
+FreshSessionRequest freshSessionRequest({
   required Session old,
   required String? reply,
   required String title,
   SessionMode? mode,
   String? model,
   String? effort,
-  bool stopOld = false,
-}) async {
+}) {
   final path = handoffPathFrom(reply);
   if (path == null) throw const NoHandoffPath();
-  final s = await api.create(
-    old.projectId,
-    kind: 'claude',
+  return FreshSessionRequest(
+    projectId: old.projectId,
     title: title,
-    model: model ?? old.model,
-    mode: mode,
     initialPrompt: resumeInstruction(path),
+    mode: mode,
+    model: model ?? old.model,
+    effort: effort,
   );
-  if (effort != null) pendingFreshEffort[s.id] = effort;
-  if (stopOld && s.isLive) {
-    // DELETE is the only stop the daemon offers a client. If it fails the fresh chat still
-    // opens; the idle reaper frees the old one later.
+}
+
+/// Create the fresh session for [request]; then, with [stopOld], stop the old session once the
+/// new one is live (it would hold a session slot). A failed stop doesn't fail the rollover: the
+/// fresh chat still opens and the idle reaper frees the old one later.
+Future<Session> startFresh(
+  FreshSessionRequest request, {
+  required Future<Session> Function(FreshSessionRequest request) create,
+  Future<void> Function()? stopOld,
+}) async {
+  final s = await create(request);
+  if (stopOld != null && s.isLive) {
     try {
-      await api.delete(old.id);
+      await stopOld();
     } catch (_) {}
   }
   return s;
