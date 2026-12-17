@@ -7,6 +7,7 @@ import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../multichat/presentation/multi_chat_screen.dart';
 import '../../projects/presentation/new_project_screen.dart';
+import '../../projects/presentation/project_page.dart';
 import '../../prompts/presentation/prompt_list_screen.dart';
 import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
@@ -155,7 +156,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   project: projects[i],
                   liveCount: counts[projects[i].id] ?? 0,
                   tickets: tickets[projects[i].id],
-                  onTap: () => _go(ProjectSessionsScreen(creds: widget.creds, project: projects[i])),
+                  onTap: () => openProjectPage(context, widget.creds, projects[i]),
                 ),
               ),
             );
