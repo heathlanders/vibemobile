@@ -11,7 +11,7 @@ import { tickContinuations } from "./limit.js";
 import { tickSchedules } from "./schedule.js";
 import {
   Governor, PRESSURE_REAP_MS, WAIT_NOTE_MS, _setGovernorForTest, governor as realGovernor, memoryReasons, parseCgroupPath,
-  parsePsi, readReadings, reapOneIdle, thresholds, type Readings,
+  parsePsi, pinnedBytes, readReadings, reapOneIdle, thresholds, type Readings,
 } from "./governor.js";
 import type { Usage } from "./usage.js";
 import type { Sources } from "./system.js";
@@ -56,23 +56,36 @@ test("parsers: PSI some avg10, cgroup v2 path, env thresholds with defaults", ()
   assert.equal(parsePsi("garbage"), null);
   assert.equal(parseCgroupPath("0::/user.slice/vibe-daemon.service\n"), "/user.slice/vibe-daemon.service");
   assert.equal(parseCgroupPath("12:memory:/old\n"), null);
-  assert.deepEqual(thresholds({}), { minAvailGb: 4, maxSwapPct: 50, maxMemPsi: 20, heavySlots: 2, taskUsd: 5, maxPlanPct: 90, minSwapPagesS: 100 });
+  assert.deepEqual(thresholds({}), { minAvailGb: 4, maxSwapPct: 85, maxMemPsi: 20, heavySlots: 2, taskUsd: 5, maxPlanPct: 90 });
   const t = thresholds({ VIBE_GOV_MIN_AVAIL_GB: "8", VIBE_GOV_HEAVY_SLOTS: "3", VIBE_GOV_MAX_PLAN_PCT: "oops" });
   assert.equal(t.minAvailGb, 8);
   assert.equal(t.heavySlots, 3);
   assert.equal(t.maxPlanPct, 90, "a bad value falls back to the default");
 });
 
+// The daemon cgroup (v2) at /vibe.service. Sizes in GiB.
+const cg = (o: { current: number; high?: string; anon?: number; file?: number; shmem?: number; kernel?: number; psi?: number; swapMax?: string }) => ({
+  "/proc/self/cgroup": "0::/vibe.service\n",
+  "/sys/fs/cgroup/vibe.service/memory.current": String(Math.round(o.current * GIB)),
+  "/sys/fs/cgroup/vibe.service/memory.high": o.high ?? String(11 * GIB),
+  ...(o.anon === undefined
+    ? {}
+    : {
+        "/sys/fs/cgroup/vibe.service/memory.stat":
+          `anon ${Math.round(o.anon * GIB)}\nfile ${Math.round((o.file ?? 0) * GIB)}\nkernel ${Math.round((o.kernel ?? 0) * GIB)}\nkernel_stack 1\nshmem ${Math.round((o.shmem ?? 0) * GIB)}\n`,
+      }),
+  ...(o.psi === undefined ? {} : { "/sys/fs/cgroup/vibe.service/memory.pressure": psi(o.psi) }),
+  ...(o.swapMax === undefined ? {} : { "/sys/fs/cgroup/vibe.service/memory.swap.max": o.swapMax + "\n" }),
+});
+
 test("each signal blocks admission on its own", () => {
-  const cg = (cur: number, high: string) => ({
-    "/proc/self/cgroup": "0::/vibe.service\n",
-    "/sys/fs/cgroup/vibe.service/memory.current": String(cur),
-    "/sys/fs/cgroup/vibe.service/memory.high": high,
-  });
   const cases: [string, Record<string, string>, RegExp][] = [
     ["available memory", { ...GOOD(), "/proc/meminfo": meminfo(3.9) }, /available memory 3\.9 GB is under 4 GB/],
-    ["memory PSI", { ...GOOD(), "/proc/pressure/memory": psi(20) }, /memory pressure 20/],
-    ["daemon cgroup", { ...GOOD(), ...cg(9.1 * GIB, String(10 * GIB)) }, /daemon memory at 91% of its limit/],
+    ["memory PSI", { ...GOOD(), "/proc/pressure/memory": psi(20) }, /^memory pressure 20 \(limit 20\)$/],
+    ["daemon cgroup PSI", { ...GOOD(), ...cg({ current: 5, anon: 2, psi: 25 }) }, /^daemon memory pressure 25 \(limit 20\)$/],
+    ["pinned memory", { ...GOOD(), ...cg({ current: 9.5, high: String(10 * GIB), anon: 7, shmem: 0.5, kernel: 0.5, file: 1.5 }) },
+      /^daemon pinned memory 8\.0 GB \(anon\+shmem\+kernel\) at 80% of its limit \(limit 80%\)$/],
+    ["swap backstop", { ...GOOD(), "/proc/meminfo": meminfo(10, 85) }, /^swap 85% used \(limit 85%\)$/],
   ];
   for (const [name, files, re] of cases) {
     const { g } = box(files);
@@ -81,55 +94,79 @@ test("each signal blocks admission on its own", () => {
     assert.match((a as { reason: string }).reason, re, name);
   }
   assert.equal(box(GOOD()).g.admit("t").ok, true);
-  assert.equal(box({ ...GOOD(), ...cg(5 * GIB, String(10 * GIB)) }).g.admit("t").ok, true, "cgroup at 50% is fine");
-  assert.equal(box({ ...GOOD(), ...cg(5 * GIB, "max") }).g.admit("t").ok, true, "memory.high=max means no limit");
+  assert.equal(box({ ...GOOD(), ...cg({ current: 5, anon: 4, high: "max" }) }).g.admit("t").ok, true, "memory.high=max means no limit");
+  assert.equal(box({ ...GOOD(), "/proc/meminfo": meminfo(10, 84.9) }).g.admit("t").ok, true, "swap under the backstop");
 });
 
-const vmstat = (pages: number) => `pgfault 1\npswpin ${Math.floor(pages / 2)}\npswpout ${pages - Math.floor(pages / 2)}\n`;
+test("2026-12-17 incident: memory.current 98% of high but mostly page cache, swap 51%, PSI 0 -> admits", () => {
+  const files = {
+    "/proc/meminfo": meminfo(15.9, 51),
+    "/proc/pressure/memory": psi(0),
+    "/proc/pressure/cpu": psi(0),
+    ...cg({ current: 10.8, anon: 4.2, file: 4.6, kernel: 0.8, shmem: 0, psi: 0, swapMax: "max" }),
+  };
+  const { g } = box(files);
+  assert.deepEqual(g.admit("t"), { ok: true });
+  const v = g.view();
+  assert.equal(v.readings.cgroupPct, 98, "memory.current is still shown");
+  assert.equal(v.readings.pinnedPct, 45);
+  assert.equal(v.readings.cgroup?.swapMax, "max");
+  assert.equal(v.readings.cgroup?.psi, 0);
+  assert.equal(v.thresholds.pinnedPct, 80);
+  assert.equal(v.thresholds.maxSwapPct, 85);
+});
 
-test("swap: full but idle does not block; full and moving does; the first sample never blocks", () => {
-  const full = { ...GOOD(), "/proc/meminfo": meminfo(10, 80), "/proc/vmstat": vmstat(1000) };
-  const { g, src, advance } = box(full);
-  assert.equal(g.readings().swapPagesPerS, null, "no previous sample");
-  assert.equal(g.admit("t").ok, true, "first sample does not block");
-  src.files["/proc/vmstat"] = vmstat(1000); // nothing moved over the next 10 s
-  advance(10_000);
-  assert.equal(g.readings().swapPagesPerS, 0);
-  assert.equal(g.admit("t").ok, true, "swap 80% used but idle");
-  src.files["/proc/vmstat"] = vmstat(1000 + 5000); // 500 pages/s over 10 s
-  advance(10_000);
+test("a real squeeze blocks with every reason named", () => {
+  const files = {
+    "/proc/meminfo": meminfo(10, 90),
+    "/proc/pressure/memory": psi(35),
+    "/proc/pressure/cpu": psi(0),
+    ...cg({ current: 10.9, anon: 8.5, file: 1, kernel: 0.6, shmem: 0.3, psi: 40, swapMax: String(2 * GIB) }),
+  };
+  const { g } = box(files);
   const a = g.admit("t");
   assert.equal(a.ok, false);
-  assert.match((a as { reason: string }).reason, /swap 80% used \(limit 50%\) and moving 500 pages\/s \(limit 100\)/);
-  src.files["/proc/vmstat"] = vmstat(1000 + 5000 + 100); // calms down: 10 pages/s
-  advance(10_000);
-  assert.equal(g.admit("t").ok, true);
+  const reasons = (a as { reason: string }).reason.split("; ");
+  assert.deepEqual(reasons, [
+    "swap 90% used (limit 85%)",
+    "memory pressure 35 (limit 20)",
+    "daemon memory pressure 40 (limit 20)",
+    "daemon pinned memory 9.4 GB (anon+shmem+kernel) at 85% of its limit (limit 80%)",
+  ]);
+  assert.equal(g.readings().cgroup?.swapMax, 2 * GIB);
 });
 
-test("swap: activity alone (swap under the limit) or no /proc/vmstat never blocks; VIBE_GOV_MIN_SWAP_PAGES_S is honoured", () => {
-  const busy = box({ ...GOOD(), "/proc/meminfo": meminfo(10, 10), "/proc/vmstat": vmstat(0) });
-  busy.g.readings();
-  busy.src.files["/proc/vmstat"] = vmstat(100_000);
-  busy.advance(10_000);
-  assert.equal(busy.g.admit("t").ok, true, "swap only 10% used");
-  const noVm = box({ ...GOOD(), "/proc/meminfo": meminfo(10, 90) });
-  noVm.g.readings();
-  noVm.advance(10_000);
-  assert.equal(noVm.g.admit("t").ok, true, "no vmstat: unknown never blocks");
-  const t = box({ ...GOOD(), "/proc/meminfo": meminfo(10, 90), "/proc/vmstat": vmstat(0) }, { VIBE_GOV_MIN_SWAP_PAGES_S: "5" });
-  t.g.readings();
-  t.src.files["/proc/vmstat"] = vmstat(100); // 10 pages/s
-  t.advance(10_000);
-  assert.equal(t.g.admit("t").ok, false);
+test("pinnedBytes: anon + shmem + kernel, not kernel_stack; any of the three missing -> null", () => {
+  assert.equal(pinnedBytes("anon 10\nfile 99\nkernel_stack 7\nkernel 3\nshmem 2\n"), 15);
+  assert.equal(pinnedBytes("anon 10\nfile 99\nshmem 2\n"), null, "kernel is missing on old kernels");
+  assert.equal(pinnedBytes(null), null);
+});
+
+const vmstat = (pswpin: number, pswpout = 0) => `pgfault 1\npswpin ${pswpin}\npswpout ${pswpout}\n`;
+
+test("swap-in rate is shown (pswpin delta) but never gates; the first sample has no rate", () => {
+  const { g, src, advance } = box({ ...GOOD(), "/proc/meminfo": meminfo(10, 50), "/proc/vmstat": vmstat(1000) });
+  assert.equal(g.readings().swapInPerS, null, "no previous sample");
+  src.files["/proc/vmstat"] = vmstat(1000 + 50_000, 9_999_999); // 5000 pages/s in; pswpout is ignored
+  advance(10_000);
+  assert.equal(g.readings().swapInPerS, 5000);
+  assert.equal(g.admit("t").ok, true, "a high swap-in rate alone does not block");
+  assert.equal(g.view().readings.swapInPerS, 5000);
 });
 
 test("missing files never block", () => {
   const { g } = box({});
   const r = g.readings();
-  assert.deepEqual(r, { memTotal: null, memAvailable: null, swapUsedPct: null, memPsi: null, cpuPsi: null, cgroup: null, swapPages: null, swapPagesPerS: null });
+  assert.deepEqual(r, { memTotal: null, memAvailable: null, swapUsedPct: null, memPsi: null, cpuPsi: null, cgroup: null, swapIn: null, swapInPerS: null });
   assert.equal(g.admit("t").ok, true);
   const half = readReadings(fakeSrc({ "/proc/meminfo": meminfo(10) })); // meminfo but no PSI / cgroup
   assert.equal(memoryReasons(half, thresholds({})).length, 0);
+  // cgroup present, but no memory.stat / memory.pressure / memory.swap.max: memory.current at 99% alone never blocks
+  const noStat = box({ ...GOOD(), ...cg({ current: 10.9 }) });
+  assert.deepEqual(noStat.g.readings().cgroup, { current: Math.round(10.9 * GIB), high: 11 * GIB, pinned: null, psi: null, swapMax: null });
+  assert.equal(noStat.g.admit("t").ok, true);
+  const garbage = box({ ...GOOD(), ...cg({ current: 10.9 }), "/sys/fs/cgroup/vibe.service/memory.stat": "nonsense", "/sys/fs/cgroup/vibe.service/memory.pressure": "nonsense" });
+  assert.equal(garbage.g.admit("t").ok, true, "unparseable files never block");
 });
 
 test("readings are cached for ~2 s", () => {
@@ -511,6 +548,30 @@ test("inactive governor (tests, tools) never gates", () => {
 });
 
 test("memoryReasons ignores nulls individually", () => {
-  const r: Readings = { memTotal: null, memAvailable: 1 * GIB, swapUsedPct: null, swapPages: null, swapPagesPerS: null, memPsi: null, cpuPsi: 99, cgroup: null };
+  const r: Readings = { memTotal: null, memAvailable: 1 * GIB, swapUsedPct: null, swapIn: null, swapInPerS: null, memPsi: null, cpuPsi: 99, cgroup: null };
   assert.equal(memoryReasons(r, thresholds({})).length, 1, "only the memory reading speaks; CPU PSI is reported, not gating");
+});
+
+test("hermetic: the box's VIBE_GOV_* / VIBE_BUDGET_* env is read only by start(), never by enable() or tests", () => {
+  const saved = { swap: process.env.VIBE_GOV_MAX_SWAP_PCT, task: process.env.VIBE_BUDGET_TASK_USD };
+  process.env.VIBE_GOV_MAX_SWAP_PCT = "77";
+  process.env.VIBE_BUDGET_TASK_USD = "500";
+  try {
+    const g = new Governor({ src: fakeSrc(GOOD()), usage: () => null });
+    g.enable(openDb(":memory:"));
+    assert.equal(g.th.maxSwapPct, 85, "defaults, not the ambient env");
+    assert.equal(g.th.taskUsd, 5);
+    const stop = g.start(openDb(":memory:"));
+    stop();
+    assert.equal(g.th.maxSwapPct, 77, "production start() reads the env");
+    assert.equal(g.th.taskUsd, 500);
+    const given = new Governor({ src: fakeSrc(GOOD()), env: { VIBE_GOV_MAX_SWAP_PCT: "60" }, usage: () => null });
+    given.start(openDb(":memory:"))();
+    assert.equal(given.th.maxSwapPct, 60, "an explicit env wins over process.env");
+  } finally {
+    for (const [k, v] of [["VIBE_GOV_MAX_SWAP_PCT", saved.swap], ["VIBE_BUDGET_TASK_USD", saved.task]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });
