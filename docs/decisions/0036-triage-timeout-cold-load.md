@@ -1,6 +1,6 @@
 # ADR 0036 — Triage timeout covers a cold model load
 
-**Status:** Proposed (2026-12-17, proposal 76 T2). Supersedes the 20 s timeout in ADR 0034 §5;
+**Status:** Accepted (2026-12-17, proposal 76 T2; owner: "go with recommended"). Supersedes the 20 s timeout in ADR 0034 §5;
 the rest of §5 stands.
 
 ## Context
