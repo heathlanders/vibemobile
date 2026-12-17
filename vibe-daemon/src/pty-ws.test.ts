@@ -16,6 +16,7 @@ import { openDb } from "./db.js";
 import { buildApp } from "./app.js";
 import { createPairingCode } from "./auth.js";
 import { realTmux } from "./tmux.js";
+import { ATTACH_QUEUE_FULL } from "./pty-ws.js";
 
 const execFileP = promisify(execFile);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -27,8 +28,8 @@ async function waitFor(ok: () => boolean | Promise<boolean>, ms = 20_000): Promi
   while (!(await ok()) && Date.now() < end) await sleep(50);
 }
 
-// The route adds its message listener after async tmux calls; frames sent before
-// that are dropped. Resend a good resize until `ok()` (default: the PTY drew).
+// Resend a good resize until `ok()` (default: the PTY drew). Frames sent before
+// the attach is ready are queued server-side; resending just paces the wait.
 async function resizeUntil(ws: WebSocket, ok: () => boolean, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok() && Date.now() < end) {
@@ -255,6 +256,102 @@ test("PTY WS: revoke while the attach is still awaiting tmux never attaches", { 
   release();
   await sleep(300);
   assert.equal(attaches, 0, "a socket revoked mid-attach is never attached to tmux");
+});
+
+test("PTY WS: frames sent the instant the socket opens are applied once attached", { skip: !tmuxInstalled }, async (t) => {
+  const db = openDb(":memory:");
+  const tmux = realTmux(SOCK + "g");
+  await tmux.ensureGlobals();
+  const app = await buildApp(db, tmux);
+  await app.listen({ host: "127.0.0.1", port: 0 });
+  const port = (app.server.address() as AddressInfo).port;
+  t.after(async () => {
+    await app.close();
+    await execFileP("tmux", ["-L", SOCK + "g", "kill-server"]).catch(() => {});
+  });
+
+  const { token } = (
+    await app.inject({ method: "POST", url: "/pair", payload: { code: createPairingCode(db), device_name: "t" } })
+  ).json();
+  db.prepare("INSERT INTO projects (id, path, name, type) VALUES (?,?,?,?)").run("p_ok", REPO_DIR, "vibemobile", "unknown");
+  const id = (
+    await app.inject({
+      method: "POST",
+      url: "/sessions",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { project_id: "p_ok", kind: "terminal" },
+    })
+  ).json().id;
+
+  // One resize and one input, sent synchronously on 'open' — before the route has
+  // finished its tmux calls. Never resent.
+  const a = attach(port, id, token);
+  a.ws.on("open", () => {
+    a.ws.send(frame(OP_RESIZE, JSON.stringify({ cols: 101, rows: 31 })));
+    a.ws.send(frame(OP_INPUT, "echo EARLY_$((6*7))\n"));
+  });
+  await a.opened;
+  await waitFor(() => /EARLY_42/.test(a.out.text));
+  assert.match(a.out.text, /EARLY_42/, "input sent on open is echoed");
+  // tmux applies the pane resize a beat after the client's; poll the pane size
+  // (rows = 31 minus tmux's status line), never resending the resize.
+  await waitFor(async () => {
+    a.ws.send(frame(OP_INPUT, "echo SIZE_$(stty size | tr ' ' x)\n"));
+    await sleep(300);
+    return /SIZE_30x101/.test(a.out.text);
+  });
+  assert.match(a.out.text, /SIZE_30x101/, "resize sent on open took effect");
+  a.ws.close();
+  await sleep(200);
+});
+
+test("PTY WS: flooding frames before attach closes ATTACH_QUEUE_FULL, never attaches", { skip: !tmuxInstalled, timeout: 30_000 }, async (t) => {
+  const db = openDb(":memory:");
+  const real = realTmux(SOCK + "h");
+  await real.ensureGlobals();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let attaches = 0;
+  const tmux = {
+    ...real,
+    detachOthers: async (id: string) => {
+      await gate;
+      return real.detachOthers(id);
+    },
+    attach: (id: string, c: number, r: number) => {
+      attaches++;
+      return real.attach(id, c, r);
+    },
+  };
+  const app = await buildApp(db, tmux);
+  await app.listen({ host: "127.0.0.1", port: 0 });
+  const port = (app.server.address() as AddressInfo).port;
+  t.after(async () => {
+    await app.close();
+    await execFileP("tmux", ["-L", SOCK + "h", "kill-server"]).catch(() => {});
+  });
+
+  const { token } = (
+    await app.inject({ method: "POST", url: "/pair", payload: { code: createPairingCode(db), device_name: "t" } })
+  ).json();
+  db.prepare("INSERT INTO projects (id, path, name, type) VALUES (?,?,?,?)").run("p_ok", REPO_DIR, "vibemobile", "unknown");
+  const id = (
+    await app.inject({
+      method: "POST",
+      url: "/sessions",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { project_id: "p_ok", kind: "terminal" },
+    })
+  ).json().id;
+
+  const a = attach(port, id, token);
+  await a.opened; // the route is parked in detachOthers
+  const closed = new Promise<number>((resolve) => a.ws.on("close", (c) => resolve(c)));
+  for (let i = 0; i < 65; i++) a.ws.send(frame(OP_INPUT, "x"));
+  assert.equal(await closed, ATTACH_QUEUE_FULL, "65th early frame overflows the queue");
+  release();
+  await sleep(300);
+  assert.equal(attaches, 0, "an overflowed socket is never attached");
 });
 
 test("PTY WS: attaching a nonexistent session closes 4404", { skip: !tmuxInstalled }, async (t) => {
