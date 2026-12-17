@@ -393,22 +393,15 @@ export async function verifyWork(env: VerifyEnv, i: VerifyInput): Promise<Verify
     if (!i.base || !/^[0-9a-f]{40}$/.test(i.base) || !i.branch.startsWith("vibe/")) return incomplete("the step has no recorded base commit");
     // Pin the commit under review: tests and reviewers see exactly this sha, and it is re-checked at the end.
     verified = (await git(["rev-parse", "--verify", `refs/heads/${i.branch}`])).trim();
-    // Workers often commit on a branch of their own (`git checkout -b feat/...`), leaving the step branch at its
-    // base: the worktree is clean but the step branch is empty. If the checkout's HEAD only adds commits on top of
-    // the step branch, fast-forward the step branch to it (what the worker would do on retry); if it diverged, say so.
-    const head = (await git(["rev-parse", "--verify", "HEAD"])).trim();
-    if (head !== verified) {
-      const onTop = await gitRun(i.worktree, ["merge-base", "--is-ancestor", verified, head], { timeout: 30_000 }).then(
-        () => true,
-        (e: { code?: unknown }) => (e?.code === 1 ? false : Promise.reject(e)),
-      );
+    // Workers that commit on a branch of their own (`git checkout -b feat/...`) leave the step branch at its base:
+    // the worktree is clean but the step branch is empty. Name that instead of reporting an empty diff. Read-only:
+    // the gate never moves the worker's branch (ADR 0024 git write surface).
+    if ((await git(["rev-parse", "--verify", "HEAD"])).trim() !== verified) {
       const at = (await git(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
-      if (!onTop) {
-        return failed([fileFinding("gate", `the worktree's checkout (${at}) is not on the step branch ${i.branch}`, `commit the work on ${i.branch}, or merge ${at} into it`)], "work not on the step branch");
-      }
-      await git(["update-ref", "-m", "vibe verify: fast-forward to the worktree's HEAD", `refs/heads/${i.branch}`, head, verified]);
-      i.emit("verify_branch_forwarded", { cycle: i.cycle, from_ref: at, from: verified, to: head });
-      verified = head;
+      return failed(
+        [fileFinding("gate", `the worktree's checkout (${at}) is not the step branch ${i.branch}`, `the gate verifies and merges only ${i.branch}: check it out and merge ${at} into it`)],
+        "work not on the step branch",
+      );
     }
     diff = await git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", `${i.base}..${verified}`, "--"]);
   } catch (e) {
