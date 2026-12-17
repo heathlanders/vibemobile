@@ -154,7 +154,7 @@ test("server.lookup, member.role, unknown_guild", async () => {
   assert.deepEqual(r.project, { id: "p1", name: "p1" });
   assert.equal((await s.c.call({ op: "member.role", guild: G1, user: OWNER })).role, "owner");
   assert.equal((await s.c.call({ op: "member.role", guild: G1, user: STRANGER })).role, "none");
-  for (const op of ["member.role", "triage", "ticket.create", "ticket.channel", "ticket.state", "event.append", "event.missing", "attachment.put", "outbox.list", "merge", "ticket.search", "ticket.get", "subscribe"]) {
+  for (const op of ["member.role", "triage", "ticket.create", "ticket.channel", "ticket.state", "ticket.urgent", "event.append", "event.missing", "attachment.put", "outbox.list", "merge", "ticket.search", "ticket.get", "subscribe"]) {
     const body = { op, guild: GX, user: OWNER, text: "x", author: OWNER, type: "bug", title: "t", summary: "", number: 1, channel: CH, state: "approved", actor: OWNER, size: 1, name: "n", mime: "x", from: 1, into: 2, q: "x", msgs: [] };
     assert.equal((await s.c.call(body)).error, "unknown_guild", op);
   }
@@ -508,13 +508,29 @@ test("every op is audited with op, guild, actor, result and never ticket text", 
   await s.stop();
 });
 
+test("ticket.urgent: a collaborator raises one ticket_urgent row; owner and strangers refused; priority untouched", async () => {
+  const s = await setup();
+  const n0 = (await create(s.c)).number;
+  const urgent = (actor: string, number = n0) => s.c.call({ op: "ticket.urgent", guild: G1, number, actor });
+  const rows = () => s.db.prepare("SELECT kind, count FROM inbox WHERE kind = 'ticket_urgent' AND done_at IS NULL").all();
+  assert.deepEqual(await urgent(COLLAB).then((r) => [r.ok, r.raised]), [true, true]);
+  assert.deepEqual(rows(), [{ kind: "ticket_urgent", count: 1 }]);
+  assert.equal((await urgent(OWNER)).error, "forbidden", "the owner sets priority in the app");
+  assert.equal((await urgent(STRANGER)).error, "forbidden");
+  assert.equal((await urgent(COLLAB, 999)).error, "not_found");
+  assert.equal((await s.c.call({ op: "ticket.urgent", guild: G1, number: n0, actor: COLLAB, priority: "urgent" })).ok, true, "extra fields set nothing");
+  assert.deepEqual(rows(), [{ kind: "ticket_urgent", count: 2 }], "stacks on one row");
+  assert.equal((s.db.prepare("SELECT priority FROM tickets WHERE number = ?").get(n0) as { priority: string }).priority, "none");
+  await s.stop();
+});
+
 test("the op allowlist is exactly the protocol list", async () => {
   const s = await setup();
   const doc = readFileSync(new URL("../../docs/protocols/discord-socket.md", import.meta.url), "utf8");
   const table = doc.slice(doc.indexOf("## Ops"), doc.indexOf("Notes:"));
   const documented = [...table.matchAll(/^\| `([a-z.]+)` \|/gm)].map((m) => m[1]);
   assert.deepEqual([...s.ds.ops].sort(), documented.sort());
-  assert.equal(documented.length, 15);
+  assert.equal(documented.length, 16);
   await s.stop();
 });
 

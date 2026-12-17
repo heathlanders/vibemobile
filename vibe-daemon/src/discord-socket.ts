@@ -18,7 +18,7 @@ import { discordEvents, emitDiscordEvent, type DiscordEvent } from "./discord-ev
 import { triage } from "./triage.js";
 import {
   addEvent, autoCloseStale, changeState, createTicket, getTicket, mergeTickets, randomPrefix, safeFileName,
-  checkTicketFilesSize, purgeUnclaimedAttachments, TERMINAL, raiseReply, searchTickets, STATE_OPS, STATES, TYPES, ticketFileMax, ticketFilesDir, ticketQuotaDay,
+  checkTicketFilesSize, purgeUnclaimedAttachments, TERMINAL, raiseReply, requestUrgent, searchTickets, STATE_OPS, STATES, TYPES, ticketFileMax, ticketFilesDir, ticketQuotaDay,
   ticketQuotaTicket, type Actor,
 } from "./tickets.js";
 
@@ -174,6 +174,17 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
         const r = changeState(db, ticket(c, a.number), a.state, role as Actor, a.actor, now().toISOString());
         if (!r.ok) throw new OpError(r.error);
         return { state: r.to };
+      },
+    },
+    // A collaborator asks for priority urgent (79 U1b): only a ticket_urgent Inbox row for the owner,
+    // who sets the priority in the app. The priority itself is never set from Discord.
+    "ticket.urgent": {
+      schema: z.object({ guild: sf, number: num, actor: sf }),
+      run: (c, a) => {
+        const role = need(c.guild, a.actor);
+        const r = requestUrgent(db, ticket(c, a.number), role as Actor, a.actor, now().toISOString());
+        if (!r.ok) throw new OpError(r.error);
+        return { raised: r.raised };
       },
     },
     "event.append": {
