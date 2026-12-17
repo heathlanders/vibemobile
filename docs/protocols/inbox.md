@@ -90,7 +90,7 @@ session and run lists.
 | `question` | yes | Session asked a question |
 | `ticket_awaiting_approval` | yes | A ticket was filed (state `proposed`) |
 | `ticket_still_broken` | yes | A ticket in `ready_for_review` was marked still broken |
-| `ticket_urgent` | yes | A collaborator asked for priority `urgent` (`requestUrgent` in `tickets.ts`; stacks per ticket). Done when the owner sets any priority (`POST /tickets/:id/priority`) or the ticket closes. Not raised when the ticket is already urgent |
+| `ticket_urgent` | yes | A collaborator asked for priority `urgent` through the bot's `ticket.urgent` socket op (discord-socket.md; `requestUrgent` in `tickets.ts`; stacks per ticket). Done when the owner sets any priority (`POST /tickets/:id/priority`) or the ticket closes. Not raised when the ticket is already urgent |
 | `merge_ready` | yes | Merge queue item waits for the owner |
 | `merge_bounced` | yes | Rebase or tests failed |
 | `limit_paused` | yes | Usage limit hit |
