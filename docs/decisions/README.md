@@ -39,5 +39,6 @@ Status: `Accepted` until superseded.
 | 0032 | [Swarm merge queue: rebase, test, fast-forward](0032-swarm-merge-queue.md) | Proposed |
 | 0033 | [Inbox and push targets](0033-inbox-and-push-targets.md) | Proposed |
 | 0034 | [vibe-discord talks to the daemon over a dedicated Unix socket](0034-vibe-discord-daemon-socket.md) | Proposed |
+| 0035 | [Approve everything setting](0035-approve-everything-setting.md) | Accepted |
 
 New decision? Copy the shape of an existing ADR, bump the number, add a row.

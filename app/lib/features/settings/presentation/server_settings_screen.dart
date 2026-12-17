@@ -54,6 +54,27 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
     }
   }
 
+  Future<void> _setApproveAll(bool on) async {
+    if (on) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Approve everything?'),
+          content: const Text(
+            'Auto-mode sessions will run any file change or shell command without asking, '
+            'including outside your projects.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Turn on')),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    await _save({'permissions.approve_all': on});
+  }
+
   Future<void> _editNumber(String key, String title, String suffix) async {
     final def = _s![key]!;
     final value = await showDialog<num>(
@@ -106,6 +127,17 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
                 ),
                 trailing: s['rules.text']!.isDefault ? null : const Chip(label: Text('edited'), visualDensity: VisualDensity.compact),
                 onTap: _saving ? null : _editRules,
+              ),
+              const _Header('Permissions'),
+              SwitchListTile(
+                secondary: const Icon(Icons.done_all_outlined),
+                title: const Text('Approve everything (Auto mode)'),
+                subtitle: const Text(
+                  'No prompts for files outside projects or risky shell commands. '
+                  'Ticket sessions stay read-only until you approve their plan.',
+                ),
+                value: s.approveAll,
+                onChanged: _saving ? null : _setApproveAll,
               ),
               const _Header('Disk'),
               ListTile(

@@ -57,6 +57,9 @@ export class PermissionGate {
     // Called when the last waiting request is gone (answered, timed out, flushed or
     // denied at session end) so the engine can mark its inbox row done (ADR 0033).
     private readonly onSettled: () => void = () => {},
+    // "Approve everything" (settings `permissions.approve_all`, ADR 0035): read per call
+    // only when a call is out of scope, so flipping it needs no restart. Absent ⇒ off.
+    private readonly approveAll: () => boolean = () => false,
   ) {}
 
   get autoAllowOn(): boolean {
@@ -74,6 +77,12 @@ export class PermissionGate {
     if (this.autoAllow) {
       if (this.inScope(toolName, input)) {
         logEvent(this.db, "permission.auto_allow", null, auditDetail(this.sessionId, toolName, input));
+        return Promise.resolve({ behavior: "allow", updatedInput: input });
+      }
+      // Auto mode only (this branch): the owner turned the scope tripwires off, so allow,
+      // audited as an auto_allow that says why it would otherwise have asked.
+      if (this.approveAll()) {
+        logEvent(this.db, "permission.auto_allow", null, `${auditDetail(this.sessionId, toolName, input)} [approve_all: out of scope or ask-list]`);
         return Promise.resolve({ behavior: "allow", updatedInput: input });
       }
       logEvent(this.db, "permission.out_of_scope", null, auditDetail(this.sessionId, toolName, input));

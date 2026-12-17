@@ -46,6 +46,7 @@ class ServerSettings {
   ServerSetting? operator [](String key) => _byKey[key];
 
   bool get rulesEnabled => (_byKey['rules.enabled']?.value as bool?) ?? true;
+  bool get approveAll => (_byKey['permissions.approve_all']?.value as bool?) ?? false;
   String get rulesText => (_byKey['rules.text']?.value as String?) ?? '';
   num get alertPercent => (_byKey['disk.alert_percent']?.value as num?) ?? 90;
   num get minFreeGb => (_byKey['disk.min_free_gb']?.value as num?) ?? 5;

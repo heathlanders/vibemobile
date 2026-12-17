@@ -22,7 +22,7 @@ import type { WebSocket } from "ws";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { sessionEnv, isNativeProvider, providerFor } from "./gateway.js";
-import { rulesForPrompt } from "./settings.js";
+import { getSetting, rulesForPrompt } from "./settings.js";
 import { compactNotice, summarizeContext, type ContextFrame } from "./context.js";
 import { publicCommands, skillNamesFrom, type CommandInfo } from "./commands.js";
 import { parseMcpAction, summarizeMcp } from "./mcp.js";
@@ -193,6 +193,8 @@ export class ClaudeSession implements EngineSession {
         return fileToolInScope(tool, input, this.cwd, dirs) && bashInScope(tool, input, this.cwd, dirs);
       },
       () => this.settlePermissions(),
+      // Owner's "Approve everything" switch (ADR 0035). The ticket plan lock runs before the gate.
+      () => getSetting<boolean>(this.db, "permissions.approve_all"),
     );
     this.mode = initialMode;
     this.ticketOrigin = (this.db.prepare("SELECT origin FROM sessions WHERE id = ?").get(this.id) as { origin: string | null } | undefined)?.origin === "ticket";

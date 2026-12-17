@@ -676,8 +676,15 @@ rebase, merge, remote or stash route (`404`). Audited `git.stage` / `git.commit`
 [ADR 0026](../decisions/0026-session-rules-and-settings.md), `security.md` #27. Bearer-gated.
 
 `GET /settings` → `{settings: [{key, type, value, default, isDefault, min?, max?, maxLen?}]}` for the
-five known keys (`rules.enabled`, `rules.text`, `disk.alert_percent`, `disk.min_free_gb`,
-`disk.daemon_data_alert_gb`).
+six known keys (`rules.enabled`, `rules.text`, `permissions.approve_all`, `disk.alert_percent`,
+`disk.min_free_gb`, `disk.daemon_data_alert_gb`).
+
+`permissions.approve_all` (boolean, default `false`; [ADR 0035](../decisions/0035-approve-everything-setting.md),
+`security.md` #7): when `true`, a session in Auto mode no longer asks the phone for file tools outside
+the project folders or for Bash ask-list shapes. Read per call, so it takes effect on running sessions
+without a restart. Ask/Plan mode, `AskUserQuestion` and the ticket-origin plan lock are unaffected.
+Each call it lets through is audited `permission.auto_allow` with ` [approve_all: out of scope or
+ask-list]` appended to the detail.
 
 `PUT /settings {values: {key: value, …}}` (30/min) → the same view. `null` resets a key to its
 default. All-or-nothing: an unknown key, wrong type or out-of-range value is `400
