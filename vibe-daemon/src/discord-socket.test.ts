@@ -521,6 +521,13 @@ test("ticket.urgent: a collaborator raises one ticket_urgent row; owner and stra
   assert.equal((await s.c.call({ op: "ticket.urgent", guild: G1, number: n0, actor: COLLAB, priority: "urgent" })).ok, true, "extra fields set nothing");
   assert.deepEqual(rows(), [{ kind: "ticket_urgent", count: 2 }], "stacks on one row");
   assert.equal((s.db.prepare("SELECT priority FROM tickets WHERE number = ?").get(n0) as { priority: string }).priority, "none");
+  // another server cannot reach this ticket (G2's project has no ticket n0), and a closed ticket refuses
+  assert.equal((await s.c.call({ op: "ticket.urgent", guild: G2, number: n0, actor: COLLAB })).error, "not_found");
+  const n1 = (await create(s.c)).number;
+  await s.c.call({ op: "ticket.state", guild: G1, number: n1, state: "rejected", actor: OWNER });
+  assert.equal((await urgent(COLLAB, n1)).error, "bad_transition");
+  assert.deepEqual(rows(), [{ kind: "ticket_urgent", count: 2 }], "refusals raise nothing");
+  assert.ok(![...s.ds.ops].some((op) => op.includes("priority")), "no socket op sets priority");
   await s.stop();
 });
 

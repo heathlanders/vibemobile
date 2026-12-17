@@ -313,13 +313,16 @@ export type UrgentResult = { ok: true; raised: boolean } | { ok: false; error: "
 /**
  * A collaborator asks for urgent: a `ticket_urgent` row (stacks per ticket) for the owner to
  * confirm with setPriority. The priority itself does not change. No row when it is already urgent.
+ * Only the first request while the row is open pushes.
  */
 export function requestUrgent(db: DB, ticket: Ticket, actor: Actor, who: string, at = nowIso()): UrgentResult {
   if (actor !== "collaborator") return { ok: false, error: "forbidden" };
   if (TERMINAL.has(ticket.state)) return { ok: false, error: "bad_transition" };
   if (ticket.priority === "urgent") return { ok: true, raised: false };
   addEvent(db, ticket.id, { kind: "note", author: who, text: "requested urgent" }, at);
-  raise(db, ticket, "ticket_urgent", false);
+  // Only the first request pushes; repeats stack on the open row quietly (no push spam from a button).
+  const open = db.prepare("SELECT 1 FROM inbox WHERE target_kind = 'ticket' AND target_id = ? AND kind = 'ticket_urgent' AND done_at IS NULL").get(String(ticket.id));
+  notify(db, { kind: "ticket_urgent", projectId: ticket.project_id, target: { kind: "ticket", id: String(ticket.id) }, push: !open }, ticketPush.send);
   return { ok: true, raised: true };
 }
 

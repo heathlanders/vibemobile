@@ -78,7 +78,7 @@ the app's routes reuse (actor `owner-app`).
 | `ticket.create` | `guild`, `author`, `type`, `title`, `summary`, `text`, `origin_msg`, `links?` (`related`/`regression_of`) | `number`, `slug`, `title`, `summary` (the cleaned text as stored; the bot shows these, not its own copy) |
 | `ticket.channel` | `guild`, `number`, `channel` | `channel` (the stored one; set only if unset, so a lost race shows the winner) |
 | `ticket.state` | `guild`, `number`, `state`, `actor` | `state` |
-| `ticket.urgent` | `guild`, `number`, `actor` | `raised` (false when the ticket is already `urgent`). Collaborator only (`forbidden` otherwise); a terminal ticket is `bad_transition`. Raises one `ticket_urgent` Inbox row (stacks; push) and a `note` event `requested urgent`; the priority itself is never set from Discord (proposal 79 U1b, inbox.md) |
+| `ticket.urgent` | `guild`, `number`, `actor` | `raised` (false when the ticket is already `urgent`). Collaborator only (`forbidden` otherwise); a terminal ticket is `bad_transition`. Raises one `ticket_urgent` Inbox row (stacks; only the first request while the row is open pushes, repeats stack quietly) and a `note` event `requested urgent`; the priority itself is never set from Discord and no op can set it (proposal 79 U1b, inbox.md). Rate-limited by the per-connection and server-wide op limits like every op, and audited like every op (no text). The bot calls it from the status message's **Request urgent** button |
 | `event.append` | `guild`, `number`, `author`, `text`, `msg`, `files[]` (refs from `attachment.put`), `kind?` | `event` (id) |
 | `event.missing` | `guild`, `number`, `msgs[]` (Discord message ids, max 100) | `missing[]` (the ids with no mirrored event on that ticket) |
 | `attachment.put` | `guild`, `author`, `number`, `name`, `size` (`bytes` optional, must equal `size`), `mime`, then raw bytes (see below) | `ready:true`, then `file` (opaque ref) |
@@ -434,8 +434,13 @@ Pinned by step B2 (`vibe-discord/`), where the protocol above is silent.
   is no id or the fetch fails. The poster (`author`) is pinged on app replies, and on state changes
   (approved, rejected, needs_info, ready_for_review, force close) unless they were the actor or the
   actor is `system`; the bot finds them with `ticket.search` (`state`, `before`, limit 1).
-- **Status buttons.** Only `ready_for_review` has buttons (Confirm, Still broken); owner actions are
-  app-only. The bot re-renders each open ticket's status message on every catch-up.
+- **Status buttons.** `ready_for_review` has Confirm and Still broken; every open (non-terminal)
+  ticket also has **Request urgent** (`st:<N>:urgent`), which any member in the channel may press:
+  the bot calls `ticket.urgent` with the presser as `actor` and answers only with an ephemeral
+  reply (asked / already urgent / owners set priority in the app / closed). It never edits the
+  status message, posts in the channel or mentions anyone; the daemon decides (collaborators only).
+  Owner actions are app-only. The bot re-renders each open ticket's status message on every
+  catch-up, so existing status messages gain the button after a bot update.
 - **Outbox.** Up to 100 rows per `outbox.list`. A row whose ticket has no channel yet is skipped
   (left pending) and does not block newer rows. A transient Discord failure (5xx, network, rate
   limit) leaves the row pending and is retried after 30 s and on the next hint or connect. `error`
