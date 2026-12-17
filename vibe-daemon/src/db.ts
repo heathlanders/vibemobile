@@ -287,6 +287,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   still_broken        INTEGER NOT NULL DEFAULT 0, -- set by the still_broken transition, cleared on leaving in_progress
   built_at            TEXT,               -- set by resolve_ticket (step C2)
   approved_event_id   INTEGER,            -- the ticket_events id of the move to approved: the cutoff for what a Build prompt may include
+  priority            TEXT NOT NULL DEFAULT 'none' CHECK (priority IN ('none','urgent','high','normal')), -- owner-set only (79 U1b)
   created_at          TEXT NOT NULL,
   updated_at          TEXT NOT NULL,
   state_changed_at    TEXT NOT NULL,
@@ -315,6 +316,13 @@ CREATE TABLE IF NOT EXISTS ticket_attachments (
   mime        TEXT NOT NULL,
   path        TEXT NOT NULL,
   created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ticket_sessions ( -- build sessions started from a ticket (79 U1b links); daemon-filled
+  ticket_id   INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  session_id  TEXT NOT NULL,              -- no FK: the link outlives a deleted session
+  created_at  TEXT NOT NULL,
+  PRIMARY KEY (ticket_id, session_id)
 );
 
 CREATE TABLE IF NOT EXISTS ticket_outbox ( -- app replies waiting for the bot to post them (75 Q11)
@@ -473,6 +481,9 @@ function migrate(db: DB): void {
     db.exec("ALTER TABLE tickets ADD COLUMN approved_event_id INTEGER");
     db.exec("UPDATE tickets SET approved_event_id = (SELECT MAX(e.id) FROM ticket_events e WHERE e.ticket_id = tickets.id AND e.kind = 'state' AND e.text = 'approved')");
   }
+  // Ticket priority (proposal 79 U1b): owner-set from the app; existing tickets start at 'none'.
+  if (!has("tickets", "priority"))
+    db.exec("ALTER TABLE tickets ADD COLUMN priority TEXT NOT NULL DEFAULT 'none' CHECK (priority IN ('none','urgent','high','normal'))");
   if (!has("sessions", "initial_prompt")) db.exec("ALTER TABLE sessions ADD COLUMN initial_prompt TEXT");
   if (!has("sessions", "tags")) db.exec("ALTER TABLE sessions ADD COLUMN tags TEXT");
   if (!has("sessions", "total_cost_usd")) db.exec("ALTER TABLE sessions ADD COLUMN total_cost_usd REAL NOT NULL DEFAULT 0");

@@ -65,9 +65,23 @@ const SHORT_TTL_KINDS: ReadonlySet<InboxKind> = new Set<InboxKind>(["permission"
 const SHORT_TTL_MS = 120_000;
 const LONG_TTL_MS = 3_600_000;
 
+// Inbox sections (proposal 79 U1b), computed from the kind: needs_you = blocking,
+// review = finished work to look at (`done` included), fyi = everything else.
+export type Section = "needs_you" | "review" | "fyi";
+const REVIEW_KINDS: ReadonlySet<InboxKind> = new Set<InboxKind>(["task_review", "done"]);
+const FYI_KINDS: ReadonlySet<InboxKind> = new Set<InboxKind>([
+  "ticket_reply",
+  "ticket_confirmed",
+  "ticket_auto_closed",
+  "usage_reset",
+  "headroom_wait",
+]);
+export const sectionOf = (kind: InboxKind): Section => (REVIEW_KINDS.has(kind) ? "review" : FYI_KINDS.has(kind) ? "fyi" : "needs_you");
+
 export type InboxItem = {
   id: string;
   kind: InboxKind;
+  section: Section;
   projectId: string | null;
   targetKind: TargetKind;
   targetId: string;
@@ -96,6 +110,7 @@ export type InboxRow = {
 export const toItem = (r: InboxRow): InboxItem => ({
   id: r.id,
   kind: r.kind,
+  section: sectionOf(r.kind),
   projectId: r.project_id,
   targetKind: r.target_kind,
   targetId: r.target_id,
