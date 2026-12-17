@@ -19,10 +19,13 @@ final eventsConnectorProvider = Provider<EventsConnector>((_) => EventsSocket.co
 final inboxWindowProvider = Provider<DesktopWindow?>((_) => null);
 final inboxBackoffProvider = Provider<Duration Function(int)>((_) => (a) => backoffDelay(a));
 
-/// The open Needs-you rows, newest first, as the daemon last told us.
+/// The open rows, newest first, as the daemon last told us.
 class InboxState {
-  const InboxState({this.items = const [], this.loaded = false, this.offline = false});
+  const InboxState({this.items = const [], this.loaded = false, this.offline = false, this.snoozed = const []});
   final List<InboxItem> items;
+
+  /// Rows hidden by a snooze still running; the Inbox shows them behind a count.
+  final List<InboxItem> snoozed;
 
   /// The first fetch has landed (before it, the list is just empty, not "nothing").
   final bool loaded;
@@ -35,8 +38,12 @@ class InboxState {
   /// Sessions with an open row: they need a look.
   Set<String> get sessionsNeedingYou => {for (final i in items) if (i.targetKind == 'session') i.targetId};
 
-  InboxState copyWith({List<InboxItem>? items, bool? loaded, bool? offline}) =>
-      InboxState(items: items ?? this.items, loaded: loaded ?? this.loaded, offline: offline ?? this.offline);
+  InboxState copyWith({List<InboxItem>? items, bool? loaded, bool? offline, List<InboxItem>? snoozed}) => InboxState(
+        items: items ?? this.items,
+        loaded: loaded ?? this.loaded,
+        offline: offline ?? this.offline,
+        snoozed: snoozed ?? this.snoozed,
+      );
 }
 
 /// A live `/events` frame, as the notification bridge sees it. Never produced by the
@@ -73,6 +80,9 @@ class InboxNotifier extends Notifier<InboxState> {
   StreamSubscription<bool>? _windowSub;
   int _focusEvents = 0; // window focus events seen since start, to drop a stale initial result
   final _live = StreamController<InboxLive>.broadcast(sync: true);
+
+  /// The paired daemon, for the Inbox's own actions (null before [start]).
+  Creds? get creds => _creds;
 
   /// Live frames, after they were applied to [state].
   Stream<InboxLive> get live => _live.stream;
@@ -172,9 +182,9 @@ class InboxNotifier extends Notifier<InboxState> {
         _conn = conn;
         conn.sendFocus(_focused);
         final rows = await _api!.listOpen();
+        final asleep = await _listSnoozed(_api!);
         if (!_alive(gen)) return;
-        final now = DateTime.now();
-        state = InboxState(items: _sorted(rows.where((r) => r.isOpen(now))), loaded: true);
+        _replace(rows, asleep);
         ready = true;
         buffered.forEach(_apply);
         attempt = 0;
@@ -197,6 +207,31 @@ class InboxNotifier extends Notifier<InboxState> {
 
   static List<InboxItem> _sorted(Iterable<InboxItem> items) => items.toList()..sort(compareInbox);
 
+  /// The snoozed list only feeds a count: a failure leaves it empty rather than offline.
+  static Future<List<InboxItem>> _listSnoozed(InboxApi api) async {
+    try {
+      return await api.listSnoozed();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  void _replace(List<InboxItem> rows, List<InboxItem> asleep) {
+    final now = DateTime.now();
+    state = InboxState(
+      items: _sorted(rows.where((r) => r.isOpen(now))),
+      snoozed: _sorted(asleep.where((r) => r.doneAt == null && r.isSnoozed(now))),
+      loaded: true,
+    );
+  }
+
+  /// Keep the snoozed list in step with a frame: [item] (null = removed) replaces [id].
+  void _putSnoozed(String id, InboxItem? item) {
+    final keep = item != null && item.doneAt == null && item.isSnoozed(DateTime.now());
+    if (!keep && !state.snoozed.any((i) => i.id == id)) return;
+    state = state.copyWith(snoozed: _sorted([...state.snoozed.where((i) => i.id != id), if (keep) item]));
+  }
+
   void _apply(Map<String, dynamic> frame) {
     switch (frame['t']) {
       case 'inbox.upsert':
@@ -205,12 +240,14 @@ class InboxNotifier extends Notifier<InboxState> {
         // A snoozed row leaves the open list; remember it so its wake-up is not "new".
         final prev = _find(item.id) ?? _asleep.remove(item.id);
         if (item.isSnoozed(DateTime.now())) _asleep[item.id] = item;
+        _putSnoozed(item.id, item);
         _put(item);
         if (!_live.isClosed) _live.add(InboxLive.upsert(item, prev: prev, focused: _focused));
       case 'inbox.remove':
         final id = frame['id'];
         if (id is! String) return;
         final prev = _find(id) ?? _asleep.remove(id);
+        _putSnoozed(id, null);
         _drop(id);
         if (!_live.isClosed) _live.add(InboxLive.remove(id, prev: prev, focused: _focused));
     }
@@ -236,9 +273,9 @@ class InboxNotifier extends Notifier<InboxState> {
     final gen = _gen;
     try {
       final rows = await api.listOpen();
+      final asleep = await _listSnoozed(api);
       if (!_alive(gen)) return;
-      final now = DateTime.now();
-      state = InboxState(items: _sorted(rows.where((r) => r.isOpen(now))), loaded: true);
+      _replace(rows, asleep);
     } catch (_) {
       if (_alive(gen)) state = state.copyWith(offline: true);
     }
@@ -256,6 +293,13 @@ class InboxNotifier extends Notifier<InboxState> {
   Future<bool> done(String id) => _act(id, null, (api) => api.done(id));
 
   Future<bool> snooze(String id, DateTime until) => _act(id, null, (api) => api.snooze(id, until));
+
+  /// Done for each of [ids] (FYI's Clear all; the daemon has no bulk route). True when every
+  /// call held; a failed one is back in the list.
+  Future<bool> doneAll(Iterable<String> ids) async {
+    final results = await Future.wait([for (final id in ids.toList()) done(id)]);
+    return results.every((ok) => ok);
+  }
 
   InboxItem? _find(String id) => state.items.where((i) => i.id == id).firstOrNull;
 

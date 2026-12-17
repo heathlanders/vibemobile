@@ -9,8 +9,13 @@ class InboxApi {
   final Dio _dio;
 
   /// Open rows (not done, not snoozed), newest first.
-  Future<List<InboxItem>> listOpen({int limit = 200}) async {
-    final res = await _dio.get<List<dynamic>>('/inbox', queryParameters: {'state': 'open', 'limit': limit});
+  Future<List<InboxItem>> listOpen({int limit = 200}) => _list('open', limit);
+
+  /// Rows hidden by a snooze that has not run out yet (the Inbox shows only their count).
+  Future<List<InboxItem>> listSnoozed({int limit = 200}) => _list('snoozed', limit);
+
+  Future<List<InboxItem>> _list(String state, int limit) async {
+    final res = await _dio.get<List<dynamic>>('/inbox', queryParameters: {'state': state, 'limit': limit});
     if (res.statusCode != 200) throw Exception('inbox list failed (${res.statusCode})');
     return (res.data ?? []).map(InboxItem.tryParse).whereType<InboxItem>().toList();
   }

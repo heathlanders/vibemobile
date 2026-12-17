@@ -18,6 +18,7 @@ class TicketRow {
     this.mergedInto,
     this.hasChannel = false,
     this.stillBroken = false,
+    this.priority = 'none',
   });
 
   final int id;
@@ -31,6 +32,9 @@ class TicketRow {
   final int? mergedInto; // ticket number in the same project
   final bool hasChannel;
   final bool stillBroken;
+
+  /// `none` | `urgent` | `high` | `normal`; only the owner sets it (79 U1b).
+  final String priority;
 
   /// Null for a row without a usable id and number.
   static TicketRow? tryParse(Object? j) {
@@ -48,6 +52,51 @@ class TicketRow {
       mergedInto: j['mergedInto'] is int ? j['mergedInto'] as int : null,
       hasChannel: j['hasChannel'] == true,
       stillBroken: j['stillBroken'] == true,
+      priority: ticketPriorities.contains(j['priority']) ? j['priority'] as String : 'none',
+    );
+  }
+}
+
+/// Owner-set ticket priorities, in menu order (79 U1b; no Low).
+const ticketPriorities = ['none', 'urgent', 'high', 'normal'];
+
+String ticketPriorityLabel(String p) => switch (p) {
+      'urgent' => 'Urgent',
+      'high' => 'High',
+      'normal' => 'Normal',
+      _ => 'No priority',
+    };
+
+/// A session linked to a ticket by the daemon (build sessions and the Task's sessions).
+class TicketSessionLink {
+  const TicketSessionLink({required this.id, required this.title, required this.status});
+  final String id;
+  final String title;
+  final String status; // `deleted` when the session is gone
+
+  static TicketSessionLink? tryParse(Object? j) {
+    if (j is! Map || j['id'] is! String) return null;
+    return TicketSessionLink(id: j['id'] as String, title: cleanLine('${j['title'] ?? ''}'), status: '${j['status'] ?? ''}');
+  }
+}
+
+/// A merge-queue item linked to a ticket by the daemon.
+class TicketMergeLink {
+  const TicketMergeLink({required this.id, required this.state, required this.target, this.sha, this.commits = const []});
+  final String id;
+  final String state;
+  final String target;
+  final String? sha;
+  final List<String> commits;
+
+  static TicketMergeLink? tryParse(Object? j) {
+    if (j is! Map || j['id'] is! String) return null;
+    return TicketMergeLink(
+      id: j['id'] as String,
+      state: '${j['state'] ?? ''}',
+      target: cleanLine('${j['target'] ?? ''}'),
+      sha: j['sha'] is String ? j['sha'] as String : null,
+      commits: [for (final c in (j['commits'] as List?) ?? const []) if (c is String) cleanLine(c)],
     );
   }
 }
@@ -132,6 +181,9 @@ class TicketDetail {
     this.taskMerged = false,
     this.discordMapped = false,
     this.outbox = const [],
+    this.sessions = const [],
+    this.merges = const [],
+    this.taskState,
   });
   final TicketRow row;
   final String projectId;
@@ -149,6 +201,11 @@ class TicketDetail {
   final bool taskMerged; // the linked Task was merged: ask the owner (G1), the state is unchanged
   final bool discordMapped;
   final List<OutboxReply> outbox;
+
+  /// Links the daemon fills (79 U1b `links`): build sessions, merges, and the Task's state.
+  final List<TicketSessionLink> sessions;
+  final List<TicketMergeLink> merges;
+  final String? taskState;
 
   static TicketDetail? tryParse(Object? j) {
     if (j is! Map) return null;
@@ -173,6 +230,9 @@ class TicketDetail {
       taskMerged: t['taskMerged'] == true,
       discordMapped: t['discordMapped'] == true,
       outbox: [for (final o in (j['outbox'] as List?) ?? const []) ?OutboxReply.tryParse(o)],
+      sessions: [for (final x in (links['sessions'] as List?) ?? const []) ?TicketSessionLink.tryParse(x)],
+      merges: [for (final x in (links['merges'] as List?) ?? const []) ?TicketMergeLink.tryParse(x)],
+      taskState: links['task'] is Map && (links['task'] as Map)['state'] is String ? (links['task'] as Map)['state'] as String : null,
     );
   }
 }

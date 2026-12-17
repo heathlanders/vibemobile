@@ -307,14 +307,17 @@ check.
   platform returns only the button's arguments). The old chat-driven desktop toasts are
   gone; the chat's in-memory attention flag still outlines a workspace tab. On the
   phone, see foreground prompt notes above; a backgrounded phone gets the push alone.
-- **Inbox screen:** replaces Live. Sections: **Needs you** (grouped by project), then
-  **Running sessions**. Desktop badge counts unread Inbox rows.
+- **Inbox screen:** replaces Live. Sections by state (proposal 79 U1b): **Needs you**,
+  **In review**, **FYI**, **Working**, then the snoozed rows behind a count; or the same
+  rows by project. Desktop badge counts unread Inbox rows.
 
-### Inbox screen details (app, step A2)
+### Inbox screen details (app, steps A2 and 79 U1b)
 
 - **Connection.** Started once the app is paired (the app root), stopped on sign-out.
   The client opens `/events`, buffers frames, fetches `GET /inbox?state=open`, applies
-  the buffered frames on top, then applies live ones. A socket that closes goes
+  the buffered frames on top, then applies live ones. It also fetches
+  `GET /inbox?state=snoozed` for the Snoozed count (a failure there leaves the count empty,
+  not offline) and keeps that list current from the same frames. A socket that closes goes
   **offline** (the last list stays, with an "Offline" hint) and the client reconnects
   with the same backoff as the session sockets, refetching each time. A refused token
   (close code 4401) stops the retries.
@@ -331,19 +334,45 @@ check.
   A focus event that arrives while the initial `isFocused()` is pending wins over its
   result. If the plugin fails to start, the lifecycle path is used. The phone keeps the
   lifecycle path.
-- **Row text** is built on the client: a session row shows the session's title with the
-  kind's phrase under it; other rows show the kind's phrase alone. `count` above 1 shows
-  as `×N`, the age as `now`, `5m`, `3h`, `2d`. Unread rows are bold with a red icon.
-- **Actions.** Tap = `read`, then open the target: session opens the chat or terminal
+- **Sections.** From the row's `section` (computed from `kind` when absent, like
+  `sectionOf`). Labels reuse the Runs lanes (`Lane` in the app): **Needs you** (permissions
+  first, then the oldest `createdAt` first; empty shows "Nothing needs you"), **In review**
+  (newest first, folds), **FYI** (newest first, collapsed; **Clear all** sends `done` for
+  each FYI row shown, there is no bulk route), **Working** (one line, "N sessions, M runs",
+  from the app's live sessions and `GET /runs` with state `running`; expands to the list),
+  **Snoozed · N** (expands to the snoozed rows, which only open their target).
+- **Filters.** By state / By project toggle; a project filter (multi-select, "General" =
+  no project) and a section filter. Nothing is saved.
+- **Row text.** Line 1: kind icon and `title` (a live chat title wins for a session; empty
+  `title` falls back to the session's title, else the kind's phrase). Line 2: project chip,
+  a short kind label, then `context` (a ticket author that is a Discord id shows as
+  "Discord user …1234", `owner` as "You"), then `×N` when `count` is above 1. Age as `now`,
+  `5m`, `3h`, `2d`. Unread rows are bold with a red icon. `title` and `context` are
+  untrusted: invisible and bidi characters and newlines are stripped, and they render as
+  plain text only.
+- **Primary action** (Needs-you rows, inline and in the peek), each through the target's
+  own route: `permission` Allow / Deny (the session's first waiting request, from
+  `/pending`); `question` Answer (opens the session); `ticket_awaiting_approval` Approve
+  (`POST /tickets/:id/state` `approved`); `merge_ready` Merge (fetches the project's merge
+  queue, confirms the tested commit, then approves that sha); `budget_paused` Raise (asks
+  for a cap above the current one, `POST /governor/budget`, then marks the row done, since
+  the daemon does not resolve it on a raise).
+- **Phone.** One column. Swipe right = Done, left = Snooze 1 hour (the row leaves at once
+  and returns if the call fails). Tap = `read` and a bottom-sheet peek with the full
+  context and every action (primary, Open, Done, Snooze 1 hour, Until tomorrow).
+- **Desktop** (840 px and wider). List left, the selected row's peek right. J / K move
+  the selection, E done, H snooze 1 hour (both select the next row), Enter opens, Space
+  peeks in a sheet. A click selects and marks read. No swipe.
+- **Open** = `read`, then open the target: session opens the chat or terminal
   (the daemon is asked if the app's session list lacks it); `merge` and `task` open the
   project's Tasks panel; `system` opens Usage for `usage_reset`, else Server health;
   `ticket` opens the ticket detail; anything else selects the project. The row menu
-  has Done, Snooze 1 hour and Snooze until tomorrow 9:00 (local time, sent as UTC ISO).
-  All three update the list at once and roll back, with a snackbar, if the call fails. A
-  `404` means the row was purged: it stays gone and no error shows. A row already read
-  is not marked again. No swipe gesture: on the phone it would fight the panel swipe.
+  has Open, Done, Snooze 1 hour and Snooze until tomorrow 9:00 (local time, sent as UTC
+  ISO). Done and snooze update the list at once and roll back, with a snackbar, if the
+  call fails. A `404` means the row was purged: it stays gone and no error shows. A row
+  already read is not marked again.
 - **Badge.** Counts open rows with `readAt` null, on the phone's Inbox slot and the
   desktop rail's Inbox item. The workspace tab outline for a finished or blocked chat
   still comes from the in-memory attention flag and is not an inbox feature.
-- **Grouping.** Rows with no project form "General"; a project missing from the project
-  list forms "Unknown project". Groups are ordered by their newest row.
+- **By project.** Rows with no project form "General"; a project missing from the project
+  list forms "Unknown project". Groups are ordered by their newest row, rows newest first.

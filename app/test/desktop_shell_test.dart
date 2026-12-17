@@ -107,7 +107,8 @@ void main() {
     await tester.tap(rail('Inbox'));
     await tester.pump();
     expect(find.byType(InboxScreen), findsOneWidget);
-    expect(find.text('Needs you · 3'), findsOneWidget);
+    expect(find.text('Needs you · 1'), findsOneWidget);
+    expect(find.text('In review · 2'), findsOneWidget);
 
     await drainRequests(tester);
   });
