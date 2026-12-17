@@ -50,6 +50,14 @@ them straight into the terminal emulator — **no framing, no line processing.**
   line-match it server-side (spike 2: output line was `\r`-prefixed after a
   `\x1b[?2004l` sequence).
 - Send an initial resize right after connect so the PTY matches the device
-  viewport before the first render.
+  viewport before the first render. The client may send it (and input) the
+  moment the socket opens: the server queues frames that arrive before the tmux
+  attach is ready and replays them in arrival order once the tmux client draws
+  its first output (bytes written before that are lost to its tty setup). The
+  queue is applied only after the attach checks pass (session exists, socket
+  still open); on 4404 it is discarded.
+- Pre-attach queue cap: 64 frames or 64 KiB. Exceeding it closes the socket
+  **4413** ("too many frames before attach") and the socket is never attached.
+  The app's reconnect policy treats 4413 as retryable (default branch).
 - Keep input as discrete frames per keystroke/paste chunk; don't buffer-merge
   across control opcodes.
