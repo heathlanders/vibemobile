@@ -45,6 +45,7 @@ import { governor } from "./governor.js";
 import { HeavyHolds, HOOK_TIMEOUT_S } from "./heavy-hook.js";
 import { workerEnv } from "./worker-env.js";
 import { HANDOFF_INSTRUCTION, handoffFileUnder, handoffPathFrom, resumePrompt } from "./rollover.js";
+import { blockedKeySource, reportBlockedKeySource } from "./subscription-guard.js";
 
 // Loose SDK shapes — the SDK's types are large; the spike already casts (any).
 type SdkMsg = any;
@@ -905,12 +906,25 @@ export class ClaudeSession implements EngineSession {
     }
   }
 
+  // The CLI reported a model API key instead of the subscription (subscription-guard.ts, ADR 0037):
+  // stop the query before any turn runs, leave the registry (a run step's worker fails), mark the row
+  // not live, and close clients with 1000 so they show the session ended instead of reconnecting.
+  private blockApiKey(source: string): void {
+    reportBlockedKeySource(this.db, this.id, source);
+    this.send({ t: "error", message: `Stopped: this session would bill a model API key (${source}). VibeMobile runs on the Claude subscription only.` });
+    this.stop(1000, "blocked: model API key");
+    this.db.prepare("UPDATE sessions SET status = 'stale' WHERE id = ?").run(this.id);
+    this.onEnded?.();
+  }
+
   private handle(msg: SdkMsg): void {
     this.lastActivityMs = Date.now(); // fires even while detached → in-progress turns survive the reaper
     this.status.touch();
     switch (msg.type) {
       case "system":
         if (msg.subtype === "init") {
+          const blocked = blockedKeySource(msg);
+          if (blocked !== null) return this.blockApiKey(blocked);
           this.claudeSessionId = msg.session_id;
           this.db.prepare("UPDATE sessions SET claude_session_id = ? WHERE id = ?").run(msg.session_id, this.id);
           this.send({ t: "init", claudeSessionId: msg.session_id, model: msg.model });

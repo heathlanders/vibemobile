@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { gatewayEnv, sessionEnv, listModels, providerFor, type ModelInfo } from "./gateway.js";
+import { gatewayEnv, sessionEnv, listModels, providerFor, scrubModelKeys, MODEL_KEY_VARS, type ModelInfo } from "./gateway.js";
 
 function withEnv(vars: Record<string, string | undefined>, fn: () => void) {
   const saved: Record<string, string | undefined> = {};
@@ -79,6 +79,43 @@ test("sessionEnv switches off cross-session messaging, with or without a gateway
     const env = sessionEnv();
     assert.equal(env.CLAUDE_CODE_HARBOR_KITE, "0");
     assert.equal(env.ANTHROPIC_BASE_URL, "http://127.0.0.1:4000");
+  });
+});
+
+// ADR 0037: no child process ever sees a model API key; the gateway's own URL and token survive.
+const KEYS = Object.fromEntries(MODEL_KEY_VARS.map((k) => [k, "fake-value"]));
+
+test("scrubModelKeys removes every model API key and the base URL, keeps everything else", () => {
+  withEnv({ VIBE_GATEWAY_URL: undefined }, () => {
+    const out = scrubModelKeys({ ...KEYS, ANTHROPIC_BASE_URL: "https://elsewhere.example", PATH: "/bin", HOME: "/home/user", VIBE_PORT_BASE: "4100", CLAUDE_CODE_OAUTH_TOKEN: "sub" });
+    for (const k of MODEL_KEY_VARS) assert.equal(out[k], undefined, k);
+    assert.equal(out.ANTHROPIC_BASE_URL, undefined);
+    assert.deepEqual(out, { PATH: "/bin", HOME: "/home/user", VIBE_PORT_BASE: "4100", CLAUDE_CODE_OAUTH_TOKEN: "sub" });
+  });
+  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "MISTRAL_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "COHERE_API_KEY", "XAI_API_KEY", "DEEPSEEK_API_KEY", "TOGETHER_API_KEY"]) {
+    assert.ok(MODEL_KEY_VARS.includes(k), k);
+  }
+});
+
+test("sessionEnv strips model keys from process.env and from a worker's own env", () => {
+  withEnv({ ...KEYS, VIBE_GATEWAY_URL: undefined, ANTHROPIC_BASE_URL: "https://elsewhere.example" }, () => {
+    const env = sessionEnv({ OPENAI_API_KEY: "fake-value", DATABASE_URL: "postgres://x" });
+    for (const k of MODEL_KEY_VARS) assert.equal(env[k], undefined, k);
+    assert.equal(env.ANTHROPIC_BASE_URL, undefined);
+    assert.equal(env.DATABASE_URL, "postgres://x");
+    assert.equal(env.PATH, process.env.PATH);
+    assert.equal(env.HOME, process.env.HOME);
+    assert.equal(env.CLAUDE_CODE_HARBOR_KITE, "0");
+  });
+});
+
+test("gateway mode keeps the gateway's base URL and token, still strips every other key", () => {
+  withEnv({ ...KEYS, VIBE_GATEWAY_URL: "http://127.0.0.1:4000", VIBE_GATEWAY_TOKEN: "gw-secret" }, () => {
+    const env = sessionEnv();
+    assert.equal(env.ANTHROPIC_BASE_URL, "http://127.0.0.1:4000");
+    assert.equal(env.ANTHROPIC_AUTH_TOKEN, "gw-secret");
+    assert.equal(env.VIBE_GATEWAY_URL, "http://127.0.0.1:4000");
+    for (const k of MODEL_KEY_VARS.filter((k) => k !== "ANTHROPIC_AUTH_TOKEN")) assert.equal(env[k], undefined, k);
   });
 });
 

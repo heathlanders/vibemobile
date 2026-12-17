@@ -16,6 +16,7 @@ import { governor } from "./governor.js";
 import { getTestCommand, resolveRunner } from "./project-settings.js";
 import { runTestCommand, type TestRun } from "./merge-queue.js";
 import { recordUsage } from "./spend.js";
+import { guardQuery } from "./subscription-guard.js";
 
 type QueryFn = (params: { prompt: string; options: any }) => AsyncGenerator<any>;
 export type Severity = "high" | "medium" | "low";
@@ -303,17 +304,21 @@ class Run {
       const timer = setTimeout(() => ac.abort(), queryTimeoutMs());
       timer.unref?.();
       let result: any = null;
+      let blocked = false;
       try {
         const q = (this.env.queryFn ?? (sdkQuery as unknown as QueryFn))({
           prompt,
           options: reviewerOptions(this.i, system, schema, left * share, ac),
         });
-        for await (const msg of q) if (msg?.type === "result") result = msg;
+        // A model API key instead of the subscription stops the query (subscription-guard.ts, ADR 0037).
+        const guarded = guardQuery(q, () => ((blocked = true), ac.abort()), this.i.db, `verify:${this.i.sessionId}`);
+        for await (const msg of guarded) if (msg?.type === "result") result = msg;
       } catch {
         /* unreadable below */
       } finally {
         clearTimeout(timer);
       }
+      if (blocked) return { ok: false, why: "unreadable" }; // never retried: the same key would be used again
       if (result) this.cost += recordSpend(this.i.db, this.i.sessionId, result);
       if (result?.subtype === "error_max_budget_usd") return { ok: false, why: "budget" };
       const value = result?.subtype === "success" ? parse(result.structured_output) : null;

@@ -9,8 +9,12 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import * as pty from "node-pty";
 import type { DB } from "./db.js";
+import { MODEL_KEY_VARS, scrubModelKeys } from "./gateway.js";
 
 const execFileP = promisify(execFile);
+// A terminal never sees a model API key (ADR 0037): the tmux server it is forked from and every
+// client start from a scrubbed env, and ensureGlobals() drops the keys from a server already running.
+const childEnv = () => scrubModelKeys(process.env);
 
 // The tmux server is forked by the first `new-session`. Started plainly it joins
 // the daemon's cgroup, and `systemctl restart vibe-daemon` (KillMode=control-group)
@@ -46,7 +50,7 @@ export function realTmux(socket = process.env.VIBE_TMUX_SOCKET ?? "vibe"): Tmux 
   // has-session idiom). Throws only on spawn failure (tmux missing).
   const tmux = async (args: string[]): Promise<boolean> => {
     try {
-      await execFileP("tmux", ["-L", socket, ...args]);
+      await execFileP("tmux", ["-L", socket, ...args], { env: childEnv() });
       return true;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") throw err; // tmux not installed
@@ -60,6 +64,8 @@ export function realTmux(socket = process.env.VIBE_TMUX_SOCKET ?? "vibe"): Tmux 
     async ensureGlobals() {
       await tmux(["set-option", "-g", "history-limit", "10000"]);
       await tmux(["setw", "-g", "aggressive-resize", "on"]);
+      const drop = process.env.VIBE_GATEWAY_URL ? MODEL_KEY_VARS : [...MODEL_KEY_VARS, "ANTHROPIC_BASE_URL"];
+      for (const k of drop) await tmux(["set-environment", "-g", "-u", k]);
     },
 
     async createSession(id, cwd, command) {
@@ -68,7 +74,7 @@ export function realTmux(socket = process.env.VIBE_TMUX_SOCKET ?? "vibe"): Tmux 
       const args = ["new-session", "-d", "-s", tmuxName(id), "-x", "80", "-y", "24", "-c", cwd, "-e", "CLAUDE_CODE_HARBOR_KITE=0"];
       if (await haveUserScope()) {
         // Same contract as tmux(): a non-zero exit is not thrown (callers check hasSession).
-        await execFileP("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--", "tmux", "-L", socket, ...args]).catch(() => {});
+        await execFileP("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--", "tmux", "-L", socket, ...args], { env: childEnv() }).catch(() => {});
       } else {
         await tmux(args);
       }
@@ -96,7 +102,7 @@ export function realTmux(socket = process.env.VIBE_TMUX_SOCKET ?? "vibe"): Tmux 
         name: "xterm-256color",
         cols,
         rows,
-        env: process.env as Record<string, string>,
+        env: childEnv() as Record<string, string>,
       });
     },
 

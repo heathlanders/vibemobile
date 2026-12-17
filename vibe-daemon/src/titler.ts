@@ -20,6 +20,7 @@ import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { sessionEnv } from "./gateway.js";
+import { guardQuery } from "./subscription-guard.js";
 
 type QueryFn = (params: { prompt: string | AsyncIterable<any>; options: any }) => AsyncGenerator<any>;
 type Emit = (frame: Record<string, unknown>) => void;
@@ -192,7 +193,7 @@ export async function refineTitle(
       },
     });
     let out: string | null = null;
-    for await (const msg of q) {
+    for await (const msg of guardQuery(q, () => ac.abort(), db, `titler:${sessionId}`)) {
       if (msg?.type === "result" && msg.subtype === "success") out = msg.result ?? null;
     }
     const body = sanitizeLlmTitle(out);

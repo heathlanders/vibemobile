@@ -5,7 +5,9 @@
 // before anything uses it.
 
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
+import type { DB } from "./db.js";
 import { sessionEnv } from "./gateway.js";
+import { guardQuery } from "./subscription-guard.js";
 
 type QueryFn = (params: { prompt: string; options: any }) => AsyncGenerator<any>;
 
@@ -53,8 +55,9 @@ export type ImproveMode = "improve" | "deeper";
 
 export class ImproveBusy extends Error {}
 
-// Rewrite [text]; throws ImproveBusy when too many are running, or on failure.
-export async function improvePrompt(text: string, cwd: string, queryFn: QueryFn = sdkQuery as unknown as QueryFn, mode: ImproveMode = "improve"): Promise<string> {
+// Rewrite [text]; throws ImproveBusy when too many are running, or on failure (also when the CLI
+// reports a model API key instead of the subscription: subscription-guard.ts, audited when [db] is given).
+export async function improvePrompt(text: string, cwd: string, queryFn: QueryFn = sdkQuery as unknown as QueryFn, mode: ImproveMode = "improve", db?: DB): Promise<string> {
   if (inFlight >= MAX_IN_FLIGHT) throw new ImproveBusy("busy");
   inFlight++;
   const ac = new AbortController();
@@ -85,7 +88,7 @@ export async function improvePrompt(text: string, cwd: string, queryFn: QueryFn 
       },
     });
     let out: string | null = null;
-    for await (const msg of q) {
+    for await (const msg of guardQuery(q, () => ac.abort(), db, "prompt-improve")) {
       if (msg?.type === "result" && msg.subtype === "success") out = msg.result ?? null;
     }
     const cleaned = (out ?? "").trim().replace(/^```[a-z]*\n([\s\S]*)\n```$/, "$1").trim();

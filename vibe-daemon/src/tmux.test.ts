@@ -77,6 +77,38 @@ test("tmux session shell has cross-session messaging switched off", { skip: !tmu
   assert.equal(stdout.trim(), "CLAUDE_CODE_HARBOR_KITE=0");
 });
 
+// ADR 0037: a terminal never sees a model API key — neither from a server the daemon forks nor from
+// one already running with keys in its global environment.
+const globalVar = (sock: string, k: string) =>
+  execFileP("tmux", ["-L", sock, "show-environment", "-g", k]).then(
+    (r) => r.stdout.trim(),
+    () => "(unset)",
+  );
+test("tmux terminals start without model API keys", { skip: !tmuxInstalled }, async (t) => {
+  const fresh = SOCK + "-keys";
+  const old = SOCK + "-oldkeys";
+  t.after(async () => {
+    for (const s of [fresh, old]) await execFileP("tmux", ["-L", s, "kill-server"]).catch(() => {});
+  });
+  const name = "OPENAI_API_KEY";
+  const saved = process.env[name];
+  process.env[name] = "fake-value";
+  try {
+    await realTmux(fresh).createSession("s_keys", "/tmp");
+    assert.equal(await globalVar(fresh, name), "(unset)", "a server forked by the daemon never had the key");
+    assert.equal(await globalVar(fresh, "PATH"), `PATH=${process.env.PATH}`, "the rest of the env is kept");
+
+    // A server started before this change, keys and all.
+    await execFileP("tmux", ["-L", old, "new-session", "-d", "-s", "pre"], { env: process.env });
+    assert.equal(await globalVar(old, name), `${name}=fake-value`);
+    await realTmux(old).ensureGlobals();
+    assert.ok(["(unset)", `-${name}`].includes(await globalVar(old, name)), "dropped from the running server's global env");
+  } finally {
+    if (saved === undefined) delete process.env[name];
+    else process.env[name] = saved;
+  }
+});
+
 // Proposal 69 R4: a tmux server forked by the daemon used to live in the daemon's
 // own cgroup, so `systemctl restart` (KillMode=control-group) killed every terminal.
 // Started inside its own `systemd-run --user --scope`, it outlives the service.

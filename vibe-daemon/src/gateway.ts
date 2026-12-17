@@ -36,8 +36,38 @@ export function gatewayEnv(): NodeJS.ProcessEnv | undefined {
   };
 }
 
+// Model API credentials a child process must never see (ADR 0037, security.md #44): nothing the
+// daemon starts may bill an API key; model work runs on the Claude subscription, i.e. the CLI's
+// own OAuth login in ~/.claude, which is a file and not in env. CLAUDE_CODE_OAUTH_TOKEN is kept:
+// it is a subscription token (`claude setup-token`), not an API key.
+export const MODEL_KEY_VARS: readonly string[] = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "OPENAI_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "MISTRAL_API_KEY",
+  "GROQ_API_KEY",
+  "OPENROUTER_API_KEY",
+  "COHERE_API_KEY",
+  "XAI_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "TOGETHER_API_KEY",
+];
+
+// A copy of `env` without model API keys. ANTHROPIC_BASE_URL goes too, except in the owner's
+// gateway mode (VIBE_GATEWAY_URL set), where it and ANTHROPIC_AUTH_TOKEN are the gateway's own
+// loopback URL and shared secret, set by gatewayEnv() and kept.
+export function scrubModelKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  const gateway = !!process.env.VIBE_GATEWAY_URL;
+  for (const k of MODEL_KEY_VARS) if (!(gateway && k === "ANTHROPIC_AUTH_TOKEN")) delete out[k];
+  if (!gateway) delete out.ANTHROPIC_BASE_URL;
+  return out;
+}
+
 // Env for every daemon-started Claude subprocess: gatewayEnv() (or a copy of
-// process.env when no gateway) plus CLAUDE_CODE_HARBOR_KITE=0, which turns off the
+// process.env when no gateway), minus model API keys, plus CLAUDE_CODE_HARBOR_KITE=0, which turns off the
 // CLI's built-in cross-session messaging (ListAgents/SendMessage and the inbox
 // socket), so a session is neither listed to nor reachable by other local sessions.
 // The daemon's own vibe-peers tools are separate and unaffected (security.md #38).
@@ -46,7 +76,7 @@ export function gatewayEnv(): NodeJS.ProcessEnv | undefined {
 // the loader or git (PATH, LD_*, ANTHROPIC_*, ...) is dropped here even if a setting got past validation.
 export function sessionEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const safe = Object.fromEntries(Object.entries(extra ?? {}).filter(([k]) => k === "VIBE_PORT_BASE" || envNameError(k) === null));
-  return { ...(gatewayEnv() ?? process.env), ...safe, CLAUDE_CODE_HARBOR_KITE: "0" };
+  return { ...scrubModelKeys({ ...(gatewayEnv() ?? process.env), ...safe }), CLAUDE_CODE_HARBOR_KITE: "0" };
 }
 
 // price (USD/1M tokens), context (tokens) and tags ("coding", "fast", "cheap", …)

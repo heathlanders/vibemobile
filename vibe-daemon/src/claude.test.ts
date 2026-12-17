@@ -905,3 +905,77 @@ test("rollover: refused mid-turn and before start", async () => {
   assert.equal(s.rollover(), "busy");
   s.stop();
 });
+
+// ---- subscription-only kill switch (ADR 0037) --------------------------------------------------
+
+// init carries `apiKeySource`; then one turn. `seen.signal` is the SDK abort signal (the real SDK kills the CLI on it).
+function keyedQuery(apiKeySource: string, seen: { env?: any; signal?: AbortSignal; turns: number }) {
+  return (params: { prompt: AsyncIterable<any>; options: any }) => {
+    seen.env = params.options.env;
+    seen.signal = params.options.abortController.signal;
+    return (async function* () {
+      yield { type: "system", subtype: "init", session_id: "claude-k", model: "claude-x", apiKeySource };
+      const it = params.prompt[Symbol.asyncIterator]();
+      await it.next();
+      seen.turns++;
+      yield { type: "result", subtype: "success", total_cost_usd: 0 };
+    })();
+  };
+}
+
+const KEY_SOURCES = ["ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key", "user", "project", "org", "temporary", "oauth"];
+
+for (const source of KEY_SOURCES) {
+  test(`init with apiKeySource ${source}: session stopped, one system_alert, audited without a secret`, async () => {
+    const db = seedDb();
+    const ws = fakeWs();
+    const seen = { turns: 0 } as { env?: any; signal?: AbortSignal; turns: number };
+    const s = new ClaudeSession(db, "s1", "/tmp", keyedQuery(source, seen));
+    let ended = 0;
+    s.onEnded = () => ended++;
+    s.attach(ws);
+    s.start();
+    s.pushUser("hi");
+    await waitFor(() => ws.closed.length > 0);
+    await sleep(20);
+    assert.deepEqual(ws.closed[0], [1000, "blocked: model API key"]);
+    assert.equal(ended, 1);
+    assert.equal(seen.signal!.aborted, true, "the SDK query is aborted");
+    assert.ok(!ws.frames.some((f: any) => f.t === "init" || f.t === "result"), "nothing after init reaches clients");
+    assert.match(ws.frames.find((f: any) => f.t === "error").message, /Claude subscription only/);
+    const alerts = db.prepare("SELECT * FROM inbox WHERE kind = 'system_alert'").all() as any[];
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].target_kind, "system");
+    assert.equal(alerts[0].target_id, "api-key-billing");
+    assert.equal(alerts[0].count, 1);
+    const audits = db.prepare("SELECT detail FROM events WHERE kind = 'session.blocked_api_key'").all() as any[];
+    assert.equal(audits.length, 1);
+    assert.equal(audits[0].detail, `s1:${source}`);
+    assert.equal((db.prepare("SELECT status FROM sessions WHERE id = 's1'").get() as any).status, "stale");
+  });
+}
+
+test("init with the subscription value (apiKeySource none) proceeds normally on a scrubbed env", async () => {
+  const db = seedDb();
+  const ws = fakeWs();
+  const seen = { turns: 0 } as { env?: any; signal?: AbortSignal; turns: number };
+  const name = "ANTHROPIC_API_KEY";
+  const saved = process.env[name];
+  process.env[name] = "fake-value";
+  try {
+    const s = new ClaudeSession(db, "s1", "/tmp", keyedQuery("none", seen));
+    s.attach(ws);
+    s.start();
+    s.pushUser("hi");
+    await waitFor(() => ws.frames.some((f: any) => f.t === "result"));
+    assert.equal(seen.turns, 1);
+    assert.equal(seen.env[name], undefined, "the session's env is scrubbed");
+    assert.equal(ws.closed.length, 0);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE kind = 'system_alert'").get() as any).n, 0);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'session.blocked_api_key'").get() as any).n, 0);
+    s.stop();
+  } finally {
+    if (saved === undefined) delete process.env[name];
+    else process.env[name] = saved;
+  }
+});
