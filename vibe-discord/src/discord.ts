@@ -47,7 +47,10 @@ export function toPayload(out: Out): BaseMessageOptions & { allowedMentions: Men
         })(),
       ]
     : [];
-  return { content: out.content ?? "", embeds, components: rows, allowedMentions: out.mentions?.length ? { parse: [], users: [...out.mentions], repliedUser: false } : NO_MENTIONS };
+  return {
+    content: out.content ?? "", embeds, components: rows,
+    ...(out.files?.length ? { files: out.files.map((f) => ({ attachment: f.data, name: f.name })) } : {}),
+    allowedMentions: out.mentions?.length ? { parse: [], users: [...out.mentions], repliedUser: false } : NO_MENTIONS };
 }
 
 const embedOf = (m: Message): Embed | null => {

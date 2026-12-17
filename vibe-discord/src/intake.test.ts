@@ -107,7 +107,7 @@ test("Create: ticket.create with origin_msg, category by type, no overwrites, st
   assert.equal(c.type, "feature");
   assert.equal(c.links, undefined);
   assert.deepEqual(b.gw.created, [{ guild: G, name: "5-fix-button", parentId: "900000000000000002" }]);
-  assert.equal(b.gw.pins.length, 1);
+  assert.equal(b.gw.pins.length, 2); // the status, then the original post (76 T1)
   await b.mirror.submit({ guild: G, number: 5, author: POSTER, text: "", msg: null, attachments: [] }); // drain queue
   assert.equal(b.uploads.length, 1);
   assert.equal(b.uploads[0].meta.number, 5);

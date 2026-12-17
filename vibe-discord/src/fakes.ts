@@ -60,8 +60,12 @@ export class FakeGateway implements Gateway {
   async edit(channelId: string, id: string, out: Out) {
     this.edits.push({ channelId, id, out });
   }
-  async pin(_c: string, id: string) {
+  pinFails = false;
+  async pin(c: string, id: string) {
+    if (this.pinFails) throw new Error("Maximum number of pins reached");
     this.pins.push(id);
+    const s = this.sent.find((m) => m.id === id);
+    if (s) this.pinnedMsgs.set(c, [...(this.pinnedMsgs.get(c) ?? []), { id, channelId: c, embed: s.out.embed ?? null, mine: true }]);
   }
   async pinned(c: string) {
     return this.pinnedMsgs.get(c) ?? [];
