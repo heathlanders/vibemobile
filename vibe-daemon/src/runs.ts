@@ -63,8 +63,8 @@ export interface RunsRuntime {
   start(row: Record<string, unknown>): void;
   /** Deliver a turn to a session (starting it if it is not live); false when it no longer exists. */
   inject(sessionId: string, text: string): boolean;
-  /** Admission seam: false = do not start this step now (it stays waiting). */
-  admit?: (s: StepInfo) => boolean | Promise<boolean>;
+  /** Admission seam: false (or {ok:false, reason}) = do not start this step now (it stays waiting); the reason is shown to the owner. */
+  admit?: (s: StepInfo) => boolean | { ok: boolean; reason?: string } | Promise<boolean | { ok: boolean; reason?: string }>;
   /**
    * Free a finished worker's engine (not its row or worktree). False while it is still busy (its turn
    * after complete_task is not over); true once it is stopped or gone.
@@ -323,9 +323,6 @@ export async function startReadySteps(db: DB, runId: string): Promise<void> {
   evaluateRun(db, runId);
 }
 
-const hasEvent = (db: DB, runId: string, kind: string, taskId: string): boolean =>
-  !!db.prepare("SELECT 1 FROM run_events WHERE run_id = ? AND kind = ? AND task_id = ? AND id > COALESCE((SELECT MAX(id) FROM run_events WHERE run_id = ? AND task_id = ? AND kind != ?), 0)").get(runId, kind, taskId, runId, taskId, kind);
-
 function scheduleRetry(db: DB, runId: string, ms = RETRY_MS): void {
   const at = Date.now() + ms;
   const cur = retryTimers.get(runId);
@@ -339,16 +336,23 @@ function scheduleRetry(db: DB, runId: string, ms = RETRY_MS): void {
   retryTimers.set(runId, { t, at });
 }
 
-// A step that cannot start now. The first deferral tells the orchestrator (no silent stall); one still
-// deferred after STALL_MS raises a run_stalled Inbox item for the owner (feed only, no push).
+// A step that cannot start now. A deferral is logged (and the orchestrator told) when the reason is new, so a
+// change of reason shows up but the 30 s retry of the same one stays quiet. One still deferred after STALL_MS
+// raises a run_stalled Inbox item for the owner (feed only, no push); the wait is timed from its first deferral.
 function deferStep(db: DB, run: RunRow, s: StepRow, reason: string): void {
-  if (!hasEvent(db, run.id, "step_deferred", s.id)) {
-    appendEvent(db, run.id, "step_deferred", s.id, { key: s.step_key, reason: oneLine(reason) });
-    inject(db, run, `Step '${s.step_key}' (${oneLine(s.title, 100)}) cannot start yet: ${oneLine(reason)}. It is retried automatically.`, "");
-  } else {
-    const since = (db.prepare("SELECT ts FROM run_events WHERE run_id = ? AND task_id = ? AND kind = 'step_deferred' ORDER BY id DESC LIMIT 1").get(run.id, s.id) as { ts: string }).ts;
+  const text = oneLine(reason);
+  // This wait = the step_deferred events after the step's last event of another kind.
+  const wait = db
+    .prepare("SELECT ts, data FROM run_events WHERE run_id = ? AND task_id = ? AND kind = 'step_deferred' AND id > COALESCE((SELECT MAX(id) FROM run_events WHERE run_id = ? AND task_id = ? AND kind != 'step_deferred'), 0) ORDER BY id")
+    .all(run.id, s.id, run.id, s.id) as { ts: string; data: string }[];
+  const lastReason = wait.length ? (JSON.parse(wait[wait.length - 1].data) as { reason?: string }).reason : undefined;
+  if (!wait.length || lastReason !== text) {
+    appendEvent(db, run.id, "step_deferred", s.id, { key: s.step_key, reason: text });
+    inject(db, run, `Step '${s.step_key}' (${oneLine(s.title, 100)}) cannot start yet: ${text}. It is retried automatically.`, "");
+  }
+  if (wait.length) {
     const open = db.prepare("SELECT 1 FROM inbox WHERE target_kind = 'run' AND target_id = ? AND kind = 'run_stalled' AND done_at IS NULL").get(run.id);
-    if (!open && Date.now() - Date.parse(since) >= STALL_MS) {
+    if (!open && Date.now() - Date.parse(wait[0].ts) >= STALL_MS) {
       notify(db, { kind: "run_stalled", projectId: run.project_id, target: { kind: "run", id: run.id }, push: false });
     }
   }
@@ -361,8 +365,9 @@ async function startStep(db: DB, run: RunRow, s: StepRow, mode: SessionMode): Pr
   if (starting.has(s.id)) return false;
   starting.add(s.id);
   try {
-    const admitted = rt!.admit ? await rt!.admit({ runId: run.id, taskId: s.id, projectId: run.project_id }) : true;
-    if (!admitted) return deferStep(db, run, s, "waiting for capacity"), false;
+    const a = rt!.admit ? await rt!.admit({ runId: run.id, taskId: s.id, projectId: run.project_id }) : true;
+    const admitted = typeof a === "boolean" ? a : a.ok;
+    if (!admitted) return deferStep(db, run, s, (typeof a === "object" && a.reason) || "waiting for capacity"), false;
     // Stacked branches: build on what the dependencies' workers committed (not merged yet: the owner approves merges).
     const stack: string[] = [];
     for (const d of s.deps) {

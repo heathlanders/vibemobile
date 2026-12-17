@@ -65,12 +65,12 @@ function setup(mode: SessionMode | null = "auto", orchestrator = true) {
   const injected: { id: string; text: string }[] = [];
   const started: Record<string, unknown>[] = [];
   const admits: StepInfo[] = [];
-  const ctl = { allow: true };
+  const ctl: { allow: boolean; reason?: string } = { allow: true };
   configureRuns({
     spawn: (input) => createSession(db, {} as any, input, null),
     start: (row) => void started.push(row),
     inject: (id, text) => (injected.push({ id, text }), true),
-    admit: (s) => (admits.push(s), ctl.allow),
+    admit: (s) => (admits.push(s), ctl.allow ? true : { ok: false, reason: ctl.reason }),
   });
   const deps = (selfId = "orch", m: () => SessionMode = () => mode ?? "auto") => ({ db, selfId, getMode: m });
   const events = (runId: string) => (db.prepare("SELECT id, kind, task_id, data FROM run_events WHERE run_id = ? ORDER BY id").all(runId) as any[]);
@@ -594,6 +594,30 @@ test("a deferred step tells the orchestrator once; still deferred after 10 minut
   // Finishing the run resolves it.
   cancelRun(s.db, rid, { selfId: "orch" });
   assert.ok((s.db.prepare("SELECT done_at FROM inbox WHERE kind = 'run_stalled'").get() as any).done_at);
+});
+
+test("a deferral carries the governor's reason; a changed reason is logged and announced once, the stall clock keeps the first deferral", async () => {
+  const s = setup();
+  s.ctl.allow = false;
+  s.ctl.reason = "plan 5-hour window 93% (resets 14:00 UTC)";
+  const r = await s.create({ title: "R", steps: [step("a")] });
+  const rid = s.runId((r as any).text);
+  const notices = () => s.injected.filter((i) => /cannot start yet/.test(i.text));
+  const deferred = () => s.events(rid).filter((e) => e.kind === "step_deferred").map((e) => JSON.parse(e.data).reason);
+  assert.match(notices()[0].text, /Step 'a'.*plan 5-hour window 93% \(resets 14:00 UTC\).*retried automatically/);
+  await startReadySteps(s.db, rid);
+  await startReadySteps(s.db, rid);
+  assert.equal(notices().length, 1, "the same reason is not announced again");
+  assert.deepEqual(deferred(), ["plan 5-hour window 93% (resets 14:00 UTC)"], "and not logged again");
+
+  s.db.prepare("UPDATE run_events SET ts = ? WHERE run_id = ? AND kind = 'step_deferred'").run(new Date(Date.now() - 11 * 60_000).toISOString(), rid); // test only: the wait began 11 min ago
+  s.ctl.reason = "swap 80% used (limit 50%) and moving 500 pages/s (limit 100)";
+  await startReadySteps(s.db, rid);
+  await startReadySteps(s.db, rid);
+  assert.equal(notices().length, 2, "a new reason is announced, once");
+  assert.match(notices()[1].text, /swap 80% used/);
+  assert.equal(deferred().length, 2);
+  assert.ok(s.db.prepare("SELECT 1 FROM inbox WHERE kind = 'run_stalled' AND done_at IS NULL").get(), "the new reason did not restart the 10 minute clock");
 });
 
 test("a finished worker's engine is stopped (row and worktree stay); a busy one is retried", async () => {

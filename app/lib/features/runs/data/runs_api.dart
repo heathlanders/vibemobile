@@ -28,12 +28,12 @@ class RunsApi {
     return Governor.fromJson((res.data as Map).cast<String, dynamic>());
   }
 
-  /// Raises the day cap, or a task's cap when [taskId] is set. [usd] must exceed the
-  /// current cap: the daemon answers 400 with the reason, which is thrown as the message.
-  Future<void> raiseBudget({String? taskId, required double usd}) async {
+  /// Raises a task's spend cap. [usd] must exceed the current cap: the daemon answers 400
+  /// with the reason, which is thrown as the message.
+  Future<void> raiseBudget({required String taskId, required double usd}) async {
     final res = await _dio.post<dynamic>('/governor/budget', data: {
-      'scope': taskId == null ? 'day' : 'task',
-      'taskId': ?taskId,
+      'scope': 'task',
+      'taskId': taskId,
       'usd': usd,
     });
     _check(res);

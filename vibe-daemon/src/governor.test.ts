@@ -5,13 +5,15 @@ import assert from "node:assert/strict";
 import { openDb } from "./db.js";
 import { buildApp } from "./app.js";
 import { createPairingCode } from "./auth.js";
+import { notify } from "./inbox.js";
 import { ClaudeSession } from "./claude.js";
 import { tickContinuations } from "./limit.js";
 import { tickSchedules } from "./schedule.js";
 import {
-  Governor, PRESSURE_REAP_MS, WAIT_NOTE_MS, _setGovernorForTest, governor as realGovernor, localDay, memoryReasons, parseCgroupPath,
+  Governor, PRESSURE_REAP_MS, WAIT_NOTE_MS, _setGovernorForTest, governor as realGovernor, memoryReasons, parseCgroupPath,
   parsePsi, readReadings, reapOneIdle, thresholds, type Readings,
 } from "./governor.js";
+import type { Usage } from "./usage.js";
 import type { Sources } from "./system.js";
 
 const GIB = 1024 ** 3;
@@ -39,9 +41,10 @@ function box(files: Record<string, string> = GOOD(), env: NodeJS.ProcessEnv = {}
   const src = fakeSrc(files);
   const clock = { t: Date.parse("2026-12-16T12:00:00") };
   const db = openDb(":memory:");
-  const g = new Governor({ src, now: () => clock.t, env });
+  const plan: { usage: Usage | null } = { usage: null };
+  const g = new Governor({ src, now: () => clock.t, env, usage: () => plan.usage });
   g.enable(db);
-  return { src, clock, db, g, advance: (ms: number) => void (clock.t += ms) };
+  return { src, clock, db, g, plan, advance: (ms: number) => void (clock.t += ms) };
 }
 const events = (db: ReturnType<typeof openDb>, kind: string) => db.prepare("SELECT * FROM events WHERE kind = ?").all(kind) as { detail: string }[];
 const openInbox = (db: ReturnType<typeof openDb>, kind: string) => db.prepare("SELECT * FROM inbox WHERE kind = ? AND done_at IS NULL").all(kind) as any[];
@@ -53,11 +56,11 @@ test("parsers: PSI some avg10, cgroup v2 path, env thresholds with defaults", ()
   assert.equal(parsePsi("garbage"), null);
   assert.equal(parseCgroupPath("0::/user.slice/vibe-daemon.service\n"), "/user.slice/vibe-daemon.service");
   assert.equal(parseCgroupPath("12:memory:/old\n"), null);
-  assert.deepEqual(thresholds({}), { minAvailGb: 4, maxSwapPct: 50, maxMemPsi: 20, heavySlots: 2, taskUsd: 5, dayUsd: 40 });
-  const t = thresholds({ VIBE_GOV_MIN_AVAIL_GB: "8", VIBE_GOV_HEAVY_SLOTS: "3", VIBE_BUDGET_DAY_USD: "oops" });
+  assert.deepEqual(thresholds({}), { minAvailGb: 4, maxSwapPct: 50, maxMemPsi: 20, heavySlots: 2, taskUsd: 5, maxPlanPct: 90, minSwapPagesS: 100 });
+  const t = thresholds({ VIBE_GOV_MIN_AVAIL_GB: "8", VIBE_GOV_HEAVY_SLOTS: "3", VIBE_GOV_MAX_PLAN_PCT: "oops" });
   assert.equal(t.minAvailGb, 8);
   assert.equal(t.heavySlots, 3);
-  assert.equal(t.dayUsd, 40, "a bad value falls back to the default");
+  assert.equal(t.maxPlanPct, 90, "a bad value falls back to the default");
 });
 
 test("each signal blocks admission on its own", () => {
@@ -68,7 +71,6 @@ test("each signal blocks admission on its own", () => {
   });
   const cases: [string, Record<string, string>, RegExp][] = [
     ["available memory", { ...GOOD(), "/proc/meminfo": meminfo(3.9) }, /available memory 3\.9 GB is under 4 GB/],
-    ["swap", { ...GOOD(), "/proc/meminfo": meminfo(10, 50) }, /swap 50% used/],
     ["memory PSI", { ...GOOD(), "/proc/pressure/memory": psi(20) }, /memory pressure 20/],
     ["daemon cgroup", { ...GOOD(), ...cg(9.1 * GIB, String(10 * GIB)) }, /daemon memory at 91% of its limit/],
   ];
@@ -83,10 +85,48 @@ test("each signal blocks admission on its own", () => {
   assert.equal(box({ ...GOOD(), ...cg(5 * GIB, "max") }).g.admit("t").ok, true, "memory.high=max means no limit");
 });
 
+const vmstat = (pages: number) => `pgfault 1\npswpin ${Math.floor(pages / 2)}\npswpout ${pages - Math.floor(pages / 2)}\n`;
+
+test("swap: full but idle does not block; full and moving does; the first sample never blocks", () => {
+  const full = { ...GOOD(), "/proc/meminfo": meminfo(10, 80), "/proc/vmstat": vmstat(1000) };
+  const { g, src, advance } = box(full);
+  assert.equal(g.readings().swapPagesPerS, null, "no previous sample");
+  assert.equal(g.admit("t").ok, true, "first sample does not block");
+  src.files["/proc/vmstat"] = vmstat(1000); // nothing moved over the next 10 s
+  advance(10_000);
+  assert.equal(g.readings().swapPagesPerS, 0);
+  assert.equal(g.admit("t").ok, true, "swap 80% used but idle");
+  src.files["/proc/vmstat"] = vmstat(1000 + 5000); // 500 pages/s over 10 s
+  advance(10_000);
+  const a = g.admit("t");
+  assert.equal(a.ok, false);
+  assert.match((a as { reason: string }).reason, /swap 80% used \(limit 50%\) and moving 500 pages\/s \(limit 100\)/);
+  src.files["/proc/vmstat"] = vmstat(1000 + 5000 + 100); // calms down: 10 pages/s
+  advance(10_000);
+  assert.equal(g.admit("t").ok, true);
+});
+
+test("swap: activity alone (swap under the limit) or no /proc/vmstat never blocks; VIBE_GOV_MIN_SWAP_PAGES_S is honoured", () => {
+  const busy = box({ ...GOOD(), "/proc/meminfo": meminfo(10, 10), "/proc/vmstat": vmstat(0) });
+  busy.g.readings();
+  busy.src.files["/proc/vmstat"] = vmstat(100_000);
+  busy.advance(10_000);
+  assert.equal(busy.g.admit("t").ok, true, "swap only 10% used");
+  const noVm = box({ ...GOOD(), "/proc/meminfo": meminfo(10, 90) });
+  noVm.g.readings();
+  noVm.advance(10_000);
+  assert.equal(noVm.g.admit("t").ok, true, "no vmstat: unknown never blocks");
+  const t = box({ ...GOOD(), "/proc/meminfo": meminfo(10, 90), "/proc/vmstat": vmstat(0) }, { VIBE_GOV_MIN_SWAP_PAGES_S: "5" });
+  t.g.readings();
+  t.src.files["/proc/vmstat"] = vmstat(100); // 10 pages/s
+  t.advance(10_000);
+  assert.equal(t.g.admit("t").ok, false);
+});
+
 test("missing files never block", () => {
   const { g } = box({});
   const r = g.readings();
-  assert.deepEqual(r, { memTotal: null, memAvailable: null, swapUsedPct: null, memPsi: null, cpuPsi: null, cgroup: null });
+  assert.deepEqual(r, { memTotal: null, memAvailable: null, swapUsedPct: null, memPsi: null, cpuPsi: null, cgroup: null, swapPages: null, swapPagesPerS: null });
   assert.equal(g.admit("t").ok, true);
   const half = readReadings(fakeSrc({ "/proc/meminfo": meminfo(10) })); // meminfo but no PSI / cgroup
   assert.equal(memoryReasons(half, thresholds({})).length, 0);
@@ -234,9 +274,6 @@ test("sustained pressure reaps idle sessions only, never one mid-turn", () => {
 
 // ---- budgets ---------------------------------------------------------------------------------------
 
-function spend(db: ReturnType<typeof openDb>, usd: number, ts: string) {
-  db.prepare("INSERT INTO usage_events (id, session_id, provider, model, cost_usd, ts) VALUES (?,?,?,?,?,?)").run(`u${Math.random()}`, "s", "anthropic", "m", usd, ts);
-}
 function seedTask(db: ReturnType<typeof openDb>, cost: number, state = "running") {
   const ts = new Date().toISOString();
   db.prepare("INSERT OR IGNORE INTO projects (id, path, name, type) VALUES ('p','/home/user/p','p','unknown')").run();
@@ -244,29 +281,63 @@ function seedTask(db: ReturnType<typeof openDb>, cost: number, state = "running"
   db.prepare("INSERT INTO tasks (id, project_id, title, body, scope, deps, state, session_id, created_at, updated_at) VALUES ('t1','p','job','','[]','[]',?,'s1',?,?)").run(state, ts, ts);
 }
 
-test("day cap: counts the local day only, blocks automatic starts, one Inbox item, not stacked", () => {
-  const { g, db, clock } = box();
-  const today = new Date(clock.t);
-  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 23, 0).toISOString();
-  const morning = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 30).toISOString();
-  spend(db, 100, yesterday);
-  assert.equal(g.admit("t").ok, true, "yesterday's spend does not count");
-  spend(db, 39, morning);
-  assert.equal(g.admit("t").ok, true);
-  spend(db, 1, morning);
-  const a = g.admit("t");
-  assert.equal(a.ok, false);
-  assert.match((a as { reason: string }).reason, /day budget reached/);
-  g.admit("t");
-  const rows = openInbox(db, "budget_paused");
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].target_kind, "system");
-  assert.equal(g.view().spend.day?.paused, true);
+// A usage meter reading: 5-hour session and all-models weekly, each with a reset time after `now`.
+const meter = (now: number, five: number | null, weekly: number | null): Usage => ({
+  session: five === null ? null : { label: "Session", pct: five, resetsAt: new Date(now + 2 * 3_600_000).toISOString() },
+  weekly: weekly === null ? [] : [{ label: "All models", pct: weekly, resetsAt: new Date(now + 3 * 86_400_000).toISOString() }],
 });
 
-test("day cap blocks schedules and the continuer but the owner's own start still warns, not blocks", () => {
-  const { g, db, clock } = box();
-  spend(db, 40, new Date(clock.t).toISOString());
+test("plan gate: blocks at >= 90% on the 5-hour window, with a reason that names the reset", () => {
+  const { g, plan, clock } = box();
+  plan.usage = meter(clock.t, 89, 10);
+  assert.equal(g.admit("t").ok, true);
+  plan.usage = meter(clock.t, 93, 10);
+  const a = g.admit("t");
+  assert.equal(a.ok, false);
+  assert.match((a as { reason: string }).reason, /^plan 5-hour window 93% \(resets \d\d:\d\d UTC\)$/);
+  assert.equal(g.view().plan.paused, true);
+  assert.equal(g.view().plan.fiveHourPct, 93);
+});
+
+test("plan gate: blocks on the weekly window; both windows are listed", () => {
+  const { g, plan, clock } = box();
+  plan.usage = meter(clock.t, 10, 91);
+  const a = g.admit("t");
+  assert.match((a as { reason: string }).reason, /^plan weekly window 91% \(resets (Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d\d:\d\d UTC\)$/);
+  plan.usage = meter(clock.t, 95, 96);
+  assert.equal(g.headroom().reasons.length, 2);
+});
+
+test("plan gate: unknown usage never blocks; a window past its reset is stale and does not block", () => {
+  const { g, plan, clock, advance } = box();
+  plan.usage = null;
+  assert.equal(g.admit("t").ok, true, "no reading");
+  plan.usage = meter(clock.t, null, null);
+  assert.equal(g.admit("t").ok, true, "empty reading");
+  plan.usage = meter(clock.t, 99, null);
+  assert.equal(g.admit("t").ok, false);
+  advance(3 * 3_600_000); // the 5-hour window reset 1 h ago; the cached reading has not been refreshed
+  assert.equal(g.admit("t").ok, true);
+  assert.equal(g.view().plan.fiveHourPct, null);
+});
+
+test("plan gate: a queued start resumes when the window resets (percent drops)", () => {
+  const { g, plan, clock, advance } = box();
+  plan.usage = meter(clock.t, 95, 10);
+  let ran = 0;
+  assert.equal(g.whenAdmitted("x", {}, () => void ran++), "queued");
+  advance(1000);
+  g.tick();
+  assert.equal(ran, 0);
+  plan.usage = meter(clock.t, 4, 10);
+  advance(11_000);
+  g.tick();
+  assert.equal(ran, 1);
+});
+
+test("plan gate blocks schedules and the continuer but the owner's own start still warns, not blocks", () => {
+  const { g, db, clock, plan } = box();
+  plan.usage = meter(clock.t, 97, null);
   // continuer
   db.prepare("INSERT INTO projects (id, path, name, type) VALUES ('p','/home/user/p','p','unknown')").run();
   db.prepare("INSERT INTO sessions (id, project_id, kind, status, created_at, continue_after_limit, continue_at) VALUES ('c1','p','claude','live','2026-01-01T00:00:00Z',1,'2000-01-01T00:00:00Z')").run();
@@ -283,7 +354,7 @@ test("day cap blocks schedules and the continuer but the owner's own start still
   tickSchedules(db, { now: () => new Date(clock.t), start: (r) => void started.push(r), busy: () => false, admit: () => g.admit("schedule") });
   assert.equal(started.length, 0);
   const sc = db.prepare("SELECT last_status, next_run_at FROM schedules WHERE id='sc'").get() as any;
-  assert.match(sc.last_status, /^waiting: day budget reached/);
+  assert.match(sc.last_status, /^waiting: plan 5-hour window 97%/);
   assert.notEqual(sc.next_run_at, null, "not advanced: retried next tick");
   // owner start: warned (audited), never refused
   const w = g.warnIfLow("dev1", "session.create:claude");
@@ -291,6 +362,14 @@ test("day cap blocks schedules and the continuer but the owner's own start still
   assert.equal(events(db, "governor.low_headroom").length, 1);
   g.warnIfLow("dev1", "again");
   assert.equal(events(db, "governor.low_headroom").length, 1, "audit throttled");
+});
+
+test("the old budget-day Inbox item is closed when the governor starts", () => {
+  const db = openDb(":memory:");
+  notify(db, { kind: "budget_paused", projectId: null, target: { kind: "system", id: "budget-day" } });
+  assert.equal(openInbox(db, "budget_paused").length, 1);
+  new Governor({ src: fakeSrc(GOOD()), usage: () => null }).enable(db);
+  assert.equal(openInbox(db, "budget_paused").length, 0);
 });
 
 test("task cap holds automatic input, the owner's input passes, a raise replays and resolves the Inbox item", () => {
@@ -306,8 +385,8 @@ test("task cap holds automatic input, the owner's input passes, a raise replays 
   assert.equal(rows[0].target_kind, "task");
   assert.equal(g.view().spend.pausedTasks[0].taskId, "t1");
 
-  assert.equal(g.raise({ scope: "task", taskId: "t1", usd: 5 }, "d").ok, false, "must be above the current cap");
-  const r = g.raise({ scope: "task", taskId: "t1", usd: 8 }, "dev1");
+  assert.equal(g.raise({ taskId: "t1", usd: 5 }, "d").ok, false, "must be above the current cap");
+  const r = g.raise({ taskId: "t1", usd: 8 }, "dev1");
   assert.deepEqual(r, { ok: true, scope: "task", capUsd: 8, spentUsd: 5.2, paused: false });
   assert.deepEqual(replayed, ["one", "two"], "held input resumed in order");
   assert.equal(g.hasHeld("s1"), false);
@@ -320,7 +399,7 @@ test("a raise below what is already spent leaves the task paused", () => {
   const { g, db } = box();
   seedTask(db, 9);
   g.holdTurn("s1", () => {});
-  const r = g.raise({ scope: "task", taskId: "t1", usd: 6 }, "d");
+  const r = g.raise({ taskId: "t1", usd: 6 }, "d");
   assert.equal(r.ok && r.paused, true);
   assert.equal(g.hasHeld("s1"), true);
   assert.equal(openInbox(db, "budget_paused").length, 1);
@@ -338,23 +417,6 @@ test("afterTurn raises the item when a turn crosses the cap and never throws", (
   assert.doesNotThrow(() => g.afterTurn("nope"));
 });
 
-test("day raise: resumes queued starts and resolves the item; applies to today only", () => {
-  const { g, db, clock, advance } = box();
-  spend(db, 40, new Date(clock.t).toISOString());
-  let ran = 0;
-  assert.equal(g.whenAdmitted("x", {}, () => void ran++), "queued");
-  assert.equal(openInbox(db, "budget_paused").length, 1);
-  assert.equal(g.raise({ scope: "day", usd: 40 }, "d").ok, false);
-  const r = g.raise({ scope: "day", usd: 60 }, "dev1");
-  assert.equal(r.ok && r.capUsd, 60);
-  assert.equal(ran, 1, "the queued start went through right away");
-  assert.equal(openInbox(db, "budget_paused").length, 0);
-  assert.equal(g.dayCap(db), 60);
-  advance(26 * 3_600_000);
-  assert.equal(g.dayCap(db), 40, "tomorrow is back to the default");
-  assert.notEqual(localDay(clock.t), "");
-});
-
 test("a ClaudeSession holds automatic input for a capped task; the owner's input goes through; a raise replays", () => {
   const { g, db } = box();
   seedTask(db, 6);
@@ -367,7 +429,7 @@ test("a ClaudeSession holds automatic input for a capped task; the owner's input
     assert.equal(s.isReapable(0), false, "held input keeps the session alive");
     s.pushUser("owner says", [], { send() {}, on() {} } as any);
     assert.deepEqual(userRows(), ["owner says"]);
-    g.raise({ scope: "task", taskId: "t1", usd: 20 }, "d");
+    g.raise({ taskId: "t1", usd: 20 }, "d");
     assert.deepEqual(userRows(), ["owner says", "auto note"]);
   } finally {
     _setGovernorForTest(realGovernor);
@@ -405,10 +467,12 @@ test("GET /governor and POST /governor/budget are bearer-gated; a raise is audit
 
     const bad = (b: unknown) => app.inject({ method: "POST", url: "/governor/budget", headers: auth, payload: b as object });
     assert.equal((await bad({ scope: "x", usd: 5 })).statusCode, 400);
-    assert.equal((await bad({ scope: "day", usd: "5" })).statusCode, 400);
+    assert.equal((await bad({ scope: "task", taskId: "t1", usd: "5" })).statusCode, 400);
     assert.equal((await bad({ scope: "task", usd: 9 })).statusCode, 400);
     assert.equal((await bad({ scope: "task", taskId: "nope", usd: 9 })).statusCode, 404);
-    assert.equal((await bad({ scope: "day", usd: 10 })).statusCode, 400, "not above the day cap");
+    const day = await bad({ scope: "day", usd: 100 });
+    assert.equal(day.statusCode, 400);
+    assert.match(day.json().error, /replaced by the plan's own limits/);
 
     const ok = await bad({ scope: "task", taskId: "t1", usd: 9 });
     assert.equal(ok.statusCode, 200, ok.body);
@@ -447,6 +511,6 @@ test("inactive governor (tests, tools) never gates", () => {
 });
 
 test("memoryReasons ignores nulls individually", () => {
-  const r: Readings = { memTotal: null, memAvailable: 1 * GIB, swapUsedPct: null, memPsi: null, cpuPsi: 99, cgroup: null };
+  const r: Readings = { memTotal: null, memAvailable: 1 * GIB, swapUsedPct: null, swapPages: null, swapPagesPerS: null, memPsi: null, cpuPsi: 99, cgroup: null };
   assert.equal(memoryReasons(r, thresholds({})).length, 1, "only the memory reading speaks; CPU PSI is reported, not gating");
 });

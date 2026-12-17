@@ -113,11 +113,6 @@ class _RunsScreenState extends State<RunsScreen> {
     if (mounted) _load();
   }
 
-  Future<void> _raiseDay() async {
-    final cap = _gov?.day?.capUsd;
-    if (cap != null && await showRaiseBudget(context, _api, currentCap: cap)) _load();
-  }
-
   Future<void> _raiseTask(LaneStep s) async {
     final cap = _gov?.pausedTask(s.step.taskId)?.capUsd;
     if (cap != null && await showRaiseBudget(context, _api, taskId: s.step.taskId, currentCap: cap)) _load();
@@ -152,7 +147,7 @@ class _RunsScreenState extends State<RunsScreen> {
                       padding: const EdgeInsets.only(bottom: Spacing.md),
                       child: Text('Showing the last good reading — refresh failed.', style: Theme.of(context).textTheme.labelSmall),
                     ),
-                  if (_gov != null) GovernorGauge(governor: _gov!, onRaiseDay: _raiseDay),
+                  if (_gov != null) GovernorGauge(governor: _gov!),
                   const SizedBox(height: Spacing.md),
                   _picker(),
                   const SizedBox(height: Spacing.md),

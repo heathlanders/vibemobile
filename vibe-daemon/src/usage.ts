@@ -151,6 +151,11 @@ export function ingestRateLimit(info: any, now = Date.now()): void {
   cache = { at: now, data: { session, weekly } };
 }
 
+// The last known meter, synchronously and without any network call (the governor's plan gate).
+export function cachedUsage(): Usage | null {
+  return cache?.data ?? null;
+}
+
 // Test hook: forget all cached state.
 export function resetUsageCache(): void {
   cache = null;
