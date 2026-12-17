@@ -63,6 +63,7 @@ still there).
 | `VIBE_DISCORD_SOCKET` | no | Daemon socket. Default `~/.config/vibe-daemon/discord/discord.sock`. |
 | `VIBE_TICKET_FILE_MAX` | no | Per-file cap in bytes (default 25 MB). Keep equal to the daemon's value; larger files are skipped and noted. |
 | `VIBE_NODE` | no | Node 20 binary for the unit. |
+| `VIBE_DISCORD_BACKFILL_ORIGINALS` | no | `0` stops catch-up from posting the original post into open ticket channels that lack it (proposal 76 T1). Default on. |
 
 The daemon side needs `VIBE_TICKET_FILES_DIR` set (on the data disk) or attachments are not
 stored, and the server must be mapped to a project with its members in VibeMobile (admin is

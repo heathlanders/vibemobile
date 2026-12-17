@@ -369,7 +369,8 @@ Pinned by step B2 (`vibe-discord/`), where the protocol above is silent.
 - **Catch-up** on every stream (re)connect: `subscribe`, then per allowed server the open tickets
   (`ticket.search {state:"open"}` paged with `before`, rebuilding the channel map and creating a
   channel for any open ticket whose `channel` is null) and `outbox.list`; once per process and
-  server a close-flow retry over the terminal states (also paged).
+  server a close-flow retry over the terminal states (also paged). Each open ticket channel that
+  lacks the original post gets it (backfill; `VIBE_DISCORD_BACKFILL_ORIGINALS=0` turns it off).
 - **Roles.** `member.role` answers are cached 60 s per (server, user), `none` included; the
   daemon still checks the role on every action. In `#intake` one triage per user per 30 s (a first
   extra post gets one reply, later ones are ignored). Recommend slowmode on `#intake`.
@@ -409,6 +410,18 @@ Pinned by step B2 (`vibe-discord/`), where the protocol above is silent.
   ignored. Proposal state is read back from the embed (title, summary, footer
   `vibe-intake verdict= ref= type=`); ticket state from the status embed footer
   `vibe-ticket n= type= state=`, found again through the channel's pins.
+- **Original post** (proposal 76 T1). After the status, every new ticket channel (from `#intake`
+  or the app's `ticket.needs_channel`) gets one message: `**Original post** by <@author>` (or
+  `by Owner` when the author is not a Discord id), no mentions allowed, plus a jump link to the
+  `#intake` message when `origin_msg` is set. The text comes from `ticket.get`; it is
+  markdown-escaped (headings, lists and masked links too), the first 4096 chars in the embed,
+  the rest in follow-up messages of up to 2000. The post's files are re-uploaded, one per
+  message (from the intake press, or re-fetched from the `#intake` message on backfill); files
+  over 25 MB or that fail to copy are listed by name. The embed is pinned (the channel's second
+  pin) with footer `vibe-original n=<N>`; the bot checks the pins for it before posting, so
+  channel re-creation, restart and catch-up never post it twice. If the pin fails, only the
+  running process remembers it. Without `ticket.get` (an older daemon) an `#intake` ticket uses
+  the bot's own copy of the text, and app-filed tickets and backfill are skipped and logged.
 - **Untriaged.** The type defaults to `bug` (changeable); the title is the first line of the post.
 - **Owner name.** Outbox posts are prefixed with the display name of the row's `owner` id, fetched
   with one guild-member REST call (no privileged intent), cached 1 h in memory; "Owner" if there
