@@ -28,6 +28,10 @@ import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
 import '../../sessions/presentation/model_picker.dart';
 import '../../sessions/presentation/session_actions.dart';
+import '../../tasks/data/task_api.dart';
+import '../../tasks/presentation/project_settings_dialog.dart';
+import '../../tasks/presentation/tasks_panel.dart';
+import '../../tickets/presentation/discord_admin_screen.dart';
 import '../../terminal/presentation/terminal_screen.dart';
 import '../data/workspace_prefs.dart';
 import '../domain/work_tab.dart';
@@ -320,6 +324,23 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     }
   }
 
+  /// Opens a project's existing screens from its sidebar header (proposal 79 U1).
+  void _projectAction(Project p, _ProjectAction a) {
+    final creds = widget.creds;
+    switch (a) {
+      case _ProjectAction.tasks:
+        showProjectTasks(context, creds, p);
+      case _ProjectAction.settings:
+        showProjectSettings(context, TaskApi(dioFor(creds)), p, creds: creds);
+      case _ProjectAction.notes:
+        showProjectNotes(context, creds, p);
+      case _ProjectAction.tickets:
+        showProjectTickets(context, creds, p);
+      case _ProjectAction.discord:
+        Navigator.of(context).push(sharedAxisRoute(DiscordAdminScreen(creds: creds, project: p)));
+    }
+  }
+
   Future<void> _palette() async {
     final s = await showCommandPalette(context, widget.creds);
     if (s != null && mounted) _open(s);
@@ -394,6 +415,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         Navigator.of(context).pop(); // the browser; the file opens as a tab behind it
         _openFile(api, path);
       }),
+      onAction: _projectAction,
       onRefresh: _refreshSidebar,
     );
     return CallbackShortcuts(
@@ -452,6 +474,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 typedef CreateSession = void Function(Project, String kind, {String? preset, bool worktree});
 typedef SessionMenu = void Function(Session, Offset globalPosition);
 
+enum _ProjectAction {
+  tasks('Tasks', Icons.checklist),
+  settings('Settings', Icons.tune),
+  notes('Notes', Icons.sticky_note_2_outlined),
+  tickets('Tickets', Icons.confirmation_number_outlined),
+  discord('Discord admin', Icons.forum_outlined);
+
+  const _ProjectAction(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
 class _Sidebar extends StatelessWidget {
   const _Sidebar({
     required this.projects,
@@ -465,6 +499,7 @@ class _Sidebar extends StatelessWidget {
     required this.onNotes,
     required this.onTickets,
     required this.onFiles,
+    required this.onAction,
     required this.onRefresh,
   });
 
@@ -479,6 +514,7 @@ class _Sidebar extends StatelessWidget {
   final void Function(Project) onNotes;
   final void Function(Project) onTickets;
   final void Function(Project) onFiles;
+  final void Function(Project, _ProjectAction) onAction;
   final VoidCallback onRefresh;
 
   @override
@@ -503,6 +539,15 @@ class _Sidebar extends StatelessWidget {
                   leading: const Icon(Icons.folder_outlined, size: 18),
                   title: Text(p.label, overflow: TextOverflow.ellipsis),
                   subtitle: p.gitBranch == null ? null : Text(p.gitBranch!, overflow: TextOverflow.ellipsis),
+                  trailing: PopupMenuButton<_ProjectAction>(
+                    tooltip: 'Project actions',
+                    icon: const Icon(Icons.more_vert, size: 18),
+                    onSelected: (a) => onAction(p, a),
+                    itemBuilder: (_) => [
+                      for (final a in _ProjectAction.values)
+                        PopupMenuItem(value: a, child: ListTile(dense: true, leading: Icon(a.icon, size: 18), title: Text(a.label))),
+                    ],
+                  ),
                   children: [
                     _ProjectSessions(
                       key: ValueKey(p.id),
@@ -528,7 +573,8 @@ class _Sidebar extends StatelessWidget {
   }
 }
 
-/// A project's openable sessions (live first) plus new-session buttons.
+/// A project's live sessions, its old (dead/stale but resumable) ones under an
+/// expander that can be cleared locally (proposal 79 U1), plus new-session buttons.
 /// Fetched when the tile is first expanded; refetched when [generation] changes,
 /// keeping the old list on screen meanwhile (no spinner flash on each poll).
 class _ProjectSessions extends StatefulWidget {
@@ -565,6 +611,21 @@ class _ProjectSessions extends StatefulWidget {
 
 class _ProjectSessionsState extends State<_ProjectSessions> {
   late Future<List<Session>> _sessions = _fetch();
+  Set<String> _hidden = const {}; // cleared old sessions, from WorkspacePrefs
+
+  @override
+  void initState() {
+    super.initState();
+    WorkspacePrefs.hiddenSessions().then((h) {
+      if (mounted) setState(() => _hidden = h);
+    });
+  }
+
+  /// Local only — nothing is sent to the daemon.
+  Future<void> _setHidden(Iterable<Session> sessions, {required bool hide}) async {
+    final h = await WorkspacePrefs.setHidden([for (final s in sessions) s.id], hide: hide);
+    if (mounted) setState(() => _hidden = h);
+  }
 
   Future<List<Session>> _fetch() => widget.api.sessions(widget.project.id).then(
         (all) => all.where((s) => s.canOpen).toList()..sort((a, b) => (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0)),
@@ -584,9 +645,7 @@ class _ProjectSessionsState extends State<_ProjectSessions> {
       builder: (context, snap) {
         if (snap.hasError) return ErrorBody(message: '${snap.error}');
         if (!snap.hasData) return const LinearProgressIndicator(minHeight: 2);
-        return Column(children: [
-          for (final s in snap.data!)
-            GestureDetector(
+        Widget tile(Session s) => GestureDetector(
               onSecondaryTapUp: (d) => widget.onMenu(s, d.globalPosition),
               child: ListTile(
                 dense: true,
@@ -602,6 +661,38 @@ class _ProjectSessionsState extends State<_ProjectSessions> {
                     ? const Text('on PC')
                     : (s.worktreeBranch != null ? Text('isolated · ${s.worktreeBranch}', overflow: TextOverflow.ellipsis) : null),
                 onTap: () => widget.onOpen(s),
+              ),
+            );
+        final all = snap.data!;
+        final old = [for (final s in all) if (!s.isLive && !_hidden.contains(s.id)) s];
+        final hidden = [for (final s in all) if (!s.isLive && _hidden.contains(s.id)) s];
+        return Column(children: [
+          for (final s in all)
+            if (s.isLive) tile(s),
+          if (old.isNotEmpty)
+            ExpansionTile(
+              key: PageStorageKey('${widget.project.id}/old'),
+              dense: true,
+              tilePadding: const EdgeInsets.only(left: Spacing.xl, right: Spacing.sm),
+              title: Text('Old sessions (${old.length})'),
+              children: [
+                for (final s in old) tile(s),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.clear_all, size: 16),
+                    label: const Text('Clear'),
+                    onPressed: () => _setHidden(old, hide: true),
+                  ),
+                ),
+              ],
+            ),
+          if (hidden.isNotEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => _setHidden(hidden, hide: false),
+                child: Text('Show hidden (${hidden.length})'),
               ),
             ),
           OverflowBar(alignment: MainAxisAlignment.start, children: [
