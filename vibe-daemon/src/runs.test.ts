@@ -620,6 +620,22 @@ test("a deferral carries the governor's reason; a changed reason is logged and a
   assert.ok(s.db.prepare("SELECT 1 FROM inbox WHERE kind = 'run_stalled' AND done_at IS NULL").get(), "the new reason did not restart the 10 minute clock");
 });
 
+test("a spawn refused with 429 (session cap) is announced once, not on every retry", async () => {
+  const s = setup();
+  configureRuns({
+    spawn: async () => ({ ok: false as const, status: 429, error: "too many live claude sessions (max 10)" }),
+    start: () => {},
+    inject: (id, text) => (s.injected.push({ id, text }), true),
+  });
+  const r = await s.create({ title: "R", steps: [step("a")] });
+  const rid = s.runId((r as any).text);
+  await startReadySteps(s.db, rid);
+  await startReadySteps(s.db, rid);
+  const notices = s.injected.filter((i) => /cannot start yet/.test(i.text));
+  assert.equal(notices.length, 1, "the same reason is not announced again");
+  assert.equal(s.events(rid).filter((e) => e.kind === "step_deferred").length, 1, "and not logged again");
+});
+
 test("a finished worker's engine is stopped (row and worktree stay); a busy one is retried", async () => {
   const s = setup();
   const stopped: string[] = [];
