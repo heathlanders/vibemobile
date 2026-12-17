@@ -51,6 +51,43 @@ export function parseStatus(m: StoredMessage | null | undefined): StatusData | n
   return { number: Number(f[1]), type: f[2], state: f[3], title: e.title.replace(/^#\d+ /, ""), summary: e.description ?? "" };
 }
 
+/** Proposal 76 T1: the original post, reposted in the ticket channel. Pinned, found by its footer. */
+export const ORIGINAL_FILE_MAX = 25 * 1024 * 1024;
+const EMBED_MAX = 4096;
+const MSG_MAX = 2000;
+export const originalFooter = (n: number): string => `vibe-original n=${n}`;
+const isOriginal = (m: StoredMessage, n: number): boolean => m.mine && m.embed?.footer === originalFooter(n);
+
+/** Markdown escaped, including headings, lists and masked links (off by default in discord.js). */
+export const escapePost = (s: string): string => escapeMarkdown(s, { heading: true, bulletedList: true, numberedList: true, maskedLink: true });
+
+/**
+ * Cut text into a first piece of at most `first` chars and further pieces of at most `rest`,
+ * preferring a line break, and never ending a piece on a backslash (it would escape across the cut).
+ */
+export function splitPost(s: string, first = EMBED_MAX, rest = MSG_MAX): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < s.length) {
+    const max = out.length ? rest : first;
+    let end = Math.min(s.length, i + max);
+    if (end < s.length) {
+      const nl = s.lastIndexOf("\n", end - 1);
+      if (nl >= i + max / 2) end = nl + 1;
+      while (end > i + 1 && s[end - 1] === "\\") end--;
+    }
+    out.push(s.slice(i, end));
+    i = end;
+  }
+  return out;
+}
+
+export type OriginalHint = {
+  text: string; title: string; author: string; originMsg: string | null;
+  /** The `#intake` channel the post is in, and its files (when the bot has them at hand). */
+  intakeChannel?: string; attachments?: AttachmentInfo[];
+};
+
 export type TicketsDeps = {
   rpc: Rpc;
   gw: Gateway;
@@ -90,6 +127,8 @@ export class NotLocked extends Error {
 export class Tickets {
   private log: Logger;
   private closing = new Set<string>();
+  /** Originals posted (or being posted) by this process: guards overlapping calls and a failed pin. */
+  private originals = new Set<string>();
   private nap: (ms: number) => Promise<void>;
   constructor(private d: TicketsDeps) {
     this.log = d.log ?? silentLogger;
@@ -163,12 +202,13 @@ export class Tickets {
   /** ticket.create (idempotent on origin_msg) then the channel, then the original post's files. */
   async fileTicket(a: {
     guild: string; author: string; type: TicketType; title: string; summary: string; text: string; originMsg: string;
-    links?: { related?: number; regression_of?: number }; attachments: AttachmentInfo[];
+    links?: { related?: number; regression_of?: number }; attachments: AttachmentInfo[]; intakeChannel?: string;
   }): Promise<{ number: number; channel: string; title: string; summary: string }> {
     await this.requireCategory(a.guild, a.type);
+    const text = (a.text || a.title).slice(0, 8000);
     const r = await this.d.rpc.request("ticket.create", {
       guild: a.guild, author: a.author, type: a.type, title: a.title, summary: a.summary,
-      text: (a.text || a.title).slice(0, 8000), origin_msg: a.originMsg, ...(a.links ? { links: a.links } : {}),
+      text, origin_msg: a.originMsg, ...(a.links ? { links: a.links } : {}),
     });
     const number = Number(r.number);
     // The daemon's cleaned title and summary, not the bot's copy of what it sent.
@@ -182,7 +222,71 @@ export class Tickets {
         guild: a.guild, number, author: a.author, text: "(attachments from the original post)", msg: null, attachments: a.attachments,
       });
     }
+    await this.postOriginal(a.guild, number, channel, {
+      text, title, author: a.author, originMsg: a.originMsg, intakeChannel: a.intakeChannel, attachments: a.attachments,
+    });
     return { number, channel, title, summary };
+  }
+
+  /**
+   * Post the ticket's original post in its channel once (proposal 76 T1): "Original post by
+   * <@author>" (never a ping), the escaped text in an embed (overflow in follow-ups), a jump link
+   * to `#intake`, and the post's files re-uploaded. The embed is pinned and carries the footer
+   * `vibe-original n=<N>`; a channel whose pins have it gets nothing. The text comes from the
+   * daemon (`ticket.get`); `hint` is the bot's own copy, used when the daemon cannot answer that.
+   * Never throws: a failure is logged and the next resync tries again.
+   */
+  async postOriginal(guild: string, number: number, channel: string, hint?: OriginalHint): Promise<boolean> {
+    const { gw } = this.d;
+    const key = `${guild}:${number}:${channel}`;
+    if (this.originals.has(key)) return false;
+    this.originals.add(key);
+    let sent = false;
+    try {
+      if ((await gw.pinned(channel)).some((m) => isOriginal(m, number))) return false;
+      let t: OriginalHint;
+      try {
+        const r = await this.d.rpc.request("ticket.get", { guild, number });
+        t = { ...hint, text: String(r.text ?? ""), title: String(r.title ?? ""), author: String(r.author ?? ""), originMsg: typeof r.origin_msg === "string" ? r.origin_msg : null };
+      } catch (e) {
+        if (!hint) throw e;
+        t = hint;
+      }
+      let intake = t.intakeChannel;
+      if (t.originMsg && !intake) intake = (await gw.findChannelByName(guild, "intake")) ?? undefined;
+      let files = t.attachments;
+      if (!files && t.originMsg && intake) files = (await gw.fetchMessage(intake, t.originMsg))?.attachments;
+
+      const by = SNOWFLAKE.test(t.author) ? `<@${t.author}>` : "Owner";
+      const link = t.originMsg && intake ? ` · [jump to #intake](https://discord.com/channels/${guild}/${intake}/${t.originMsg})` : "";
+      const [first, ...more] = splitPost(escapePost(t.text));
+      const posted = await gw.send(channel, {
+        content: `**Original post** by ${by}${link}`,
+        embed: { title: `#${number} ${t.title}`.slice(0, 256), description: first || undefined, footer: originalFooter(number) },
+      });
+      sent = true;
+      await gw.pin(channel, posted.id).catch((e) => this.log.warn("could not pin original post", { number, error: String(e?.message ?? e) }));
+      for (const part of more) await gw.send(channel, { content: part });
+      const skipped: string[] = [];
+      for (const f of files ?? []) {
+        try {
+          if (f.size > ORIGINAL_FILE_MAX) throw new Error("too_large");
+          await gw.send(channel, { files: [{ name: f.name, data: await gw.download(f.url, ORIGINAL_FILE_MAX) }] });
+        } catch {
+          skipped.push(f.name);
+        }
+      }
+      if (skipped.length) {
+        await gw.send(channel, { content: `Not re-uploaded (over 25 MB or could not be copied): ${skipped.map(escapePost).join(", ")}`.slice(0, MSG_MAX) });
+      }
+      return true;
+    } catch (e) {
+      this.log.error("original post failed", { number, error: e instanceof OpFailed ? e.code : String((e as Error)?.message) });
+      return sent;
+    } finally {
+      // Kept once the marker went out (even if its pin failed), so this process never posts it twice.
+      if (!sent) this.originals.delete(key);
+    }
   }
 
   /** A button on the pinned status message. */

@@ -154,7 +154,7 @@ test("server.lookup, member.role, unknown_guild", async () => {
   assert.deepEqual(r.project, { id: "p1", name: "p1" });
   assert.equal((await s.c.call({ op: "member.role", guild: G1, user: OWNER })).role, "owner");
   assert.equal((await s.c.call({ op: "member.role", guild: G1, user: STRANGER })).role, "none");
-  for (const op of ["member.role", "triage", "ticket.create", "ticket.channel", "ticket.state", "event.append", "event.missing", "attachment.put", "outbox.list", "merge", "ticket.search", "subscribe"]) {
+  for (const op of ["member.role", "triage", "ticket.create", "ticket.channel", "ticket.state", "event.append", "event.missing", "attachment.put", "outbox.list", "merge", "ticket.search", "ticket.get", "subscribe"]) {
     const body = { op, guild: GX, user: OWNER, text: "x", author: OWNER, type: "bug", title: "t", summary: "", number: 1, channel: CH, state: "approved", actor: OWNER, size: 1, name: "n", mime: "x", from: 1, into: 2, q: "x", msgs: [] };
     assert.equal((await s.c.call(body)).error, "unknown_guild", op);
   }
@@ -307,6 +307,16 @@ test("ticket.search: escapes FTS syntax, filters state, caps limit", async () =>
   for (const evil of ['"', "crash OR", "NEAR(", "title:crash", "*", "a AND", "'--"]) assert.equal((await q({ q: evil })).ok, true, evil);
   const other = await s.c.call({ op: "ticket.search", guild: G2, q: "crash" });
   assert.deepEqual(other.tickets, []); // another project's tickets are invisible
+  await s.stop();
+});
+
+test("ticket.get: the stored post, author and origin message; scoped to the guild's project", async () => {
+  const s = await setup();
+  const a = await create(s.c, { title: "Crash", text: "line one\nline **two**", origin_msg: "500000000000000777" });
+  const r = await s.c.call({ op: "ticket.get", guild: G1, number: a.number });
+  assert.deepEqual([r.number, r.title, r.text, r.author, r.origin_msg], [1, "Crash", "line one\nline **two**", COLLAB, "500000000000000777"]);
+  assert.equal((await s.c.call({ op: "ticket.get", guild: G1, number: 99 })).error, "not_found");
+  assert.equal((await s.c.call({ op: "ticket.get", guild: G2, number: 1 })).error, "not_found"); // another project's ticket
   await s.stop();
 });
 
@@ -504,7 +514,7 @@ test("the op allowlist is exactly the protocol list", async () => {
   const table = doc.slice(doc.indexOf("## Ops"), doc.indexOf("Notes:"));
   const documented = [...table.matchAll(/^\| `([a-z.]+)` \|/gm)].map((m) => m[1]);
   assert.deepEqual([...s.ds.ops].sort(), documented.sort());
-  assert.equal(documented.length, 14);
+  assert.equal(documented.length, 15);
   await s.stop();
 });
 

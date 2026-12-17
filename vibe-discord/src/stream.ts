@@ -18,6 +18,8 @@ export type StreamDeps = {
   log?: Logger;
   /** Retry delay for outbox rows left pending after a transient Discord failure. 0 = none. */
   retryMs?: number;
+  /** Resync posts the original post in open ticket channels that lack it (76 T1). Default on. */
+  backfillOriginals?: boolean;
 };
 
 const CHUNK = 1800;
@@ -69,6 +71,7 @@ export class StreamHandler {
         await this.d.tickets.refreshStatus(guild, h).catch((e) =>
           this.log.warn("status refresh failed", { number: h.number, error: String((e as Error)?.message ?? e) }),
         );
+        if (h.channel && this.d.backfillOriginals !== false) await this.d.tickets.postOriginal(guild, h.number, h.channel);
       }
       await this.drainOutbox(guild);
       if (!this.swept.has(guild)) {
@@ -100,7 +103,8 @@ export class StreamHandler {
   }
 
   private async needsChannel(guild: string, t: { number: number; slug: string; type: TicketType; title: string; state: string }): Promise<void> {
-    await this.d.tickets.ensureChannel({ guild, summary: "", ...t });
+    const { channel } = await this.d.tickets.ensureChannel({ guild, summary: "", ...t });
+    await this.d.tickets.postOriginal(guild, t.number, channel);
   }
 
   /** Post each pending outbox row, then ack it. Serialised per guild so overlapping hints never double-post. */

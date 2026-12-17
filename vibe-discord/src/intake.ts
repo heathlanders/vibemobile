@@ -202,7 +202,7 @@ export class Intake {
       const links = action === "diff" && ref ? { related: ref } : action === "still" && ref ? { regression_of: ref } : undefined;
       if (!["create", "diff", "still"].includes(action)) throw new Error("unknown action");
       const r = await this.d.tickets.fileTicket({
-        guild: p.guildId, author: poster, type: prop.type, title: prop.title, summary: prop.summary, text, originMsg: msgId, links, attachments,
+        guild: p.guildId, author: poster, type: prop.type, title: prop.title, summary: prop.summary, text, originMsg: msgId, links, attachments, intakeChannel: p.message.channelId,
       });
       await edit(finished(`Created #${r.number}`, `See <#${r.channel}>.`));
     } catch (e) {

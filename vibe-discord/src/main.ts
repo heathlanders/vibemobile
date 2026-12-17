@@ -53,7 +53,9 @@ const roles = new RoleCache(control);
 const tickets = new Tickets({ rpc: control, gw, mirror, channels, owners, roles, gate, log });
 const intake = new Intake({ rpc: control, roles, gw, gate, tickets, mirror, channels, log });
 const router = makeRouter({ gate, intake, tickets, mirror, channels });
-stream = new StreamHandler({ streamRpc: streamConn, control, gw, gate, tickets, channels, owners, log });
+// VIBE_DISCORD_BACKFILL_ORIGINALS=0 stops resync posting original posts into older ticket channels.
+const backfillOriginals = process.env.VIBE_DISCORD_BACKFILL_ORIGINALS !== "0";
+stream = new StreamHandler({ streamRpc: streamConn, control, gw, gate, tickets, channels, owners, log, backfillOriginals });
 
 /** Check any server not yet allowed; retried with backoff while the daemon is unreachable. */
 function ensureGuilds(): void {

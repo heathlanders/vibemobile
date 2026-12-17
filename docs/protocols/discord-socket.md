@@ -84,6 +84,7 @@ the app's routes reuse (actor `owner-app`).
 | `outbox.ack` | `guild`, `row` (outbox row id; must belong to that guild's project, else `not_found`), and exactly one of `msg` (Discord message id) or `error` | `{}` |
 | `merge` | `guild`, `from`, `into`, `actor` | `number`, `moved` (count of events) |
 | `ticket.search` | `guild`, `q?`, `state?` (a state name or `open` = non-terminal), `limit?` (max 50), `before?` (ticket number; pages the newest-first list) | `tickets[]` (`number`, `title`, `state`, `type`, `slug`, `channel`, `merged_into`, `author`: the poster's Discord id or null) |
+| `ticket.get` | `guild`, `number` | `number`, `title`, `text` (the stored post), `author` (Discord id, `owner-app`, or null), `origin_msg` (the `#intake` message id or null). Read-only; the bot reposts the post in the ticket channel (proposal 76 T1) |
 | `subscribe` | `guild?` | stream, see below |
 
 Notes:

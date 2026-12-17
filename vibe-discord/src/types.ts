@@ -45,6 +45,8 @@ export type Out = {
   content?: string; embed?: Embed; rows?: Component[][];
   /** User ids that may be pinged by this message; everything else stays suppressed (never roles/everyone). */
   mentions?: string[];
+  /** Files uploaded with the message. */
+  files?: { name: string; data: Buffer }[];
 };
 
 /** A message the bot posted earlier; `embed` is what restart-safe state is read back from. */

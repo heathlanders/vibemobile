@@ -298,6 +298,15 @@ export function startDiscordSocket(db: DB, path = discordSocketPath(), o: Discor
       }),
       run: (c, a) => ({ tickets: searchTickets(db, c.projectId, a.q, a.state, a.limit ?? 20, a.before) }),
     },
+    "ticket.get": {
+      // Read-only: the stored post, so the bot can repost it in the ticket channel (proposal 76 T1).
+      schema: z.object({ guild: sf, number: num }),
+      run: (c, a) => {
+        const t = ticket(c, a.number);
+        const row = db.prepare("SELECT author, origin_msg FROM tickets WHERE id = ?").get(t.id) as { author: string | null; origin_msg: string | null };
+        return { number: t.number, title: t.title, text: t.text, author: row.author, origin_msg: row.origin_msg };
+      },
+    },
     subscribe: {
       schema: z.object({ guild: sf.optional() }),
       guild: "optional",
