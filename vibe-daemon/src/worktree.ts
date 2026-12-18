@@ -107,10 +107,12 @@ export async function createWorktree(projectPath: string, sessionId: string, sta
 export type RemoveResult = { kept: false } | { kept: true; reason: "dirty" | "commits" | "error" };
 
 // Remove only when nothing would be lost: clean tree and no commits beyond the
-// base. Never --force. A directory someone already deleted by hand is just pruned.
+// base, or (landedOn, a fetched origin ref) every commit already on the remote.
+// Never --force. A directory someone already deleted by hand is just pruned.
 export async function removeWorktree(
   projectPath: string,
   wt: { path: string; branch: string; baseRef: string },
+  opts: { landedOn?: string } = {},
 ): Promise<RemoveResult> {
   // Without a real base commit and branch we cannot prove nothing is lost: an empty
   // baseRef would make `..branch` mean `HEAD..branch` and read as "no new commits".
@@ -123,9 +125,14 @@ export async function removeWorktree(
     const dirty = (await gitRun(wt.path, ["status", "--porcelain", "--ignore-submodules=all"])).stdout.trim().length > 0;
     if (dirty) return { kept: true, reason: "dirty" };
     const ahead = Number((await gitRun(projectPath, ["rev-list", "--count", `${wt.baseRef}..${wt.branch}`])).stdout.trim());
-    if (!(ahead === 0)) return { kept: true, reason: "commits" };
+    const landed =
+      !(ahead === 0) &&
+      opts.landedOn !== undefined &&
+      (await gitRun(projectPath, ["merge-base", "--is-ancestor", `refs/heads/${wt.branch}`, opts.landedOn]).then(() => true, () => false));
+    if (!(ahead === 0) && !landed) return { kept: true, reason: "commits" };
     await gitRun(projectPath, ["worktree", "remove", "--", wt.path], { timeout: SLOW_MS });
-    await gitRun(projectPath, ["branch", "-d", "--", wt.branch]).catch(() => {}); // merged-only; harmless if not
+    // merged-only; harmless if not. A landed branch is merged into origin, not HEAD, so -d would refuse it.
+    await gitRun(projectPath, ["branch", landed ? "-D" : "-d", "--", wt.branch]).catch(() => {});
     return { kept: false };
   } catch {
     return { kept: true, reason: "error" };

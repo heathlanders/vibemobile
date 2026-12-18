@@ -281,3 +281,74 @@ test("queue: a tested_sha already on origin/main closes the item though the bran
   assert.equal(itemState(id), "merged");
   assert.deepEqual(resultOf(db, id), { merged_elsewhere: true, sha: landed });
 });
+
+test("reap: a stale session whose done task landed on origin loses its worktree, branch and row", async () => {
+  const { dir, db, task, mergeOnOrigin } = setup();
+  const t = await task("done");
+  db.prepare("UPDATE sessions SET status = 'stale', claude_session_id = 'c-reap' WHERE id = ?").run(t.sid);
+  const sessionRow = () => db.prepare("SELECT 1 FROM sessions WHERE id = ?").get(t.sid);
+
+  await sweepMergedTasks(db); // not on origin yet: kept
+  assert.ok(existsSync(t.wt.path));
+  assert.ok(sessionRow());
+
+  mergeOnOrigin(t.wt.branch);
+  await sweepMergedTasks(db);
+  assert.equal(existsSync(t.wt.path), false);
+  assert.equal(git(dir, "branch", "--list", t.wt.branch), "");
+  assert.equal(sessionRow(), undefined);
+  assert.ok(db.prepare("SELECT 1 FROM dismissed_transcripts WHERE claude_session_id = 'c-reap'").get());
+  const ev = db.prepare("SELECT detail FROM events WHERE kind = 'session.worktree.reaped'").all() as { detail: string }[];
+  assert.deepEqual(ev.map((e) => e.detail), [t.sid]);
+});
+
+test("reap: live, dirty, unfinished-task, queued and post-merge-commit sessions are kept", async () => {
+  const { db, task, mergeOnOrigin, item } = setup();
+  const live = await task("done");
+  const dirty = await task("done");
+  const mixed = await task("done");
+  const queued = await task("done");
+  const after = await task("done");
+  for (const t of [live, dirty, mixed, queued, after]) mergeOnOrigin(t.wt.branch);
+  for (const t of [dirty, mixed, queued, after]) db.prepare("UPDATE sessions SET status = 'stale' WHERE id = ?").run(t.sid);
+  writeFileSync(join(dirty.wt.path, "a.txt"), "uncommitted\n");
+  const ts = new Date().toISOString();
+  db.prepare("INSERT INTO tasks (id, project_id, title, body, scope, deps, state, session_id, created_at, updated_at) VALUES ('t_more','p1','more','','[]','[]','review',?,?,?)").run(
+    mixed.sid, ts, ts,
+  );
+  item(queued, "testing");
+  writeFileSync(join(after.wt.path, "later.txt"), "later\n"); // committed after the merge: not on origin
+  git(after.wt.path, "add", "-A");
+  git(after.wt.path, "commit", "-q", "-m", "later");
+
+  await sweepMergedTasks(db);
+  for (const t of [live, dirty, mixed, queued, after]) {
+    assert.ok(existsSync(t.wt.path), t.sid);
+    assert.ok(db.prepare("SELECT 1 FROM sessions WHERE id = ?").get(t.sid), t.sid);
+  }
+  assert.equal((db.prepare("SELECT COUNT(*) AS c FROM events WHERE kind = 'session.worktree.reaped'").get() as { c: number }).c, 0);
+});
+
+test("origin pin: a repointed origin with the branch merged does not mark the task done or reap the worktree", async () => {
+  const { dir, origin, db, task } = setup();
+  const t = await task("review");
+  const reap = await task("done");
+  db.prepare("UPDATE sessions SET status = 'stale' WHERE id = ?").run(reap.sid);
+  await sweepMergedTasks(db); // pins origin
+  const pinned = db.prepare("SELECT detail FROM events WHERE kind = 'merge_watch.origin_pinned'").all() as { detail: string }[];
+  assert.deepEqual(pinned.map((e) => e.detail), [`p1:${origin}`]);
+
+  // An agent's own repo where both branches look merged, set as origin.
+  const evil = join(dir, "..", "evil.git");
+  git(dir, "clone", "-q", "--bare", origin, evil);
+  for (const b of [t.wt.branch, reap.wt.branch]) git(dir, "push", "-q", evil, `${b}:refs/heads/${b}`);
+  const work = join(dir, "..", "evil-work");
+  git(dir, "clone", "-q", evil, work);
+  for (const b of [t.wt.branch, reap.wt.branch]) git(work, "merge", "-q", "--no-ff", "-m", `m ${b}`, `origin/${b}`);
+  git(work, "push", "-q", "origin", "main");
+  git(dir, "config", "remote.origin.url", evil);
+
+  assert.deepEqual(await sweepMergedTasks(db), []);
+  assert.equal((db.prepare("SELECT state FROM tasks WHERE id = ?").get(t.id) as { state: string }).state, "review");
+  assert.ok(existsSync(reap.wt.path));
+});

@@ -515,6 +515,9 @@ function migrate(db: DB): void {
   if (!has("sessions", "target_branch")) db.exec("ALTER TABLE sessions ADD COLUMN target_branch TEXT");
   // Reasoning effort (proposal 39): 'low'|'medium'|'high'|'xhigh'|'max', null = the model's default.
   if (!has("sessions", "effort")) db.exec("ALTER TABLE sessions ADD COLUMN effort TEXT");
+  // origin URL the merge watch pinned on its first fetch (task-merge-watch.ts, security.md #44); later
+  // fetches use it, not the agent-writable remote.origin.url. null = not pinned yet.
+  if (!has("projects", "origin_url")) db.exec("ALTER TABLE projects ADD COLUMN origin_url TEXT");
   // Continue after the usage limit (proposal 67): opt-in, the stored wait, and the in-a-row count.
   if (!has("sessions", "continue_after_limit")) db.exec("ALTER TABLE sessions ADD COLUMN continue_after_limit INTEGER NOT NULL DEFAULT 0");
   if (!has("sessions", "continue_at")) db.exec("ALTER TABLE sessions ADD COLUMN continue_at TEXT");

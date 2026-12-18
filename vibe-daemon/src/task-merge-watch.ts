@@ -11,7 +11,10 @@ import { gitRun } from "./git-run.js";
 import { withProjectLock } from "./project-lock.js";
 import { resolve as resolveInbox } from "./inbox.js";
 import { logEvent } from "./auth.js";
-import { ACTIVE_STATES, CLOSABLE_STATES, closeMergedElsewhere } from "./merge-queue.js";
+import { ACTIVE_STATES, CLOSABLE_STATES, closeMergedElsewhere, sessionInQueue } from "./merge-queue.js";
+import { runningCliSessions } from "./external.js";
+import { removeWorktree } from "./worktree.js";
+import { dropClone } from "./worker-db.js";
 
 export const SWEEP_MS = 2 * 60_000;
 export const SWEEP_LIMIT = 50;
@@ -60,6 +63,28 @@ const doneItems = (db: DB): { id: string; tested_sha: string | null }[] =>
     .prepare(`SELECT m.id, m.tested_sha FROM merge_queue m JOIN tasks t ON t.id = m.task_id WHERE m.state IN (${closableSql}) AND t.state = 'done' ORDER BY m.created_at, m.rowid`)
     .all() as { id: string; tested_sha: string | null }[];
 
+type Reap = { id: string; project_id: string; path: string; wt: string; branch: string; base_ref: string | null; target: string; claude_session_id: string | null };
+
+// Stale worker sessions whose tasks are all done and none in a live run (nor orchestrating one): once
+// their tree is clean and their tip is on origin/<target>, the worktree and the row go, freeing a
+// worktree slot (same effect as DELETE /sessions/:id).
+const reapCandidates = (db: DB): Reap[] =>
+  (
+    db
+      .prepare(
+        `SELECT s.id, s.project_id, p.path, s.worktree_path AS wt, s.worktree_branch AS branch, s.base_ref,
+                COALESCE(s.target_branch, 'main') AS target, s.claude_session_id
+         FROM sessions s JOIN projects p ON p.id = s.project_id
+         WHERE s.status = 'stale' AND s.worktree_path IS NOT NULL AND s.worktree_branch IS NOT NULL
+           AND EXISTS (SELECT 1 FROM tasks t WHERE t.session_id = s.id AND t.state = 'done')
+           AND NOT EXISTS (SELECT 1 FROM tasks t LEFT JOIN runs ru ON ru.id = t.run_id
+                           WHERE t.session_id = s.id AND (t.state != 'done' OR ru.state = 'running'))
+           AND NOT EXISTS (SELECT 1 FROM runs ru WHERE ru.orchestrator_session_id = s.id AND ru.state = 'running')
+         ORDER BY s.created_at LIMIT ${SWEEP_LIMIT}`,
+      )
+      .all() as Reap[]
+  ).filter((r) => !sessionInQueue(db, r.id) && !(r.claude_session_id && runningCliSessions().has(r.claude_session_id)));
+
 const failing = new Set<string>(); // project ids whose last fetch failed: logged once until one succeeds
 
 // The agent can write .git/config, and gitRun's hardening does not cover what a fetch runs:
@@ -87,6 +112,22 @@ export async function originUrl(path: string): Promise<string> {
   return url;
 }
 
+const moved = new Set<string>(); // project ids whose origin no longer matches the pin: logged once
+
+// The first successful fetch pins origin's URL on the project; every later fetch goes there, so an agent that
+// rewrites remote.origin.url cannot make its branch read as merged (and its worktree reaped). An owner who
+// really moves origin clears projects.origin_url to re-pin.
+async function originFor(db: DB, projectId: string, path: string): Promise<{ url: string; pinned: boolean }> {
+  const url = await originUrl(path);
+  const pinned = (db.prepare("SELECT origin_url FROM projects WHERE id = ?").get(projectId) as { origin_url: string | null } | undefined)?.origin_url ?? null;
+  if (pinned === null) return { url, pinned: false };
+  if (pinned !== url && !moved.has(projectId)) {
+    moved.add(projectId);
+    console.error(`[task-merge-watch] project ${projectId}: origin URL changed; fetching the pinned one`);
+  }
+  return { url: pinned, pinned: true };
+}
+
 async function branchSha(path: string, branch: string): Promise<string | null> {
   for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
     const sha = await gitRun(path, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).then((r) => r.stdout.trim(), () => "");
@@ -97,8 +138,9 @@ async function branchSha(path: string, branch: string): Promise<string | null> {
 
 /** One pass. Returns the ids of the tasks it marked done (queue items it closes are audited, not returned). */
 export async function sweepMergedTasks(db: DB): Promise<string[]> {
-  const byProject = new Map<string, { path: string; list: Candidate[]; items: Item[] }>();
-  const slot = (projectId: string, path: string) => byProject.get(projectId) ?? byProject.set(projectId, { path, list: [], items: [] }).get(projectId)!;
+  const byProject = new Map<string, { path: string; list: Candidate[]; items: Item[]; reaps: Reap[] }>();
+  const slot = (projectId: string, path: string) =>
+    byProject.get(projectId) ?? byProject.set(projectId, { path, list: [], items: [], reaps: [] }).get(projectId)!;
   for (const c of candidates(db)) {
     if (!SAFE_REF.test(c.branch) || !SAFE_REF.test(c.target)) continue;
     slot(c.project_id, c.path).list.push(c);
@@ -107,20 +149,27 @@ export async function sweepMergedTasks(db: DB): Promise<string[]> {
     if (!SAFE_REF.test(m.target) || (m.branch !== null && !SAFE_REF.test(m.branch))) continue;
     slot(m.project_id, m.path).items.push(m);
   }
+  for (const r of reapCandidates(db)) {
+    if (!SAFE_REF.test(r.target)) continue;
+    slot(r.project_id, r.path).reaps.push(r);
+  }
   const done: string[] = [];
   const landedItems: { id: string; sha: string }[] = [];
-  for (const [projectId, { path, list, items }] of byProject) {
+  const reaped: Reap[] = [];
+  for (const [projectId, { path, list, items, reaps }] of byProject) {
     const merged = await withProjectLock(path, async () => {
       const out: { id: string; sha: string }[] = [];
       const fetched = new Set<string>();
-      for (const target of new Set([...list.map((c) => c.target), ...items.map((m) => m.target)])) {
+      for (const target of new Set([...list.map((c) => c.target), ...items.map((m) => m.target), ...reaps.map((r) => r.target)])) {
         try {
-          const url = await originUrl(path);
+          const { url, pinned } = await originFor(db, projectId, path);
           await gitRun(
             path,
             [...FETCH_ARGS, "fetch", "--quiet", "--no-tags", "--upload-pack=git-upload-pack", "--", url, `+refs/heads/${target}:refs/remotes/origin/${target}`],
             { timeout: FETCH_MS },
           );
+          if (!pinned && db.prepare("UPDATE projects SET origin_url = ? WHERE id = ? AND origin_url IS NULL").run(url, projectId).changes)
+            logEvent(db, "merge_watch.origin_pinned", null, `${projectId}:${url}`);
           fetched.add(target);
         } catch (e) {
           if (!failing.has(projectId)) console.error(`[task-merge-watch] fetch failed for project ${projectId}:`, (e as Error)?.message ?? e);
@@ -148,6 +197,11 @@ export async function sweepMergedTasks(db: DB): Promise<string[]> {
           }
         }
       }
+      for (const r of reaps) {
+        if (!fetched.has(r.target)) continue;
+        const res = await removeWorktree(path, { path: r.wt, branch: r.branch, baseRef: r.base_ref ?? "" }, { landedOn: `refs/remotes/origin/${r.target}` });
+        if (!res.kept) reaped.push(r);
+      }
       return out;
     }).catch(() => []);
     for (const { id, sha } of merged) {
@@ -163,6 +217,19 @@ export async function sweepMergedTasks(db: DB): Promise<string[]> {
   // After the task pass, so an item whose task it just marked done closes in the same sweep.
   for (const { id, sha } of landedItems) closeMergedElsewhere(db, id, sha);
   for (const m of doneItems(db)) closeMergedElsewhere(db, m.id, m.tested_sha);
+  // Like DELETE /sessions/:id: dismiss the transcript so discovery won't re-list it, drop the row (and its
+  // port block) and the worker DB clone. A session revived meanwhile keeps its row; its worktree is gone and
+  // a reattach says so (session-ws.ts).
+  for (const r of reaped) {
+    const gone = db.transaction(() => {
+      if (!db.prepare("DELETE FROM sessions WHERE id = ? AND status = 'stale'").run(r.id).changes) return false;
+      if (r.claude_session_id)
+        db.prepare("INSERT OR IGNORE INTO dismissed_transcripts (claude_session_id, dismissed_at) VALUES (?,?)").run(r.claude_session_id, new Date().toISOString());
+      return true;
+    })();
+    logEvent(db, "session.worktree.reaped", null, r.id);
+    if (gone) void dropClone(db, r.id).catch(() => {});
+  }
   return done;
 }
 

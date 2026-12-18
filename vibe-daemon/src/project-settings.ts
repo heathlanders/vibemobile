@@ -8,7 +8,7 @@
 // on a fixed PATH, to an executable OUTSIDE the project root.
 
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import type { DB } from "./db.js";
 import { logEvent, type Device } from "./auth.js";
@@ -20,8 +20,9 @@ export const RUNNERS: readonly string[] = ["npm", "pnpm", "yarn", "node", "npx",
 export const MAX_ARGC = 32;
 export const MAX_ARG_LEN = 256;
 
-// The PATH runners are found on, and the PATH the test process gets. Never the repo's.
-export const runnerPath = (): string => process.env.VIBE_TEST_PATH ?? "/usr/local/bin:/usr/bin:/bin";
+// The PATH runners are found on, and the PATH the test process gets. Never the repo's. The daemon's own
+// Node directory comes first, so node/npm in the gate are the Node the daemon runs on, not the system's.
+export const runnerPath = (): string => process.env.VIBE_TEST_PATH ?? `${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`;
 
 export type Runner = { ok: true; path: string } | { ok: false; error: string };
 
