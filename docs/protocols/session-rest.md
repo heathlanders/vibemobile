@@ -86,8 +86,9 @@ and the agent can write `.git/config`, so the fetch never goes by remote name (t
 scp-form `user@host:path` or an absolute local path (no `<helper>::`, no host starting with `-`), refuses the
 project if any `url.*.insteadOf`/`pushInsteadOf` is configured, and runs `git fetch --upload-pack=git-upload-pack
 -- <url> <refspec>` with `protocol.allow=never` plus only https/ssh/file allowed, on top of `GIT_HARDEN_ARGS`.
-Residual: the URL is whatever origin says now (not pinned), so an agent can point origin at its own repo and get
-its own task marked `done`, which lifts its scope lease early; it gains no code execution. The branch sha is the local
+The URL that first fetches successfully is pinned in `projects.origin_url` (audit `merge_watch.origin_pinned`,
+`<projectId>:<url>`); later fetches use the pin, so an agent that repoints origin changes nothing (a changed
+origin is logged once). An owner who really moves origin clears `projects.origin_url` to re-pin. The branch sha is the local
 `refs/heads/<branch>`, else `refs/remotes/origin/<branch>`; no ref, or a tip equal to the session's
 `base_ref` (no work), is skipped. If `git merge-base --is-ancestor <sha> origin/<target>` holds, the task goes
 `done` (guarded `UPDATE … WHERE state IN ('review','ready')`, so a `running` task is never touched), its open
@@ -110,8 +111,19 @@ done, other live sessions get the usual task-done broadcast, `merge.closed_elsew
 the task was done and the item never got a tested sha) is audited, and the project's queue worker is kicked so
 the next `queued` item becomes the head. Unmerged items are left alone: the owner still approves those.
 
+The same sweep also **reaps merged worker worktrees**, so they stop holding `VIBE_MAX_WORKTREES` slots. Candidates
+(up to 50) are `stale` sessions with a worktree and at least one task bound to them. Every one of those tasks
+must be `done`, and none may be in a `running` run. The session must not be orchestrating a running run, must
+not be in the merge queue, and must not be a CLI running right now. After the same locked fetch,
+`removeWorktree` runs with `landedOn = origin/<target>`. It keeps the worktree when the tree is dirty, and when
+the branch has commits past `base_ref` that are not an ancestor of `origin/<target>`. Otherwise
+`git worktree remove` (never `--force`) and `git branch -D` run. Then, as with `DELETE /sessions/:id`, the
+transcript is dismissed, the row is deleted (guarded `status = 'stale'`) and the worker DB clone is dropped.
+Audit `session.worktree.reaped` (`<sessionId>`).
+
 Audit kinds: `task.create`, `task.update`, `task.delete`, `task.dispatch` (REST); `task.claim`,
-`task.complete`, `lease.deny` (sessions); `task.merged_elsewhere`, `merge.closed_elsewhere` (merge watch). Peer tools for the same list are in
+`task.complete`, `lease.deny` (sessions); `task.merged_elsewhere`, `merge.closed_elsewhere`,
+`merge_watch.origin_pinned`, `session.worktree.reaped` (merge watch). Peer tools for the same list are in
 [proposal 30](../proposals/30-session-peer-tools.md#swarm-task-tools-proposal-65).
 
 ### Orchestration runs
@@ -146,7 +158,8 @@ timed_out?, output?, reason?, notes?}` (`output` is the last 64 KB of the test r
 output on a bounce). The daemon needs `VIBE_MERGE_DIR` (absolute, outside the project) for the scratch
 worktrees and refuses with `503` without it. Optional tuning: `VIBE_MERGE_TEST_TIMEOUT_MS` (10 min),
 `VIBE_MERGE_TEST_MEMORY_MAX` (`4G`), `VIBE_MERGE_SYSTEMD=0` (skip `systemd-run`), `VIBE_TEST_PATH` (the
-fixed PATH test runners are found on, default `/usr/local/bin:/usr/bin:/bin`).
+fixed PATH test runners are found on, default the daemon's own Node directory then
+`/usr/local/bin:/usr/bin:/bin`, so the gate's `node`/`npm` match the daemon's Node).
 
 | Method | Path | Notes |
 |--------|------|-------|
