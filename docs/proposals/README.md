@@ -92,5 +92,6 @@ its wire/schema impact so promotion to a protocol is mechanical.
 | 80 | [Governor memory signal and usage](80-governor-memory-signal-and-usage.md) | G1 gate on pinned memory (anon+shmem+kernel) + cgroup PSI, swap backstop 85% instead of 50%; G2 per-session/project CPU+RSS via `CLAUDE_CODE_SESSION_ID`, orphan Inbox item (no auto-kill); prior art checked: build | accepted (2026-12-17) |
 | 81 | [Handoff rollover](81-handoff-rollover.md) | H1 fix shipped "start fresh" (exact path, keep mode, stop old session, worktree guard), H2 spike in-place `/clear` over the SDK, H3 in-place rollover, H4 opt-in automatic at 60% on the 67 tick; prior art checked: adapt | building (H1–H3 shipped 2026-12-17; H4 open) |
 | 82 | [Drain before restart](82-drain-before-restart.md) | Owner-only drain mode: no automatic starts, a safe-point turn to busy sessions, restart once all are safe; replaces cross-session messaging for this | idea (2026-12-17; PLAN.md O9a) |
+| 83 | [Roadmap view](83-roadmap-view.md) | R0 tighten docs + drift lint, R1 daemon parser (PLAN checkboxes, proposal Status, newest handoff Next) + /roadmap routes, R2 Roadmap section on Project page + portfolio rows, R3 'Work on this'/'Fix drift' session actions; prior art checked: build thin | idea (2026-12-17) |
 
 Status: `idea` → `accepted` → `building` → `shipped` (then move detail to the ADR/protocol).
