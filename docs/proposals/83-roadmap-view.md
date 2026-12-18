@@ -1,6 +1,6 @@
 # 83 — Roadmap view: where every project is, from its own docs
 
-**Status:** idea 2026-12-17 (owner asked: "a way to visualize docs / roadmaps / handoffs … see where
+**Status:** accepted 2026-12-18, plan only (owner asked: "a way to visualize docs / roadmaps / handoffs … see where
 every project is at visually"). Builds on [79](79-ui-overhaul.md) (Project page, Workspace),
 [77](77-project-context-pack.md) (collect.sh parsing) and ADR 0028 (work vocabulary).
 
@@ -144,4 +144,8 @@ its raw word suggests, never silently re-labelled.
 4. Portfolio home on desktop: the Workspace's empty state + "All projects" in the sidebar
    (recommended), or a rail tab?
 
-Status stays **idea** (owner 2026-12-17: plan only, don't build yet).
+**Decided (owner, 2026-12-18: "do recommended"):** (1) R0 first for VibeMobile and
+construction-platform, then R1–R2, then widen to other projects; (2) wireframes 1–4 as drawn, no
+timeline; (3) facts only, no health light for now; (4) portfolio = the Workspace's empty state plus
+"All projects" at the top of the sidebar, no new rail tab. Build not started: owner asked to stay in
+the plan phase; steps are listed in PLAN.md "Roadmap view".
