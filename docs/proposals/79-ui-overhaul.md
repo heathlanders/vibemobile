@@ -63,7 +63,7 @@ O4 rather than replacing it.
 - **U1b Inbox and project management:** see below. Owner, 2026-12-17: the Inbox hurts most;
   design now (in parallel with 78 O5), build after O5 through the loop; phone and desktop
   designed equally. Folds in 76 T3 (ticket fields) so tickets and the Inbox are designed once.
-- **U2 design pass:** visual system (spacing, type, color, density for desktop vs phone),
+- **U2 design pass** (run as [84 Style lab](84-style-lab.md)): visual system (spacing, type, color, density for desktop vs phone),
   consistent empty/loading/error states. Mockups for owner sign-off.
 - **U3 ticket view** = 76 T4 (list + detail, T3 fields).
 - **U4 runs view** = 78 O7 (run tree, lanes, budgets, evaluator reason, phone checkpoints).
