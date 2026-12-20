@@ -19,6 +19,7 @@ class TicketRow {
     this.hasChannel = false,
     this.stillBroken = false,
     this.priority = 'none',
+    this.builtAt,
   });
 
   final int id;
@@ -35,6 +36,12 @@ class TicketRow {
 
   /// `none` | `urgent` | `high` | `normal`; only the owner sets it (79 U1b).
   final String priority;
+
+  /// Set by a session's `resolve_ticket` (proposal 85): built, awaiting the owner's review.
+  final DateTime? builtAt;
+
+  /// Flagged built and still open: what the review filter and the batch Close act on.
+  bool get awaitingReview => builtAt != null && ticketIsOpen(state);
 
   /// Null for a row without a usable id and number.
   static TicketRow? tryParse(Object? j) {
@@ -53,6 +60,7 @@ class TicketRow {
       hasChannel: j['hasChannel'] == true,
       stillBroken: j['stillBroken'] == true,
       priority: ticketPriorities.contains(j['priority']) ? j['priority'] as String : 'none',
+      builtAt: j['builtAt'] is String ? DateTime.tryParse(j['builtAt'] as String) : null,
     );
   }
 }
@@ -177,6 +185,7 @@ class TicketDetail {
     this.related,
     this.regressionOf,
     this.built = false,
+    this.builtNote,
     this.taskId,
     this.taskMerged = false,
     this.discordMapped = false,
@@ -197,6 +206,10 @@ class TicketDetail {
   final List<TicketAttachment> attachments;
   final bool hasMore;
   final bool built; // resolve_ticket flagged it "built, awaiting your review"
+
+  /// The session's evidence note with the flag (proposal 85). Agent-written: shown as plain
+  /// text only, never as markdown or links.
+  final String? builtNote;
   final String? taskId;
   final bool taskMerged; // the linked Task was merged: ask the owner (G1), the state is unchanged
   final bool discordMapped;
@@ -226,6 +239,7 @@ class TicketDetail {
       attachments: [for (final a in (j['attachments'] as List?) ?? const []) ?TicketAttachment.tryParse(a)],
       hasMore: j['hasMore'] == true,
       built: t['builtAt'] is String,
+      builtNote: t['builtNote'] is String ? stripHidden(t['builtNote'] as String).trim() : null,
       taskId: t['taskId'] as String?,
       taskMerged: t['taskMerged'] == true,
       discordMapped: t['discordMapped'] == true,
@@ -271,6 +285,9 @@ String ticketTypeLabel(String type) => switch (type) {
 String ticketStateEventText(String? text) => switch (text) {
       'still_broken' => 'marked it still broken',
       'force_close' => 'closed it',
+      'close_built' => 'closed it as built',
+      'built' => 'marked it built',
+      'built_cleared' => 'marked it not done',
       'auto_close' => 'closed it (no answer in 3 days)',
       final s? when _stateLabels.containsKey(s) => 'moved it to ${_stateLabels[s]}',
       _ => 'changed its state',
@@ -361,10 +378,46 @@ List<TicketOp> ticketOwnerOps(String state) {
     'ready_for_review' => [const TicketOp('confirmed', 'Confirm'), const TicketOp('still_broken', 'Still broken')],
     _ => <TicketOp>[],
   };
-  const closed = {'rejected', 'done_confirmed', 'done_unconfirmed', 'merged'};
-  if (!closed.contains(state)) ops.add(const TicketOp('force_close', 'Force close', destructive: true));
+  if (ticketIsOpen(state)) ops.add(const TicketOp('force_close', 'Force close', destructive: true));
   return ops;
 }
+
+const _closedStates = {'rejected', 'done_confirmed', 'done_unconfirmed', 'merged'};
+
+bool ticketIsOpen(String state) => !_closedStates.contains(state);
+
+/// The op the built chip's one-tap Close sends: a ticket already in ready_for_review is
+/// confirmed; any other open state closes as built (proposal 85).
+String ticketCloseBuiltOp(String state) => state == 'ready_for_review' ? 'confirmed' : 'close_built';
+
+/// One line of a `POST /projects/:id/tickets/batch` answer, in request order.
+class TicketBatchResult {
+  const TicketBatchResult({required this.id, required this.ok, this.state, this.error});
+  final int id;
+  final bool ok;
+  final String? state;
+  final String? error;
+
+  static TicketBatchResult? tryParse(Object? j) {
+    if (j is! Map || j['id'] is! int) return null;
+    return TicketBatchResult(
+      id: j['id'] as int,
+      ok: j['ok'] == true,
+      state: j['state'] is String ? j['state'] as String : null,
+      error: j['error'] is String ? j['error'] as String : null,
+    );
+  }
+}
+
+/// A batch failure reason, said plainly.
+String ticketBatchErrorText(String? error) => switch (error) {
+      'not_found' => 'Not found in this project',
+      'bad_transition' => "Not allowed from the ticket's current state",
+      'not_built' => 'Not marked built',
+      'forbidden' => 'Not allowed',
+      final e? => cleanLine(e),
+      null => 'Failed',
+    };
 
 /// Build in chat and Make Task: only for an approved or in-progress ticket.
 bool ticketCanBuild(String state) => state == 'approved' || state == 'in_progress';

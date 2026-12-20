@@ -620,14 +620,14 @@ void main() {
       expect(api.calls, contains('state 7 rejected'));
     });
 
-    testWidgets('built chip only while in progress; task-merged banner asks, then marks ready for review', (tester) async {
-      await open(tester, ownerDetail('approved', extra: {'builtAt': '2026-12-02T10:00:00Z'}));
-      expect(find.text('Built, awaiting your review'), findsNothing);
+    testWidgets('built chip only with the flag on an open ticket; task-merged banner asks, then marks ready for review', (tester) async {
+      await open(tester, ownerDetail('done_confirmed', extra: {'builtAt': '2026-12-02T10:00:00Z'}));
+      expect(find.text('Built — awaiting your review'), findsNothing);
       await open(tester, ownerDetail('in_progress'));
-      expect(find.text('Built, awaiting your review'), findsNothing);
+      expect(find.text('Built — awaiting your review'), findsNothing);
       expect(find.text('Task merged. Mark ready for review?'), findsNothing);
       final api = await open(tester, ownerDetail('in_progress', extra: {'builtAt': '2026-12-02T10:00:00Z', 'taskMerged': true}));
-      expect(find.text('Built, awaiting your review'), findsOneWidget);
+      expect(find.text('Built — awaiting your review'), findsOneWidget);
       expect(find.text('Task merged. Mark ready for review?'), findsOneWidget);
       await tester.tap(find.text('Mark ready for review'));
       await tester.pumpAndSettle();

@@ -12,20 +12,23 @@ import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
 import '../../sessions/presentation/model_picker.dart';
 import '../data/ticket_api.dart';
+import '../data/ticket_review_api.dart';
 import '../domain/limited_markdown.dart';
 import '../domain/ticket.dart';
 import 'limited_markdown_view.dart';
 import 'ticket_detail_screen.dart';
 
 /// The owner's controls on a ticket (proposal 75; step C2): state buttons valid for the
-/// current state, Build in chat, Make Task, the Q11 reply box, and the "Task merged" ask (G1).
+/// current state, Build in chat, Make Task, the Q11 reply box, the "Task merged" ask (G1), and
+/// the built chip with its evidence note, Close and Not done (proposal 85).
 /// Ticket text stays data: Build starts a plan-mode session the daemon frames itself, and a Task
 /// holds only what the owner typed here.
 class TicketActions extends StatefulWidget {
-  const TicketActions({super.key, required this.creds, required this.detail, required this.api, required this.onChanged});
+  const TicketActions({super.key, required this.creds, required this.detail, required this.api, required this.reviewApi, required this.onChanged});
   final Creds creds;
   final TicketDetail detail;
   final TicketApi api;
+  final TicketReviewApi reviewApi;
 
   /// Reload the detail after something changed.
   final VoidCallback onChanged;
@@ -114,9 +117,29 @@ class _TicketActionsState extends State<TicketActions> {
     final state = _d.row.state;
     final ops = ticketOwnerOps(state);
     final canReply = _d.discordMapped && _d.row.hasChannel;
+    final note = _d.builtNote ?? '';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (_d.built && ticketIsOpen(state)) ...[
+          const SizedBox(height: Spacing.sm),
+          Card(
+            color: theme.colorScheme.secondaryContainer,
+            child: Padding(
+              padding: const EdgeInsets.all(Spacing.md),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Chip(avatar: Icon(Icons.build_circle_outlined, size: 16), label: Text('Built — awaiting your review')),
+                // Agent-written evidence: plain text only, so nothing in it can link or run.
+                if (note.isNotEmpty) Padding(padding: const EdgeInsets.only(top: Spacing.sm), child: Text(note)),
+                const SizedBox(height: Spacing.sm),
+                Wrap(spacing: Spacing.sm, runSpacing: Spacing.xs, children: [
+                  FilledButton(onPressed: _busy ? null : () => _run(() => widget.api.setState(_d.row.id, ticketCloseBuiltOp(state))), child: const Text('Close')),
+                  OutlinedButton(onPressed: _busy ? null : () => _run(() => widget.reviewApi.clearBuilt(_d.row.id)), child: const Text('Not done')),
+                ]),
+              ]),
+            ),
+          ),
+        ],
         if (_d.taskMerged && state == 'in_progress')
           Card(
             color: theme.colorScheme.secondaryContainer,
