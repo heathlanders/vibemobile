@@ -161,6 +161,55 @@ void main() {
     expect(_fade(tester, find.text('Bash')), 1.0);
   });
 
+  testWidgets('a block opened by default (live run) renders without a fade', (tester) async {
+    final c = _controller([
+      {'role': 'user', 'content': 'go'},
+      _tool('Read', {'file_path': '/r/a.dart'}, result: 'x', id: '1'),
+    ]);
+    addTearDown(c.dispose);
+    await _pump(tester, c);
+    c.busy = true;
+    c.applyFrame({
+      't': 'tool_use',
+      'name': 'Bash',
+      'input': {'command': 'sleep 9'},
+      'id': '2',
+    });
+    await tester.pump();
+    expect(find.text('sleep 9'), findsOneWidget, reason: 'live run opened itself');
+    expect(_fade(tester, find.text('sleep 9')), 1.0, reason: 'no tap, no motion');
+    expect(_fade(tester, find.text('\$ sleep 9')), 1.0);
+  });
+
+  testWidgets('an open block scrolled away and back renders statically', (tester) async {
+    final c = _controller([
+      for (var i = 0; i < 60; i++) ...[
+        {'role': 'user', 'content': 'question $i'},
+        {'role': 'assistant', 'content': 'answer $i'},
+      ],
+      _tool('Bash', {'command': 'ls'}, result: 'OUT'),
+      // Not the newest row: that one has its own entrance (FadeSlideIn).
+      {'role': 'assistant', 'content': 'done'},
+    ]);
+    addTearDown(c.dispose);
+    await _pump(tester, c);
+    final scroll = tester.widget<ListView>(find.byType(ListView).first).controller!;
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pump();
+    await _tap(tester, find.text('1 tool call'));
+    expect(find.text('Bash'), findsOneWidget);
+    // Let the tap's ink splash finish: an active splash keeps its row alive.
+    await tester.pump(const Duration(seconds: 2));
+
+    scroll.jumpTo(0);
+    await tester.pump();
+    expect(find.text('Bash', skipOffstage: false), findsNothing, reason: 'row recycled away');
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pump();
+    expect(find.text('Bash'), findsOneWidget, reason: 'still open');
+    expect(_fade(tester, find.text('Bash')), 1.0, reason: 'recycled row must not replay the fade');
+  });
+
   testWidgets('a 500-message transcript builds only the visible blocks', (tester) async {
     final rows = <Map<String, dynamic>>[];
     for (var i = 0; i < 125; i++) {

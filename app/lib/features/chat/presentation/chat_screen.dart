@@ -222,6 +222,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   // call are open. Held here so a block scrolled away and back keeps its state.
   final Map<ChatMessage, bool> _runOpen = {};
   final Map<ChatMessage, bool> _callOpen = {};
+  // Blocks the user just tapped open: they fade in on the next frame only, so a
+  // recycled row that is already open renders statically (DESIGN.md §9).
+  final Set<ChatMessage> _fadeRuns = {};
+  final Set<ChatMessage> _fadeCalls = {};
+
+  void _toggleBlock(Map<ChatMessage, bool> open, Set<ChatMessage> fade, ChatMessage key, bool wasOpen) {
+    setState(() {
+      open[key] = !wasOpen;
+      if (!wasOpen) fade.add(key);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => fade.remove(key));
+  }
 
   // Slash commands (proposal 22): the trigger under the caret, plus the prompt
   // library fetched lazily the first time `/prompt` is used.
@@ -1394,9 +1406,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                           sessionId: widget.session.id,
                           open: open,
                           running: running,
-                          onToggle: () => setState(() => _runOpen[row.first] = !open),
+                          fadeIn: _fadeRuns.contains(row.first),
+                          onToggle: () => _toggleBlock(_runOpen, _fadeRuns, row.first, open),
                           callOpen: (c) => _callOpen[c] ?? (live && identical(c, row.calls.last)),
-                          onToggleCall: (c, wasOpen) => setState(() => _callOpen[c] = !wasOpen),
+                          callFadeIn: _fadeCalls.contains,
+                          onToggleCall: (c, wasOpen) => _toggleBlock(_callOpen, _fadeCalls, c, wasOpen),
                         );
                       } else {
                         final m = row as ChatMessage;
@@ -1551,6 +1565,7 @@ class _Bubble extends StatelessWidget {
     this.onBranch,
     this.toolOpen = false,
     this.toolRunning = false,
+    this.toolFadeIn = false,
     this.onToggleTool,
   });
   final ChatMessage message;
@@ -1561,6 +1576,7 @@ class _Bubble extends StatelessWidget {
   /// whether it's the call still running, and the header's tap.
   final bool toolOpen;
   final bool toolRunning;
+  final bool toolFadeIn;
   final VoidCallback? onToggleTool;
 
   /// Set for user turns (proposal 11). Null for other roles → the actions menu
@@ -1680,7 +1696,7 @@ class _Bubble extends StatelessWidget {
           ),
         ]);
       case ChatRole.tool:
-        final block = _ToolCallBlock(message: message, open: toolOpen, running: toolRunning, onToggle: onToggleTool);
+        final block = _ToolCallBlock(message: message, open: toolOpen, running: toolRunning, fadeIn: toolFadeIn, onToggle: onToggleTool);
         // Result images (proposal 33) stay visible below the header.
         if (message.images.isEmpty) return block;
         return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1851,8 +1867,10 @@ class _ToolRunTile extends StatelessWidget {
     required this.sessionId,
     required this.open,
     required this.running,
+    required this.fadeIn,
     required this.onToggle,
     required this.callOpen,
+    required this.callFadeIn,
     required this.onToggleCall,
   });
   final ToolRun run;
@@ -1860,8 +1878,10 @@ class _ToolRunTile extends StatelessWidget {
   final String sessionId;
   final bool open;
   final bool running;
+  final bool fadeIn;
   final VoidCallback onToggle;
   final bool Function(ChatMessage call) callOpen;
+  final bool Function(ChatMessage call) callFadeIn;
   final void Function(ChatMessage call, bool wasOpen) onToggleCall;
 
   @override
@@ -1916,6 +1936,7 @@ class _ToolRunTile extends StatelessWidget {
             ),
           _Unfold(
             open: open,
+            fadeIn: fadeIn,
             builder: (_) => Padding(
               padding: const EdgeInsets.only(left: Spacing.sm),
               child: Column(
@@ -1928,6 +1949,7 @@ class _ToolRunTile extends StatelessWidget {
                       sessionId: sessionId,
                       toolOpen: callOpen(c),
                       toolRunning: running && identical(c, run.calls.last),
+                      toolFadeIn: callFadeIn(c),
                       onToggleTool: () => onToggleCall(c, callOpen(c)),
                     ),
                 ],
@@ -1941,12 +1963,14 @@ class _ToolRunTile extends StatelessWidget {
 }
 
 /// Body that appears under a block header (proposal 84 L2). Built only while
-/// [open] — a folded block costs one header row. It lands at full size and
-/// fades in (paint only, no per-frame relayout of the list), unless the
-/// platform asks for no animations.
+/// [open] — a folded block costs one header row. It lands at full size; when
+/// [fadeIn] (the user just tapped it open) it fades in — paint only, no
+/// per-frame relayout. A row rebuilt already open (recycled, default-open)
+/// renders statically, and nothing fades when the platform disables animations.
 class _Unfold extends StatelessWidget {
-  const _Unfold({required this.open, required this.builder});
+  const _Unfold({required this.open, required this.builder, this.fadeIn = false});
   final bool open;
+  final bool fadeIn;
   final WidgetBuilder builder;
 
   @override
@@ -1954,8 +1978,10 @@ class _Unfold extends StatelessWidget {
     if (!open) return const SizedBox.shrink();
     final body = builder(context);
     if (MediaQuery.disableAnimationsOf(context)) return body;
+    // Always the same wrapper, so a rebuild mid-fade doesn't remount the body;
+    // [begin] is read only when the body first mounts.
     return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
+      tween: Tween(begin: fadeIn ? 0 : 1, end: 1),
       duration: Motion.base,
       curve: Motion.enter,
       builder: (context, t, child) => Opacity(opacity: t, child: child),
@@ -1969,10 +1995,11 @@ class _Unfold extends StatelessWidget {
 /// call's input and output. The output stays cut at 2,000 chars; the rest is
 /// one tap away (proposal 70 C11).
 class _ToolCallBlock extends StatelessWidget {
-  const _ToolCallBlock({required this.message, required this.open, required this.running, this.onToggle});
+  const _ToolCallBlock({required this.message, required this.open, required this.running, this.fadeIn = false, this.onToggle});
   final ChatMessage message;
   final bool open;
   final bool running;
+  final bool fadeIn;
   final VoidCallback? onToggle;
 
   static IconData _icon(String? name) => switch (name) {
@@ -2028,7 +2055,7 @@ class _ToolCallBlock extends StatelessWidget {
             ),
           ),
         ),
-        _Unfold(open: open, builder: (context) => _body(context, result)),
+        _Unfold(open: open, fadeIn: fadeIn, builder: (context) => _body(context, result)),
       ],
     );
   }
