@@ -123,8 +123,10 @@ void main() {
         ibJson('i3', kind: 'system_alert', targetKind: 'system', targetId: 'system', project: null, updated: t0),
       ]);
       expect(find.text('Needs you · 3'), findsOneWidget);
+      await tester.tap(find.byTooltip('View options'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('By project'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('demo-app · 1'), findsOneWidget);
       expect(find.textContaining('a-very-long-project-name'), findsWidgets); // ellipsized, no overflow
       expect(find.text('General · 1'), findsOneWidget);
@@ -135,7 +137,7 @@ void main() {
       expect(find.text('System alert'), findsOneWidget);
       // newest group first
       expect(tester.getTopLeft(find.text('Merge ready to approve')).dy, lessThan(tester.getTopLeft(find.text('System alert')).dy));
-      await tester.tap(find.text('Working · 2 sessions'));
+      await tester.tap(find.text('Running · 2 sessions'));
       await tester.pump();
       expect(find.text('Background job'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -144,12 +146,12 @@ void main() {
     testWidgets('empty states for both sections', (tester) async {
       await pump(tester, live: const []);
       expect(find.text('Nothing needs you'), findsOneWidget);
-      expect(find.text('Working · nothing running'), findsOneWidget);
+      expect(find.text('Running · nothing'), findsOneWidget);
     });
 
     testWidgets('only live, openable sessions are listed as working', (tester) async {
       await pump(tester, live: [fakeSession('s1', 'Login flow'), fakeSession('s2', 'Old idea', status: 'idle')]);
-      await tester.tap(find.text('Working · 1 session'));
+      await tester.tap(find.text('Running · 1 session'));
       await tester.pump();
       expect(find.text('Login flow'), findsOneWidget);
       expect(find.text('Old idea'), findsNothing);
@@ -158,6 +160,8 @@ void main() {
     testWidgets('unread rows are bold, read rows are not; the count of unread is what the badge shows', (tester) async {
       await pump(tester, rows: [ibJson('i1'), ibJson('i2', kind: 'done', read: t0)]);
       expect(container.read(inboxProvider).unread, 1);
+      await tester.tap(find.text('Done · 1'));
+      await tester.pump();
       FontWeight? weight(String key) => tester.widget<Text>(find.descendant(of: find.byKey(ValueKey(key)), matching: find.byType(Text)).first).style?.fontWeight;
       expect(weight('inbox-i1'), FontWeight.w700);
       expect(weight('inbox-i2'), FontWeight.w400);
@@ -166,6 +170,8 @@ void main() {
     testWidgets('Done removes the row, calls the daemon, and the unread count drops', (tester) async {
       await pump(tester, rows: [ibJson('i1'), ibJson('i2', kind: 'done')]);
       expect(container.read(inboxProvider).unread, 2);
+      await tester.tap(find.text('Done · 1'));
+      await tester.pump();
       await tester.tap(find.descendant(of: find.byKey(const ValueKey('inbox-i1')), matching: find.byTooltip('Done or snooze')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Done'));
@@ -214,6 +220,9 @@ void main() {
       await pump(tester);
       events.last.upsert(ibJson('i7', kind: 'task_review', targetKind: 'task', targetId: 't1'));
       await settleUi(tester);
+      expect(find.text('Done · 1'), findsOneWidget);
+      await tester.tap(find.text('Done · 1'));
+      await tester.pump();
       expect(find.text('Task ready for review'), findsOneWidget);
       events.last.remove('i7');
       await settleUi(tester);
@@ -234,8 +243,8 @@ void main() {
     testWidgets('many rows build lazily', (tester) async {
       await pump(tester, rows: [for (var i = 0; i < 150; i++) ibJson('r$i', project: 'p1', updated: t0.add(Duration(minutes: i)))]);
       expect(find.byType(InboxRow).evaluate().length, lessThan(40));
-      await tester.dragUntilVisible(find.text('Working · 2 sessions'), find.byType(ListView), const Offset(0, -600), maxIteration: 200);
-      expect(find.text('Working · 2 sessions'), findsOneWidget);
+      await tester.dragUntilVisible(find.text('Running · 2 sessions'), find.byType(ListView), const Offset(0, -600), maxIteration: 200);
+      expect(find.text('Running · 2 sessions'), findsOneWidget);
     });
   });
 }

@@ -1,5 +1,6 @@
-// Inbox sections (proposal 79 U1b): Needs you, In review, FYI (collapsed, Clear all),
-// Working (one count line), snoozed behind a count; filters by project and section.
+// Inbox sections (proposals 79 U1b, 84 L3): Needs you, Running (one count line), Done
+// (In review then FYI, collapsed, Clear all), snoozed behind a count; filters by project
+// and section.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibemobile/features/inbox/data/inbox_notifier.dart';
@@ -48,48 +49,53 @@ void main() {
     expect(find.text('Nothing needs you'), findsNothing);
   });
 
-  testWidgets('In review: its own section, newest first, and it folds', (tester) async {
+  testWidgets('Done: In review rows newest first, then FYI; collapsed, and it folds', (tester) async {
     await pumpInboxView(tester, rows: [
       ibJson('d1', kind: 'done', title: 'Older run', updated: at(1)),
       ibJson('d2', kind: 'task_review', targetKind: 'task', targetId: 'k_1', title: 'Newer task', updated: at(20)),
+      ibJson('r1', kind: 'ticket_reply', targetKind: 'ticket', targetId: '4', title: 'A reply', updated: at(30)),
     ]);
     expect(find.text('Needs you'), findsOneWidget); // no count when empty
     expect(find.text('Nothing needs you'), findsOneWidget);
-    expect(find.text('In review · 2'), findsOneWidget);
-    expect(tester.getTopLeft(find.text('Newer task')).dy, lessThan(tester.getTopLeft(find.text('Older run')).dy));
-    await tester.tap(find.text('In review · 2'));
+    expect(find.text('Done · 3'), findsOneWidget);
+    expect(find.text('Older run'), findsNothing); // collapsed
+    await tester.tap(find.text('Done · 3'));
+    await tester.pump();
+    final ys = [for (final t in ['Newer task', 'Older run', 'A reply']) tester.getTopLeft(find.text(t)).dy];
+    expect(ys, orderedEquals([...ys]..sort()));
+    await tester.tap(find.text('Done · 3'));
     await tester.pump();
     expect(find.text('Older run'), findsNothing);
   });
 
-  testWidgets('FYI: collapsed under one line; Clear all marks every FYI row done', (tester) async {
+  testWidgets('FYI sits in Done; Clear all marks every Done row done', (tester) async {
     final h = await pumpInboxView(tester, rows: [
       ibJson('r1', kind: 'ticket_reply', targetKind: 'ticket', targetId: '4', title: 'Login fails'),
       ibJson('r2', kind: 'usage_reset', targetKind: 'system', targetId: 'usage', project: null, title: 'Usage'),
       ibJson('n1', kind: 'permission', title: 'Keep me'),
     ]);
-    expect(find.text('FYI · 2'), findsOneWidget);
+    expect(find.text('Done · 2'), findsOneWidget);
     expect(find.text('Login fails'), findsNothing); // collapsed
-    await tester.tap(find.text('FYI · 2'));
+    await tester.tap(find.text('Done · 2'));
     await tester.pump();
     expect(find.text('Login fails'), findsOneWidget);
     await tester.tap(find.text('Clear all'));
     await settleInbox(tester);
     expect(h.api.calls..sort(), ['done r1', 'done r2']);
-    expect(find.textContaining('FYI'), findsNothing);
+    expect(find.textContaining('Done ·'), findsNothing);
     expect(find.text('Keep me'), findsOneWidget);
     expect(h.container.read(inboxProvider).items.map((i) => i.id), ['n1']);
   });
 
-  testWidgets('Working: one count line of running sessions and runs that expands', (tester) async {
+  testWidgets('Running: one count line of running sessions and runs that expands', (tester) async {
     final h = await pumpInboxView(
       tester,
       sessions: [fakeSession('s1', 'Login flow'), fakeSession('s2', 'Docs', projectId: 'p2'), fakeSession('s3', 'Idle one', status: 'idle')],
       runs: [const RunSummary(id: 'r_1', projectId: 'p1', title: 'Nightly', state: 'running')],
     );
-    expect(find.text('Working · 2 sessions, 1 run'), findsOneWidget);
+    expect(find.text('Running · 2 sessions, 1 run'), findsOneWidget);
     expect(find.text('Login flow'), findsNothing);
-    await tester.tap(find.text('Working · 2 sessions, 1 run'));
+    await tester.tap(find.text('Running · 2 sessions, 1 run'));
     await tester.pump();
     expect(find.text('Login flow'), findsOneWidget);
     expect(find.text('Nightly'), findsOneWidget);
@@ -146,13 +152,14 @@ void main() {
       ibJson('a', kind: 'permission', title: 'Blocking'),
       ibJson('f', kind: 'ticket_reply', targetKind: 'ticket', targetId: '4', title: 'A reply'),
     ]);
-    await tester.tap(find.text('All sections'));
+    await tester.tap(find.byTooltip('View options'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('FYI').last);
+    await tester.tap(find.text('FYI'));
     await tester.pumpAndSettle();
     expect(find.text('Blocking'), findsNothing);
-    expect(find.text('A reply'), findsOneWidget); // opened though FYI is collapsed by default
-    expect(find.textContaining('Working'), findsNothing);
+    expect(find.text('A reply'), findsOneWidget); // opened though Done is collapsed by default
+    expect(find.textContaining('Running'), findsNothing);
+    expect(find.text('FYI'), findsOneWidget); // the header names the section filter
   });
 
   testWidgets('By project groups every open row under its project', (tester) async {
@@ -161,8 +168,10 @@ void main() {
       ibJson('b', kind: 'done', project: 'p1', title: 'Two', updated: at(2)),
       ibJson('c', kind: 'ticket_reply', targetKind: 'ticket', targetId: '4', project: 'p2', title: 'Three', updated: at(3)),
     ]);
+    await tester.tap(find.byTooltip('View options'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('By project'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('docs-site · 1'), findsOneWidget);
     expect(find.text('demo-app · 2'), findsOneWidget);
     expect(find.text('Three'), findsOneWidget); // FYI rows are not folded here

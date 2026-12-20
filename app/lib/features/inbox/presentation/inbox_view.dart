@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../runs/domain/run.dart';
@@ -18,10 +19,11 @@ const inboxWideWidth = 840.0;
 
 enum InboxGrouping { state, project }
 
-/// The Inbox body (proposal 79 U1b): sections by state — **Needs you**, **In review**,
-/// **FYI** (collapsed, one Clear all), **Working** (one count line) — and the snoozed rows
-/// behind a count; or the same rows by project. Filters by project and section, kept only
-/// while the view lives. Phone: one column, swipe right Done / left Snooze, tap = peek sheet.
+/// The Inbox body (proposals 79 U1b, 84 L3): groups by state — **Needs you**, **Running**
+/// (one count line), **Done** (In review then FYI, collapsed, one Clear all) — and the
+/// snoozed rows behind a count; or the same rows by project. One header row: the project
+/// filter, and a view menu for grouping and section. Filters live only while the view does.
+/// Phone: one column, swipe right Done / left Snooze with Undo, tap = peek sheet.
 /// Desktop: list and detail; J/K move, E done, H snooze, Enter open, Space peek. Shared by
 /// the phone panel and the desktop page; the host owns navigation through [onOpenItem] /
 /// [onOpenSession].
@@ -53,8 +55,7 @@ class _InboxViewState extends ConsumerState<InboxView> {
   InboxGrouping _grouping = InboxGrouping.state;
   final Set<String?> _projectFilter = {}; // empty = every project; null = no project
   InboxSection? _sectionFilter;
-  bool _reviewOpen = true;
-  bool _fyiOpen = false;
+  bool _doneOpen = false;
   bool _workingOpen = false;
   bool _snoozedOpen = false;
   String? _selected; // desktop
@@ -62,6 +63,11 @@ class _InboxViewState extends ConsumerState<InboxView> {
   Creds? _runsFor;
   List<RunSummary> _runs = const [];
   final _focus = FocusNode(debugLabel: 'inbox');
+
+  /// Rows swiped away on the phone, hidden here; the call goes out when the Undo snackbar
+  /// closes without Undo (the daemon has no un-done / un-snooze), even after this view is
+  /// gone: the snackbar lives in the app's messenger.
+  final _pending = <String, Future<bool> Function()>{};
 
   InboxNotifier get _notifier => ref.read(inboxProvider.notifier);
 
@@ -89,6 +95,7 @@ class _InboxViewState extends ConsumerState<InboxView> {
       );
 
   bool _keep(InboxItem i) =>
+      !_pending.containsKey(i.id) &&
       (_projectFilter.isEmpty || _projectFilter.contains(i.projectId)) && (_sectionFilter == null || sectionOfItem(i) == _sectionFilter);
 
   // --- actions ---------------------------------------------------------------------
@@ -98,6 +105,35 @@ class _InboxViewState extends ConsumerState<InboxView> {
   /// Run an inbox action; say so when it was rolled back.
   Future<void> _run(Future<bool> action) async {
     if (!await action && mounted) _snack('Could not update the inbox. Try again.');
+  }
+
+  void _swiped(InboxItem i, {required bool done}) {
+    final notifier = _notifier;
+    setState(() => _pending[i.id] = done ? () => notifier.done(i.id) : () => notifier.snooze(i.id, snoozeInOneHour(DateTime.now())));
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return _commit(i.id);
+    messenger.hideCurrentSnackBar(); // an earlier swipe's snackbar closes and commits
+    messenger
+        .showSnackBar(SnackBar(
+          content: Text(done ? 'Marked done' : 'Snoozed for an hour'),
+          persist: false, // an action snackbar stays by default; this one times out and commits
+          action: SnackBarAction(label: 'Undo', onPressed: () => mounted ? setState(() => _pending.remove(i.id)) : _pending.remove(i.id)),
+        ))
+        .closed
+        .then((why) {
+      if (why != SnackBarClosedReason.action) _commit(i.id);
+    });
+  }
+
+  /// Send a swiped row's call; a failure puts the row back (the notifier restores it).
+  void _commit(String id) {
+    final call = _pending.remove(id);
+    if (call == null) return;
+    final result = call(); // drops the row from the notifier before the rebuild
+    if (mounted) setState(() {});
+    result.then((ok) {
+      if (!ok && mounted) _snack('Could not update the inbox. Try again.');
+    });
   }
 
   void _open(InboxItem i) {
@@ -320,6 +356,7 @@ class _InboxViewState extends ConsumerState<InboxView> {
                   _focus.requestFocus();
                 }
               : () => _peek(i),
+          showProject: _projectFilter.length != 1,
           onMenu: (m) => _menu(i, m),
           onPrimary: primary ? (p, {allow = true}) => _primary(i, p, allow: allow) : null,
         );
@@ -328,12 +365,8 @@ class _InboxViewState extends ConsumerState<InboxView> {
           key: ValueKey('swipe-${i.id}'),
           background: const _SwipeBg(icon: Icons.done, label: 'Done', start: true),
           secondaryBackground: const _SwipeBg(icon: Icons.snooze, label: 'Snooze', start: false),
-          // The row leaves the list as the call starts; a failed call puts it back as a new row.
-          confirmDismiss: (d) async {
-            final ok = await (d == DismissDirection.startToEnd ? _notifier.done(i.id) : _notifier.snooze(i.id, snoozeInOneHour(DateTime.now())));
-            if (!ok && mounted) _snack('Could not update the inbox. Try again.');
-            return ok;
-          },
+          // The row leaves the list at once; Undo brings it back, a failed call puts it back.
+          onDismissed: (d) => _swiped(i, done: d == DismissDirection.startToEnd),
           child: row,
         );
       });
@@ -342,30 +375,27 @@ class _InboxViewState extends ConsumerState<InboxView> {
     if (_grouping == InboxGrouping.state) {
       final by = sectionInbox(rows);
       final needs = by[InboxSection.needsYou]!;
-      final review = by[InboxSection.review]!;
-      final fyi = by[InboxSection.fyi]!;
+      // Done: finished work to review, then FYI; [rows] already holds only the filtered section.
+      final done = [...by[InboxSection.review]!, ...by[InboxSection.fyi]!];
       if (_sectionFilter == null || _sectionFilter == InboxSection.needsYou) {
-        entries.add((_) => _SectionHeader(InboxSection.needsYou.label, count: needs.length));
+        entries.add((ctx) => _SectionHeader(InboxSection.needsYou.label, count: needs.length, color: AppTokens.of(ctx).needsYou));
         if (inbox.loaded && needs.isEmpty) entries.add((_) => const _EmptyLine(icon: Icons.inbox_outlined, text: 'Nothing needs you'));
         for (final i in needs) {
           addRow(i, primary: true);
         }
       }
-      if ((_sectionFilter == null && review.isNotEmpty) || _sectionFilter == InboxSection.review) {
-        final open = _reviewOpen || _sectionFilter == InboxSection.review;
-        entries.add((_) => _SectionHeader(InboxSection.review.label, count: review.length, open: open, onToggle: () => setState(() => _reviewOpen = !_reviewOpen)));
-        if (open) review.forEach(addRow);
-      }
-      if ((_sectionFilter == null && fyi.isNotEmpty) || _sectionFilter == InboxSection.fyi) {
-        final open = _fyiOpen || _sectionFilter == InboxSection.fyi;
-        entries.add((_) => _SectionHeader(
-              InboxSection.fyi.label,
-              count: fyi.length,
+      if (_sectionFilter == null) _addWorking(entries);
+      if ((_sectionFilter == null && done.isNotEmpty) || _sectionFilter == InboxSection.review || _sectionFilter == InboxSection.fyi) {
+        final open = _doneOpen || _sectionFilter != null;
+        entries.add((ctx) => _SectionHeader(
+              'Done',
+              count: done.length,
+              color: AppTokens.of(ctx).done,
               open: open,
-              onToggle: () => setState(() => _fyiOpen = !_fyiOpen),
-              trailing: fyi.isEmpty ? null : TextButton(onPressed: () => _run(_notifier.doneAll(fyi.map((i) => i.id))), child: const Text('Clear all')),
+              onToggle: () => setState(() => _doneOpen = !_doneOpen),
+              trailing: done.isEmpty ? null : TextButton(onPressed: () => _run(_notifier.doneAll(done.map((i) => i.id))), child: const Text('Clear all')),
             ));
-        if (open) fyi.forEach(addRow);
+        if (open) done.forEach(addRow);
       }
     } else {
       final groups = groupInbox(rows, {for (final p in widget.projects) p.id: p.label});
@@ -378,7 +408,7 @@ class _InboxViewState extends ConsumerState<InboxView> {
       }
     }
 
-    if (_sectionFilter == null) _addWorking(entries);
+    if (_sectionFilter == null && _grouping == InboxGrouping.project) _addWorking(entries);
     _addSnoozed(entries, inbox.snoozed.where(_keep).toList(), now);
     _order = order;
     if (_selected != null && !order.contains(_selected)) _selected = null;
@@ -408,8 +438,9 @@ class _InboxViewState extends ConsumerState<InboxView> {
       if (runs.isNotEmpty) '${runs.length} ${runs.length == 1 ? 'run' : 'runs'}',
     ];
     final empty = parts.isEmpty;
-    entries.add((_) => _SectionHeader(
-          '$inboxWorkingLabel · ${empty ? 'nothing running' : parts.join(', ')}',
+    entries.add((ctx) => _SectionHeader(
+          'Running · ${empty ? 'nothing' : parts.join(', ')}',
+          color: AppTokens.of(ctx).running,
           open: empty ? null : _workingOpen,
           onToggle: empty ? null : () => setState(() => _workingOpen = !_workingOpen),
         ));
@@ -539,59 +570,63 @@ class _Toolbar extends StatelessWidget {
         : projectFilter.length == 1
             ? projectName(projectFilter.single)
             : '${projectFilter.length} projects';
+    Widget pick(String label, bool on, VoidCallback onPressed) => MenuItemButton(
+          leadingIcon: Icon(Icons.check, size: 18, color: on ? null : Colors.transparent),
+          onPressed: onPressed,
+          child: Text(label),
+        );
+    // One row (proposal 84 L3): the project filter, then grouping and section behind one menu.
     return Padding(
-      padding: const EdgeInsets.fromLTRB(Spacing.md, Spacing.sm, Spacing.md, Spacing.sm),
-      child: Wrap(
-        spacing: Spacing.sm,
-        runSpacing: Spacing.xs,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          SegmentedButton<InboxGrouping>(
-            showSelectedIcon: false,
-            style: const ButtonStyle(visualDensity: VisualDensity.compact),
-            segments: const [
-              ButtonSegment(value: InboxGrouping.state, label: Text('By state')),
-              ButtonSegment(value: InboxGrouping.project, label: Text('By project')),
-            ],
-            selected: {grouping},
-            onSelectionChanged: (s) => onGrouping(s.single),
-          ),
-          MenuAnchor(
-            menuChildren: [
-              for (final p in projects)
-                CheckboxMenuButton(
-                  key: ValueKey('inbox-filter-${p ?? '-'}'),
-                  value: projectFilter.contains(p),
-                  closeOnActivate: false,
-                  onChanged: (_) => onProject(p),
-                  child: Text(projectName(p)),
-                ),
-            ],
-            builder: (context, c, _) => OutlinedButton.icon(
-              style: const ButtonStyle(visualDensity: VisualDensity.compact),
-              icon: const Icon(Icons.filter_list, size: 18),
-              label: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 140), child: Text(projectLabel, overflow: TextOverflow.ellipsis)),
-              onPressed: projects.isEmpty && projectFilter.isEmpty ? null : () => c.isOpen ? c.close() : c.open(),
+      padding: const EdgeInsets.symmetric(horizontal: Spacing.sm, vertical: Spacing.xs),
+      child: Row(children: [
+        Expanded(
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: MenuAnchor(
+              menuChildren: [
+                for (final p in projects)
+                  CheckboxMenuButton(
+                    key: ValueKey('inbox-filter-${p ?? '-'}'),
+                    value: projectFilter.contains(p),
+                    closeOnActivate: false,
+                    onChanged: (_) => onProject(p),
+                    child: Text(projectName(p)),
+                  ),
+              ],
+              builder: (context, c, _) => TextButton.icon(
+                style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                icon: const Icon(Icons.filter_list, size: 18),
+                label: Text(projectLabel, overflow: TextOverflow.ellipsis),
+                onPressed: projects.isEmpty && projectFilter.isEmpty ? null : () => c.isOpen ? c.close() : c.open(),
+              ),
             ),
           ),
-          PopupMenuButton<InboxSection?>(
-            tooltip: 'Section',
-            initialValue: section,
-            onSelected: onSection,
-            itemBuilder: (_) => [
-              const PopupMenuItem(value: null, child: Text('All sections')),
-              for (final s in InboxSection.values) PopupMenuItem(value: s, child: Text(s.label)),
-            ],
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Spacing.sm, vertical: Spacing.xs),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Text(section?.label ?? 'All sections'),
-                const Icon(Icons.arrow_drop_down),
-              ]),
-            ),
-          ),
-        ],
-      ),
+        ),
+        MenuAnchor(
+          menuChildren: [
+            pick('By state', grouping == InboxGrouping.state, () => onGrouping(InboxGrouping.state)),
+            pick('By project', grouping == InboxGrouping.project, () => onGrouping(InboxGrouping.project)),
+            const Divider(height: 1),
+            pick('All sections', section == null, () => onSection(null)),
+            for (final s in InboxSection.values) pick(s.label, section == s, () => onSection(s)),
+          ],
+          builder: (context, c, _) {
+            void toggle() => c.isOpen ? c.close() : c.open();
+            final s = section;
+            return s == null
+                ? IconButton(tooltip: 'View options', icon: const Icon(Icons.tune, size: 20), onPressed: toggle)
+                : Tooltip(
+                    message: 'View options',
+                    child: TextButton.icon(
+                      style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                      icon: const Icon(Icons.tune, size: 18),
+                      label: Text(s.label),
+                      onPressed: toggle,
+                    ),
+                  );
+          },
+        ),
+      ]),
     );
   }
 }
@@ -634,8 +669,9 @@ class _OfflineHint extends StatelessWidget {
 
 /// A section or group line. [open] non-null makes it a toggle (▾ open, ▸ collapsed).
 class _SectionHeader extends StatelessWidget {
-  const _SectionHeader(this.title, {this.count = 0, this.open, this.onToggle, this.trailing});
+  const _SectionHeader(this.title, {this.count = 0, this.color, this.open, this.onToggle, this.trailing});
   final String title;
+  final Color? color; // primary when null
   final int count;
   final bool? open;
   final VoidCallback? onToggle;
@@ -654,7 +690,7 @@ class _SectionHeader extends StatelessWidget {
               count > 0 ? '$title · $count' : title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary),
+              style: AppTokens.of(context).heading.copyWith(color: color ?? theme.colorScheme.primary),
             ),
           ),
           ?trailing,
