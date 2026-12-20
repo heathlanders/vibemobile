@@ -61,7 +61,7 @@ class TicketApi {
   // ---- owner actions (docs/protocols/discord-socket.md "App REST (owner actions)") ----
 
   /// Moves the ticket with an owner op (approved, rejected, needs_info, ready_for_review,
-  /// confirmed, still_broken, force_close, ...). Returns the new state; 409 throws `bad_transition`.
+  /// confirmed, still_broken, force_close, close_built, ...). Returns the new state; 409 throws `bad_transition`.
   Future<String> setState(int id, String op) async {
     final res = await _dio.post<dynamic>('/tickets/$id/state', data: {'op': op});
     _check(res);
@@ -111,5 +111,6 @@ class TicketApi {
     'task_exists': 'This ticket already has a Task.',
     'bad_transition': "That isn't allowed from the ticket's current state.",
     'no_channel': 'This ticket has no Discord channel yet.',
+    'not_built': 'This ticket is not marked built.',
   };
 }

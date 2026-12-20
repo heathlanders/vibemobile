@@ -118,11 +118,6 @@ void main() {
         await t.tap(find.text(action).last);
         await settle(t, 4);
         expect(find.byType(screen), findsOneWidget);
-        if (size == phone && screen == TicketListPanel) {
-          // Known, outside this feature: showProjectTickets' desktop dialog is a fixed 520 px wide
-          // and overflows in a narrow window (real phones get the bottom sheet instead).
-          expect(t.takeException(), isFlutterError);
-        }
         await release(t);
       });
     }

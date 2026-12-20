@@ -12,6 +12,7 @@ import '../data/attachment_saver.dart';
 import '../data/discord_admin_api.dart';
 import '../data/ticket_api.dart';
 import '../data/ticket_priority_api.dart';
+import '../data/ticket_review_api.dart';
 import '../domain/limited_markdown.dart';
 import '../domain/ticket.dart';
 import 'limited_markdown_view.dart';
@@ -20,13 +21,14 @@ import 'ticket_actions.dart';
 /// One ticket (proposal 75): header, summary, original post, timeline, attachments. All text
 /// is Discord text: cleaned of invisible characters and shown with limited markdown only.
 class TicketDetailScreen extends StatefulWidget {
-  const TicketDetailScreen({super.key, required this.creds, required this.ticketId, this.api, this.members, this.priorityApi});
+  const TicketDetailScreen({super.key, required this.creds, required this.ticketId, this.api, this.members, this.priorityApi, this.reviewApi});
   final Creds creds;
   final int ticketId;
 
   /// Tests inject fakes; the app builds them from [creds].
   final TicketApi? api;
   final TicketPriorityApi? priorityApi;
+  final TicketReviewApi? reviewApi;
 
   /// user id -> role, when the host already has it; else fetched from the project's Discord admin route.
   final Map<String, String>? members;
@@ -38,6 +40,7 @@ class TicketDetailScreen extends StatefulWidget {
 class _TicketDetailScreenState extends State<TicketDetailScreen> {
   late final TicketApi _api = widget.api ?? TicketApi(dioFor(widget.creds));
   late final TicketPriorityApi _priorityApi = widget.priorityApi ?? TicketPriorityApi(dioFor(widget.creds));
+  late final TicketReviewApi _reviewApi = widget.reviewApi ?? TicketReviewApi(dioFor(widget.creds));
   late Future<(TicketDetail?, Map<String, String>)> _future = _load();
 
   Future<(TicketDetail?, Map<String, String>)> _load() async {
@@ -55,7 +58,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
     return (d, roles);
   }
 
-  void _openTicket(int id) => Navigator.of(context).push(sharedAxisRoute(TicketDetailScreen(creds: widget.creds, ticketId: id, api: widget.api, members: widget.members, priorityApi: widget.priorityApi)));
+  void _openTicket(int id) => Navigator.of(context).push(sharedAxisRoute(TicketDetailScreen(creds: widget.creds, ticketId: id, api: widget.api, members: widget.members, priorityApi: widget.priorityApi, reviewApi: widget.reviewApi)));
 
   @override
   Widget build(BuildContext context) {
@@ -77,6 +80,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
               roles: roles,
               api: _api,
               priorityApi: _priorityApi,
+              reviewApi: _reviewApi,
               creds: widget.creds,
               onOpenTicket: _openTicket,
               onChanged: () => setState(() {
@@ -96,6 +100,7 @@ class _Body extends StatelessWidget {
     required this.roles,
     required this.api,
     required this.priorityApi,
+    required this.reviewApi,
     required this.creds,
     required this.onOpenTicket,
     required this.onChanged,
@@ -104,6 +109,7 @@ class _Body extends StatelessWidget {
   final Map<String, String> roles;
   final TicketApi api;
   final TicketPriorityApi priorityApi;
+  final TicketReviewApi reviewApi;
   final Creds creds;
   final void Function(int id) onOpenTicket;
   final VoidCallback onChanged;
@@ -124,7 +130,6 @@ class _Body extends StatelessWidget {
           children: [
             Chip(label: Text(ticketTypeLabel(r.type))),
             Chip(label: Text(ticketStateLabel(r.state, stillBroken: r.stillBroken))),
-            if (detail.built && r.state == 'in_progress') const Chip(avatar: Icon(Icons.build_circle_outlined, size: 16), label: Text('Built, awaiting your review')),
             Text(relativeAge(r.createdAt), style: theme.textTheme.bodySmall),
             if (r.mergedInto != null)
               ActionChip(
@@ -136,7 +141,7 @@ class _Body extends StatelessWidget {
           ],
         ),
         if (detail.taskId != null || detail.sessions.isNotEmpty || detail.merges.isNotEmpty) _Links(detail: detail),
-        TicketActions(creds: creds, detail: detail, api: api, onChanged: onChanged),
+        TicketActions(creds: creds, detail: detail, api: api, reviewApi: reviewApi, onChanged: onChanged),
         if (detail.summary.trim().isNotEmpty) ...[
           const SizedBox(height: Spacing.lg),
           Text('Summary', style: theme.textTheme.labelLarge),
@@ -262,12 +267,15 @@ class _EventTile extends StatelessWidget {
     final text = event.text ?? '';
     final (head, Widget? body) = switch (event.kind) {
       'state' => ('$label ${ticketStateEventText(event.text)}', null),
+      // The note is agent-written: plain text, never markdown or links (proposal 85).
+      'built' => ('$label ${ticketStateEventText('built')}', text.trim().isEmpty ? null : Text(stripHidden(text).trim())),
+      'built_cleared' => ('$label ${ticketStateEventText('built_cleared')}', null),
       'merge' => ('$label · merge', Text(cleanLine(text))),
       'note' => ('$label · note', text.isEmpty ? null : LimitedMarkdown(text)),
       'outbox' => ('Reply sent from VibeMobile', text.isEmpty ? null : LimitedMarkdown(text)),
       _ => (label, text.isEmpty ? null : LimitedMarkdown(text)),
     };
-    final quiet = event.kind == 'state';
+    final quiet = event.kind == 'state' || event.kind == 'built_cleared';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: Spacing.xs),
       child: Column(
