@@ -19,7 +19,7 @@ import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import type { EngineSession, SessionMode } from "./engine.js";
 import { claimTask, completeTask, listTasksText } from "./tasks.js";
-import { addEvent, frameTicketData, TERMINAL } from "./tickets.js";
+import { addEvent, frameTicketData, KEEP_NL_INVISIBLE, TERMINAL } from "./tickets.js";
 import { cancelRun, createRun, onStepCompleted, resetRunLimits, runStatus } from "./runs.js";
 
 export const PEER_SERVER = "vibe-peers";
@@ -219,7 +219,8 @@ export function resolveTicket(d: PeerDeps, number: number, note?: string): Resul
   if (!t) return fail("no such ticket in this project");
   if (!BUILT_STATES.includes(t.state))
     return fail(`ticket #${number} is ${t.state}: only an approved, in-progress or ready-for-review ticket can be flagged as built`);
-  const text = note?.trim() || null;
+  // Zero-width, bidi and control characters go, as for ticket text: the note must read as it is.
+  const text = note?.replace(KEEP_NL_INVISIBLE, "").trim() || null;
   if (text && text.length > MAX_BUILT_NOTE_CHARS) return fail(`note too long: at most ${MAX_BUILT_NOTE_CHARS} characters`);
   // A second call replaces the note and refreshes built_at.
   const at = new Date((d.now ?? Date.now)()).toISOString();

@@ -796,6 +796,9 @@ test("85 resolve_ticket note: trimmed, stored, event built, replaced on a second
   assert.equal(r.built_at, "2026-12-20T10:00:00.000Z");
   assert.deepEqual(lastEvent(db, t.id), { kind: "built", author: "me", text: "tests pass: npm test green, commit abc123" });
 
+  assert.ok(resolveTicket(deps, t.number, "tests \u202eLIAF\u202c ok\u200b").ok); // bidi override + zero-width stripped
+  assert.equal(row(db, t.id).built_note, "tests LIAF ok");
+
   clock += 60_000;
   assert.ok(resolveTicket(deps, t.number, "second note").ok);
   r = row(db, t.id);
