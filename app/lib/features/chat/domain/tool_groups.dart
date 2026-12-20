@@ -11,6 +11,16 @@ class ToolRun {
 
   bool get hasError => calls.any((m) => m.toolResultIsError);
 
+  /// File-writing calls in the run.
+  int get edits => calls.where(isEditTool).length;
+
+  /// "5 tool calls · 2 edits" — the run's header line.
+  String get header {
+    final n = calls.length;
+    final e = edits;
+    return '$n tool call${n == 1 ? '' : 's'}${e == 0 ? '' : ' · $e edit${e == 1 ? '' : 's'}'}';
+  }
+
   /// "Read ×3 · Bash ×2" — names in first-seen order.
   String get summary {
     final counts = <String, int>{};
@@ -35,4 +45,32 @@ List<Object> groupToolRuns(List<ChatMessage> messages) {
     }
   }
   return rows;
+}
+
+const _editTools = {'Edit', 'MultiEdit', 'Write', 'NotebookEdit'};
+
+bool isEditTool(ChatMessage m) => _editTools.contains(m.toolName);
+
+/// The short "what" of a call for its header line: a file's name, a command's
+/// first line, a search pattern or URL. Empty when the input has none.
+String toolTarget(ChatMessage m) {
+  final input = m.toolInput ?? const {};
+  for (final k in const ['file_path', 'notebook_path', 'path', 'command', 'pattern', 'url', 'query', 'description']) {
+    final v = input[k];
+    if (v is! String || v.trim().isEmpty) continue;
+    final line = v.trim().split('\n').first;
+    return k.endsWith('path') ? line.split('/').last : line;
+  }
+  return '';
+}
+
+/// How long a live call took, "0.4s" / "12s" / "1m 05s"; null for a call still
+/// running or replayed from history (no result time).
+String? toolDuration(ChatMessage m) {
+  final end = m.resultAt;
+  if (end == null) return null;
+  final d = end.difference(m.at);
+  if (d.inMilliseconds < 1000) return '${(d.inMilliseconds / 1000).toStringAsFixed(1)}s';
+  if (d.inSeconds < 60) return '${d.inSeconds}s';
+  return '${d.inMinutes}m ${(d.inSeconds % 60).toString().padLeft(2, '0')}s';
 }

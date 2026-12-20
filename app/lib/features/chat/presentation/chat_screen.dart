@@ -217,8 +217,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   final List<_PendingImage> _pending = [];
   bool _uploading = false;
 
-  // Tool-call runs the user expanded, keyed by the run's first call.
-  final Set<ChatMessage> _openRuns = {};
+  // Tool-call runs (keyed by their first call) and single calls the user
+  // opened or closed. Unset = the default: only the live run and its newest
+  // call are open. Held here so a block scrolled away and back keeps its state.
+  final Map<ChatMessage, bool> _runOpen = {};
+  final Map<ChatMessage, bool> _callOpen = {};
+  // Blocks the user just tapped open: they fade in on the next frame only, so a
+  // recycled row that is already open renders statically (DESIGN.md §9).
+  final Set<ChatMessage> _fadeRuns = {};
+  final Set<ChatMessage> _fadeCalls = {};
+
+  void _toggleBlock(Map<ChatMessage, bool> open, Set<ChatMessage> fade, ChatMessage key, bool wasOpen) {
+    setState(() {
+      open[key] = !wasOpen;
+      if (!wasOpen) fade.add(key);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => fade.remove(key));
+  }
 
   // Slash commands (proposal 22): the trigger under the caret, plus the prompt
   // library fetched lazily the first time `/prompt` is used.
@@ -1381,16 +1396,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                       final row = rows[i];
                       final Widget item;
                       if (row is ToolRun) {
+                        // Only the live tail can still be running.
+                        final live = _controller.busy && i == rows.length - 1;
+                        final running = live && row.calls.last.toolResult == null;
+                        final open = _runOpen[row.first] ?? live;
                         item = _ToolRunTile(
                           run: row,
                           creds: widget.creds,
                           sessionId: widget.session.id,
-                          open: _openRuns.contains(row.first),
-                          // Only the live tail can still be running.
-                          running: _controller.busy && i == rows.length - 1 && row.calls.last.toolResult == null,
-                          onToggle: () => setState(() {
-                            if (!_openRuns.remove(row.first)) _openRuns.add(row.first);
-                          }),
+                          open: open,
+                          running: running,
+                          fadeIn: _fadeRuns.contains(row.first),
+                          onToggle: () => _toggleBlock(_runOpen, _fadeRuns, row.first, open),
+                          callOpen: (c) => _callOpen[c] ?? (live && identical(c, row.calls.last)),
+                          callFadeIn: _fadeCalls.contains,
+                          onToggleCall: (c, wasOpen) => _toggleBlock(_callOpen, _fadeCalls, c, wasOpen),
                         );
                       } else {
                         final m = row as ChatMessage;
@@ -1535,10 +1555,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.message, required this.creds, required this.sessionId, this.onRetry, this.onEdit, this.onRewind, this.onBranch});
+  const _Bubble({
+    required this.message,
+    required this.creds,
+    required this.sessionId,
+    this.onRetry,
+    this.onEdit,
+    this.onRewind,
+    this.onBranch,
+    this.toolOpen = false,
+    this.toolRunning = false,
+    this.toolFadeIn = false,
+    this.onToggleTool,
+  });
   final ChatMessage message;
   final Creds creds;
   final String sessionId;
+
+  /// A tool call's block (proposal 84 L2): expanded or folded to its header,
+  /// whether it's the call still running, and the header's tap.
+  final bool toolOpen;
+  final bool toolRunning;
+  final bool toolFadeIn;
+  final VoidCallback? onToggleTool;
 
   /// Set for user turns (proposal 11). Null for other roles → the actions menu
   /// only offers Copy.
@@ -1657,66 +1696,11 @@ class _Bubble extends StatelessWidget {
           ),
         ]);
       case ChatRole.tool:
-        final result = message.toolResult;
-        final chip = Chip(
-          avatar: Icon(message.toolResultIsError ? Icons.error_outline : Icons.build, size: 16),
-          label: Text(message.toolName ?? 'tool'),
-        );
-        // No result yet → just the call chip (proposal 07).
-        if (result == null) {
-          return Align(
-            alignment: Alignment.centerLeft,
-            child: Padding(padding: const EdgeInsets.symmetric(vertical: Spacing.xs), child: chip),
-          );
-        }
-        // Result arrived → collapse it under the chip; tap to expand. Truncated
-        // so a huge dump can't blow out the list. Result images (proposal 33)
-        // stay visible below it.
-        final shown = result.length > 2000 ? '${result.substring(0, 2000)}\n… (truncated)' : result;
-        final tile = Align(
-          alignment: Alignment.centerLeft,
-          child: Theme(
-            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-            child: ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              childrenPadding: const EdgeInsets.only(left: Spacing.sm, bottom: Spacing.sm),
-              expandedCrossAxisAlignment: CrossAxisAlignment.start,
-              title: Align(alignment: Alignment.centerLeft, child: chip),
-              children: [
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(Spacing.sm),
-                  decoration: BoxDecoration(
-                    color: message.toolResultIsError ? scheme.errorContainer : scheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
-                  ),
-                  child: Text(shown, style: AppTokens.of(context).mono),
-                ),
-                // The list keeps the first 2,000 chars; the rest is one tap away (proposal 70 C11).
-                if (result.length > 2000)
-                  TextButton(
-                    onPressed: () => showDialog<void>(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: Text(message.toolName ?? 'Tool output'),
-                        content: SizedBox(
-                          width: double.maxFinite,
-                          child: SingleChildScrollView(
-                            child: SelectableText(result, style: AppTokens.of(ctx).mono),
-                          ),
-                        ),
-                        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
-                      ),
-                    ),
-                    child: const Text('Show full output'),
-                  ),
-              ],
-            ),
-          ),
-        );
-        if (message.images.isEmpty) return tile;
+        final block = _ToolCallBlock(message: message, open: toolOpen, running: toolRunning, fadeIn: toolFadeIn, onToggle: onToggleTool);
+        // Result images (proposal 33) stay visible below the header.
+        if (message.images.isEmpty) return block;
         return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          tile,
+          block,
           ChatImageStrip(creds: creds, sources: [for (final id in message.images) AttachmentImage(id)]),
         ]);
       case ChatRole.error:
@@ -1883,20 +1867,28 @@ class _ToolRunTile extends StatelessWidget {
     required this.sessionId,
     required this.open,
     required this.running,
+    required this.fadeIn,
     required this.onToggle,
+    required this.callOpen,
+    required this.callFadeIn,
+    required this.onToggleCall,
   });
   final ToolRun run;
   final Creds creds;
   final String sessionId;
   final bool open;
   final bool running;
+  final bool fadeIn;
   final VoidCallback onToggle;
+  final bool Function(ChatMessage call) callOpen;
+  final bool Function(ChatMessage call) callFadeIn;
+  final void Function(ChatMessage call, bool wasOpen) onToggleCall;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final n = run.calls.length;
     final muted = Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
+    final summary = run.calls.length > 1 ? ' · ${run.summary}' : '';
     return Align(
       alignment: Alignment.centerLeft,
       child: Column(
@@ -1918,7 +1910,7 @@ class _ToolRunTile extends StatelessWidget {
                   const SizedBox(width: Spacing.sm),
                   Flexible(
                     child: Text(
-                      '$n tool call${n == 1 ? '' : 's'} · ${run.summary}',
+                      '${run.header}$summary',
                       style: muted,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -1942,13 +1934,178 @@ class _ToolRunTile extends StatelessWidget {
                   for (final id in c.images) AttachmentImage(id),
               ],
             ),
-          if (open)
-            Padding(
+          _Unfold(
+            open: open,
+            fadeIn: fadeIn,
+            builder: (_) => Padding(
               padding: const EdgeInsets.only(left: Spacing.sm),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: [for (final c in run.calls) _Bubble(message: c, creds: creds, sessionId: sessionId)],
+                children: [
+                  for (final c in run.calls)
+                    _Bubble(
+                      message: c,
+                      creds: creds,
+                      sessionId: sessionId,
+                      toolOpen: callOpen(c),
+                      toolRunning: running && identical(c, run.calls.last),
+                      toolFadeIn: callFadeIn(c),
+                      onToggleTool: () => onToggleCall(c, callOpen(c)),
+                    ),
+                ],
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Body that appears under a block header (proposal 84 L2). Built only while
+/// [open] — a folded block costs one header row. It lands at full size; when
+/// [fadeIn] (the user just tapped it open) it fades in — paint only, no
+/// per-frame relayout. A row rebuilt already open (recycled, default-open)
+/// renders statically, and nothing fades when the platform disables animations.
+class _Unfold extends StatelessWidget {
+  const _Unfold({required this.open, required this.builder, this.fadeIn = false});
+  final bool open;
+  final bool fadeIn;
+  final WidgetBuilder builder;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!open) return const SizedBox.shrink();
+    final body = builder(context);
+    if (MediaQuery.disableAnimationsOf(context)) return body;
+    // Always the same wrapper, so a rebuild mid-fade doesn't remount the body;
+    // [begin] is read only when the body first mounts.
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: fadeIn ? 0 : 1, end: 1),
+      duration: Motion.base,
+      curve: Motion.enter,
+      builder: (context, t, child) => Opacity(opacity: t, child: child),
+      child: body,
+    );
+  }
+}
+
+/// One tool call as a Warp-style block (proposal 84 L2): a single header line —
+/// icon, name, short target, status, duration — that unfolds on tap to the
+/// call's input and output. The output stays cut at 2,000 chars; the rest is
+/// one tap away (proposal 70 C11).
+class _ToolCallBlock extends StatelessWidget {
+  const _ToolCallBlock({required this.message, required this.open, required this.running, this.fadeIn = false, this.onToggle});
+  final ChatMessage message;
+  final bool open;
+  final bool running;
+  final bool fadeIn;
+  final VoidCallback? onToggle;
+
+  static IconData _icon(String? name) => switch (name) {
+        'Bash' || 'BashOutput' => Icons.terminal,
+        'Read' => Icons.description_outlined,
+        'Edit' || 'MultiEdit' || 'Write' || 'NotebookEdit' => Icons.edit_outlined,
+        'Grep' || 'Glob' => Icons.search,
+        'WebFetch' || 'WebSearch' => Icons.public,
+        'Task' || 'Agent' => Icons.account_tree_outlined,
+        _ => Icons.build_outlined,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = AppTokens.of(context);
+    final result = message.toolResult;
+    final failed = message.toolResultIsError;
+    final small = Theme.of(context).textTheme.bodySmall;
+    final muted = small?.copyWith(color: scheme.onSurfaceVariant);
+    final target = toolTarget(message);
+    final took = toolDuration(message);
+    final Widget status = running
+        ? SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2, color: tokens.running))
+        : failed
+            ? Icon(Icons.error_outline, size: 14, color: tokens.failed)
+            : result != null
+                ? Icon(Icons.check, size: 14, color: tokens.done)
+                : const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(tokens.radiusSm),
+          onTap: onToggle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: Spacing.xs, horizontal: Spacing.sm),
+            child: Row(
+              children: [
+                Icon(_icon(message.toolName), size: 16, color: failed ? tokens.failed : scheme.onSurfaceVariant),
+                const SizedBox(width: Spacing.sm),
+                Text(message.toolName ?? 'tool', style: small?.copyWith(color: scheme.onSurface)),
+                const SizedBox(width: Spacing.sm),
+                Expanded(child: Text(target, style: tokens.mono.copyWith(color: scheme.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                const SizedBox(width: Spacing.sm),
+                status,
+                if (took != null) ...[
+                  const SizedBox(width: Spacing.xs),
+                  Text(took, style: muted),
+                ],
+                Icon(open ? Icons.expand_less : Icons.expand_more, size: 18, color: scheme.onSurfaceVariant),
+              ],
+            ),
+          ),
+        ),
+        _Unfold(open: open, fadeIn: fadeIn, builder: (context) => _body(context, result)),
+      ],
+    );
+  }
+
+  Widget _body(BuildContext context, String? result) {
+    final scheme = Theme.of(context).colorScheme;
+    final tokens = AppTokens.of(context);
+    final input = message.toolInput;
+    final shown = result == null || result.length <= 2000 ? result : '${result.substring(0, 2000)}\n… (truncated)';
+    return Padding(
+      padding: const EdgeInsets.only(left: Spacing.sm, bottom: Spacing.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (input != null && input.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: Spacing.xs),
+              child: Text(
+                input['command'] is String ? '\$ ${input['command']}' : jsonEncode(input),
+                style: tokens.mono.copyWith(color: scheme.onSurfaceVariant),
+                maxLines: 6,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          if (shown != null)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(Spacing.sm),
+              decoration: BoxDecoration(
+                color: message.toolResultIsError ? scheme.errorContainer : scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(tokens.radiusSm),
+              ),
+              child: Text(shown, style: tokens.mono),
+            ),
+          if (result != null && result.length > 2000)
+            TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: Text(message.toolName ?? 'Tool output'),
+                  content: SizedBox(
+                    width: double.maxFinite,
+                    child: SingleChildScrollView(
+                      child: SelectableText(result, style: AppTokens.of(ctx).mono),
+                    ),
+                  ),
+                  actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+                ),
+              ),
+              child: const Text('Show full output'),
             ),
         ],
       ),
