@@ -47,6 +47,10 @@ class ChatMessage {
   String? toolResult;
   bool toolResultIsError;
 
+  /// When a live `tool_result` arrived — with [at], the call's duration in its
+  /// block header. Client-only; null for history rows.
+  DateTime? resultAt;
+
   /// Attachment ids on a user turn (proposal 16) or a tool result's images
   /// (proposal 33). The bubble lazy-fetches each via `GET /attachments/:id`.
   /// Mutable so a live `tool_result` can fill a tool row in.
