@@ -34,7 +34,7 @@ export type Snapshot = {
   // Disk the daemon itself grows (footprint.ts); [] when no DB was supplied (tests).
   footprint: { label: string; bytes: number; truncated?: boolean }[];
   // The alert thresholds in force (settings.ts) so a client can colour meters the same way.
-  limits: { diskPercent: number; dataAlertGb: number };
+  limits: { diskPercent: number; dataAlertGb: number; claude?: number; terminal?: number; worktrees?: number };
   alerts: { key: string; message: string }[];
 };
 
@@ -338,7 +338,14 @@ export async function snapshot(src: Sources = realSources, opts: SnapshotOpts = 
 }
 
 export function registerSystemRoutes(app: FastifyInstance, db?: DB): void {
-  app.get("/system", async () => snapshot(realSources, db ? { diskPercent: diskAlertPercent(db), db } : {}));
+  // Session caps (proposal 86): from the functions the server enforces with, so the app's tab cap tracks them.
+  app.get("/system", async () => {
+    const snap = await snapshot(realSources, db ? { diskPercent: diskAlertPercent(db), db } : {});
+    // Imported here, not at the top: sessions.ts reaches system.ts through governor.ts (an import cycle).
+    const { maxLive, maxWorktrees } = await import("./sessions.js");
+    snap.limits = { ...snap.limits, claude: maxLive("claude"), terminal: maxLive("terminal"), worktrees: maxWorktrees() };
+    return snap;
+  });
 }
 
 // Background check: push once when an alert starts, then stay quiet for

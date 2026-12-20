@@ -791,6 +791,12 @@ default. All-or-nothing: an unknown key, wrong type or out-of-range value is `40
 {error:"<key>: <why>"}` and nothing changes. Audited `settings.update` (key names; `rules.text` as
 its length only).
 
+`GET /system` also returns `limits.claude`, `limits.terminal` and `limits.worktrees`: the live
+session caps (`VIBE_MAX_CLAUDE`, `VIBE_MAX_TERMINAL`) and the worktree cap (`VIBE_MAX_WORKTREES`),
+read from the same functions the server enforces with. The desktop Workspace caps open tabs at
+`claude + terminal`, or 8 when the fields are missing (older daemons). See
+[proposal 86](../proposals/86-workspace-tab-groups.md).
+
 `GET /system` also returns `footprint` (the daemon's own disk use) and `limits` (the thresholds in
 force) — see [ADR 0026](../decisions/0026-session-rules-and-settings.md).
 

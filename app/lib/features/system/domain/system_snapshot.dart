@@ -21,6 +21,9 @@ class SystemSnapshot {
     this.footprint = const [],
     this.diskAlertPercent = 90,
     this.dataAlertGb = 0,
+    this.claudeLimit,
+    this.terminalLimit,
+    this.worktreeLimit,
   });
 
   final String hostname;
@@ -45,6 +48,9 @@ class SystemSnapshot {
   /// The server's alert thresholds, so meters turn red exactly when the alert fires.
   final num diskAlertPercent;
   final num dataAlertGb; // 0 = alert off
+
+  /// Live session caps the server enforces (proposal 86); null from older daemons.
+  final int? claudeLimit, terminalLimit, worktreeLimit;
 
   double get memUsedFrac => memTotal == 0 ? 0 : (memTotal - memAvailable) / memTotal;
   double get swapUsedFrac => swapTotal == 0 ? 0 : (swapTotal - swapFree) / swapTotal;
@@ -79,6 +85,9 @@ class SystemSnapshot {
       footprint: list('footprint', (m) => FootprintItem(m['label'] as String, n(m, 'bytes'), m['truncated'] == true)),
       diskAlertPercent: ((j['limits'] as Map?)?['diskPercent'] as num?) ?? 90,
       dataAlertGb: ((j['limits'] as Map?)?['dataAlertGb'] as num?) ?? 0,
+      claudeLimit: ((j['limits'] as Map?)?['claude'] as num?)?.toInt(),
+      terminalLimit: ((j['limits'] as Map?)?['terminal'] as num?)?.toInt(),
+      worktreeLimit: ((j['limits'] as Map?)?['worktrees'] as num?)?.toInt(),
     );
   }
 }
