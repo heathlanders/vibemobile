@@ -1,6 +1,6 @@
 # 84 — Style lab: a new UI look, tried on a test branch first
 
-**Status:** idea 2026-12-19 (owner: "plan a new UI style, more cool … a test branch to see what we like/don't
+**Status:** accepted 2026-12-20 (questions answered; L0 first) (owner: "plan a new UI style, more cool … a test branch to see what we like/don't
 like"). This is [79](79-ui-overhaul.md) U2 (design pass), run as an experiment. Nothing here reaches the
 released app until the owner keeps it, item by item.
 
@@ -106,14 +106,12 @@ After L0–L5 the owner uses the lab build for about 3 days and fills a keep/dro
 (one row per experiment, with a note). Kept items land on main as small PRs, one per experiment,
 re-tested there. Dropped items are deleted from the branch. Then the branch is closed.
 
-## Owner questions
-1. **Colour direction for L0:** keep the blue seed, go near-monochrome with one accent, or try warmer?
-   Dark stays the default?
-2. **Desktop:** same look as Android with tighter density, or a more Windows-flavoured look (Segoe type,
-   smaller radii)?
-3. **Signature element (L5):** status strip, Live Update notification, or focus card? One, or try two?
-4. **Timing:** start after the in-flight U1b/O work, or now? The branch will conflict with those screens
-   (main risk).
+## Owner answers (2026-12-20)
+1. Colour: keep the blue seed; dark stays the default.
+2. Desktop: Windows-flavoured (Segoe UI type on Windows, smaller radii, tighter density), via the Material theme per platform, not fluent_ui.
+3. Signature: **both** the status strip (L5a) and the Android Live Update notification per run (L5b).
+4. Timing: start now. L0 boards run in parallel with proposal 85.
+5. Lab app: explained (a second, never-released copy beside the real app); needed only from L1, owner to confirm then.
 
 ## Case against / risks
 - **Merge churn:** 79 U1b and other work touch the same screens. Mitigate with a weekly rebase, one

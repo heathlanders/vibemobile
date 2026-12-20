@@ -292,6 +292,16 @@ Owner reviews the plan before any step starts. One PR per step; owner approves m
 - [ ] R3 actions: Work on this · Open source · Fix drift (start sessions; files stay read-only)
 - [ ] Widen R0 to other projects
 
+**Ticket review and batch close ([85](docs/proposals/85-ticket-review-batch-close.md)).** Building (owner 2026-12-20).
+- [ ] A daemon: `built_note`, `close_built`, review from approved, resolve note, batch + clear routes; `reviewer` pass
+- [ ] B app: built chip/badge on all open states, Built filter, multi-select + batch bar, results sheet
+- [ ] Deploy: merge A, B; daemon restart last; app release
+
+**Style lab ([84](docs/proposals/84-style-lab.md)).** Accepted 2026-12-20; on `ui/style-lab`, nothing ships without a keep.
+- [ ] L0 direction boards (owner picks one)
+- [ ] L1 tokens · L2 chat blocks · L3 Inbox by state · L4 pill diet · L5 status strip + Live Update notification · L6 a11y · L7 perf
+- [ ] Keep/drop table; kept items land on main one PR each
+
 **After the base is fixed:** pick from [73](docs/proposals/73-post-review-direction.md). Code
 editor phases (proposal 60) wait until then.
 
