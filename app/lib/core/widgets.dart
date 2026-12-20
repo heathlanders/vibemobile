@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'spacing.dart';
+import 'theme.dart';
 
 /// Centered message in a scroll view, so a RefreshIndicator can still pull-to-
 /// retry over an empty/error body.
@@ -73,11 +74,13 @@ class EmptyState extends StatelessWidget {
 /// Pulsing placeholder block for loading lists/grids. Pulses between two scheme
 /// surfaces (DESIGN.md §2 — no gradients, no hardcoded colour).
 class SkeletonBox extends StatefulWidget {
-  const SkeletonBox({super.key, this.width, this.height = 14, this.radius = Radii.sm});
+  const SkeletonBox({super.key, this.width, this.height = 14, this.radius});
 
   final double? width;
   final double height;
-  final double radius;
+
+  /// Defaults to the theme's small radius ([AppTokens.radiusSm]).
+  final double? radius;
 
   @override
   State<SkeletonBox> createState() => _SkeletonBoxState();
@@ -105,7 +108,7 @@ class _SkeletonBoxState extends State<SkeletonBox> with SingleTickerProviderStat
         height: widget.height,
         decoration: BoxDecoration(
           color: Color.lerp(scheme.surfaceContainerHighest, scheme.surfaceContainerLow, _c.value),
-          borderRadius: BorderRadius.circular(widget.radius),
+          borderRadius: BorderRadius.circular(widget.radius ?? AppTokens.of(context).radiusSm),
         ),
       ),
     );

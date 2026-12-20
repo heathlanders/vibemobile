@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../sessions/domain/session.dart';
@@ -152,7 +153,7 @@ class _FileRow extends StatelessWidget {
               child: Text('written',
                   style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
             ),
-          Text('+${file.adds}', style: theme.textTheme.labelSmall?.copyWith(color: Colors.green)),
+          Text('+${file.adds}', style: theme.textTheme.labelSmall?.copyWith(color: AppTokens.of(context).success)),
           const SizedBox(width: Spacing.xs),
           Text('−${file.dels}', style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error)),
         ],

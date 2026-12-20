@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:xterm/xterm.dart';
 
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../domain/ctrl_latch.dart';
 
 /// Keys a phone keyboard doesn't have — Esc, Tab, arrows, sticky Ctrl and the
@@ -33,10 +34,10 @@ class TerminalKeyRow extends StatelessWidget {
             message: tip ?? label,
             child: Material(
               color: scheme.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(Radii.sm),
+              borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
               child: InkWell(
                 key: key,
-                borderRadius: BorderRadius.circular(Radii.sm),
+                borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
                 onTap: onTap,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(minWidth: 40, minHeight: 36),
@@ -63,10 +64,10 @@ class TerminalKeyRow extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
                 child: Material(
                   color: ctrl.armed ? scheme.primary : scheme.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(Radii.sm),
+                  borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
                   child: InkWell(
                     key: const Key('ctrl'),
-                    borderRadius: BorderRadius.circular(Radii.sm),
+                    borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
                     onTap: ctrl.toggle,
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(minWidth: 40, minHeight: 36),

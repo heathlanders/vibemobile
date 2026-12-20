@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/session_attention.dart';
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../../../core/widgets.dart';
 import '../../inbox/data/inbox_notifier.dart';
 import '../../inbox/domain/inbox_item.dart';
@@ -238,7 +239,7 @@ class _RailItem extends StatelessWidget {
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: selected ? scheme.primary : scheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(selected ? size / 2 : Radii.md),
+        borderRadius: BorderRadius.circular(selected ? size / 2 : AppTokens.of(context).radiusMd),
       ),
       child: icon != null
           ? Icon(icon, color: fg)

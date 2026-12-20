@@ -76,7 +76,7 @@ class _LimitedMarkdownState extends State<LimitedMarkdown> {
               MdCodeBlock(:final text) => Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(Spacing.sm),
-                  decoration: BoxDecoration(color: theme.colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(Radii.sm)),
+                  decoration: BoxDecoration(color: theme.colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm)),
                   child: SelectableText(text, style: base.copyWith(fontFamily: AppTheme.monoFontFamily)),
                 ),
               MdList(:final ordered, :final items) => Column(

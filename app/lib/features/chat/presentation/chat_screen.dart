@@ -1140,7 +1140,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   Color? _meterColor(BuildContext context, String? severity) {
     switch (severity) {
       case 'warning':
-        return Colors.orange;
+        return AppTokens.of(context).warning;
       case 'critical':
       case 'exceeded':
         return Theme.of(context).colorScheme.error;
@@ -1419,7 +1419,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                 duration: Motion.base,
                                 decoration: BoxDecoration(
                                   color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(Radii.sm),
+                                  borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
                                 ),
                                 child: bubble,
                               )
@@ -1622,7 +1622,7 @@ class _Bubble extends StatelessWidget {
             child: Container(
               margin: const EdgeInsets.symmetric(vertical: Spacing.xs),
               padding: const EdgeInsets.all(Spacing.md),
-              decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(Radii.sm)),
+              decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm)),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
@@ -1640,9 +1640,9 @@ class _Bubble extends StatelessWidget {
             ),
           );
         }
-        return _align(Alignment.centerRight, scheme.primaryContainer, message.text, collapse: true);
+        return _align(context, Alignment.centerRight, scheme.primaryContainer, message.text, collapse: true);
       case ChatRole.assistant:
-        final bubble = _align(Alignment.centerLeft, scheme.surfaceContainerHighest, message.text,
+        final bubble = _align(context, Alignment.centerLeft, scheme.surfaceContainerHighest, message.text,
             streaming: message.streaming, markdown: true);
         // Image files the reply mentions (proposal 33) — previewed once complete;
         // a path that isn't a real image in the project silently doesn't render.
@@ -1688,9 +1688,9 @@ class _Bubble extends StatelessWidget {
                   padding: const EdgeInsets.all(Spacing.sm),
                   decoration: BoxDecoration(
                     color: message.toolResultIsError ? scheme.errorContainer : scheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(Radii.sm),
+                    borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
                   ),
-                  child: Text(shown, style: const TextStyle(fontFamily: AppTheme.monoFontFamily, fontSize: 12)),
+                  child: Text(shown, style: AppTokens.of(context).mono),
                 ),
                 // The list keeps the first 2,000 chars; the rest is one tap away (proposal 70 C11).
                 if (result.length > 2000)
@@ -1702,7 +1702,7 @@ class _Bubble extends StatelessWidget {
                         content: SizedBox(
                           width: double.maxFinite,
                           child: SingleChildScrollView(
-                            child: SelectableText(result, style: const TextStyle(fontFamily: AppTheme.monoFontFamily, fontSize: 12)),
+                            child: SelectableText(result, style: AppTokens.of(ctx).mono),
                           ),
                         ),
                         actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
@@ -1720,7 +1720,7 @@ class _Bubble extends StatelessWidget {
           ChatImageStrip(creds: creds, sources: [for (final id in message.images) AttachmentImage(id)]),
         ]);
       case ChatRole.error:
-        return _align(Alignment.center, scheme.errorContainer, message.text);
+        return _align(context, Alignment.center, scheme.errorContainer, message.text);
       case ChatRole.notice:
         return Center(
           child: Padding(
@@ -1739,12 +1739,12 @@ class _Bubble extends StatelessWidget {
     }
   }
 
-  Widget _align(Alignment a, Color bg, String text, {bool streaming = false, bool markdown = false, bool collapse = false}) => Align(
+  Widget _align(BuildContext context, Alignment a, Color bg, String text, {bool streaming = false, bool markdown = false, bool collapse = false}) => Align(
         alignment: a,
         child: Container(
           margin: const EdgeInsets.symmetric(vertical: Spacing.xs),
           padding: const EdgeInsets.all(Spacing.md),
-          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Radii.sm)),
+          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm)),
           child: Builder(
             builder: (context) => streaming
                 ? _text(
@@ -1903,7 +1903,7 @@ class _ToolRunTile extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           InkWell(
-            borderRadius: BorderRadius.circular(Radii.sm),
+            borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
             onTap: onToggle,
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: Spacing.xs, horizontal: Spacing.sm),
@@ -2036,7 +2036,7 @@ class _PermissionCardState extends State<_PermissionCard> {
                 const SizedBox(width: Spacing.sm),
                 Expanded(
                   child: Text(request.displayName ?? request.title ?? 'Allow ${request.toolName}?',
-                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                      style: Theme.of(context).textTheme.titleSmall),
                 ),
               ]),
               if (request.description != null) ...[
@@ -2119,7 +2119,7 @@ class _DiffPreviewBody extends StatelessWidget {
         Material(
           color: theme.colorScheme.surface,
           clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.sm)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm)),
           child: Column(children: [for (final l in shown) DiffLine(line: l)]),
         ),
         if (preview.truncated)
@@ -2210,7 +2210,7 @@ class _QuestionCardState extends State<_QuestionCard> {
     final sel = _picked[qi] ?? const {};
     return [
       if (qi > 0) const Divider(height: 20),
-      Text(q['question'] as String? ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
+      Text(q['question'] as String? ?? '', style: Theme.of(context).textTheme.titleSmall),
       const SizedBox(height: 6),
       Wrap(
         spacing: 6,
@@ -2377,7 +2377,7 @@ class _PendingThumb extends StatelessWidget {
   Widget build(BuildContext context) {
     return Stack(children: [
       ClipRRect(
-        borderRadius: BorderRadius.circular(Radii.sm),
+        borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
         child: Image.memory(image.bytes, width: 66, height: 66, fit: BoxFit.cover),
       ),
       Positioned(
@@ -2385,8 +2385,8 @@ class _PendingThumb extends StatelessWidget {
         right: -6,
         child: IconButton(
           icon: const Icon(Icons.cancel, size: 18),
-          color: Colors.white70,
-          style: IconButton.styleFrom(backgroundColor: Colors.black54, padding: EdgeInsets.zero),
+          color: AppTokens.of(context).onScrim.withValues(alpha: .7),
+          style: IconButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.scrim.withValues(alpha: .54), padding: EdgeInsets.zero),
           constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
           onPressed: onRemove,
         ),
@@ -2433,14 +2433,14 @@ class _ContinueItem extends StatelessWidget {
   const _ContinueItem();
 
   @override
-  Widget build(BuildContext context) => const Column(
+  Widget build(BuildContext context) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Continue after usage limit'),
+          const Text('Continue after usage limit'),
           Text(
             'Resumes automatically when the 5-hour limit resets (up to 3 times). '
             'Approvals still wait for you unless the session is in auto mode.',
-            style: TextStyle(fontSize: 12),
+            style: Theme.of(context).textTheme.bodySmall,
             softWrap: true,
           ),
         ],

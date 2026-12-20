@@ -187,7 +187,7 @@ class _CodeBlock extends StatelessWidget {
       width: double.infinity,
       decoration: BoxDecoration(
         color: theme.colorScheme.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(Radii.sm),
+        borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
         border: Border.all(color: theme.colorScheme.outlineVariant),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -216,7 +216,7 @@ class _CodeBlock extends StatelessWidget {
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.fromLTRB(Spacing.sm, 0, Spacing.sm, Spacing.sm),
-          child: Text(code, style: const TextStyle(fontFamily: AppTheme.monoFontFamily, fontSize: 12.5, height: 1.35)),
+          child: Text(code, style: AppTokens.of(context).mono),
         ),
       ]),
     );

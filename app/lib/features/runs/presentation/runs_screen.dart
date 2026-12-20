@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../sessions/data/session_api.dart';
@@ -222,7 +223,7 @@ class _LaneCard extends StatelessWidget {
     final cost = usdLabel(s.costUsd);
     return Card(
       child: InkWell(
-        borderRadius: BorderRadius.circular(Radii.md),
+        borderRadius: BorderRadius.circular(AppTokens.of(context).radiusMd),
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(Spacing.md),

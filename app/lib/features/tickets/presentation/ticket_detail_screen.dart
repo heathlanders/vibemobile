@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../sessions/domain/session.dart';
@@ -387,7 +388,7 @@ class _AttachmentViewState extends State<AttachmentView> {
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 320),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(Radii.sm),
+                  borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
                   // Decoded at display width, so a huge image cannot blow up memory.
                   child: Image(
                     image: ResizeImage(MemoryImage(snap.data!), width: 800, height: 800, policy: ResizeImagePolicy.fit),
@@ -401,7 +402,7 @@ class _AttachmentViewState extends State<AttachmentView> {
           );
         }
         if (snap.hasError) return file;
-        return const SkeletonBox(height: 120, radius: Radii.sm);
+        return const SkeletonBox(height: 120);
       },
     );
   }
