@@ -37,7 +37,7 @@ ID. Ops that take an `actor` are checked by the daemon against that table. A fai
 | Action | owner | collaborator |
 |---|---|---|
 | triage, ticket.create, event.append, search | yes | yes |
-| ticket.state to `approved`/`rejected`/`needs_info`/`ready_for_review`/force-close | yes | no |
+| ticket.state to `approved`/`rejected`/`needs_info`/`ready_for_review`/force-close/`close_built` | yes | no |
 | ticket.state `confirmed` / `still_broken` | yes | yes |
 | merge | yes | no |
 | ticket.urgent (ask the owner for priority `urgent`) | no (sets priority in the app) | yes |
@@ -56,12 +56,14 @@ Stored as snake_case: `proposed`, `in_review`, `needs_info`, `approved`, `reject
 | `approved` | proposed, in_review, needs_info | approved | owner |
 | `rejected` | proposed, in_review, needs_info | rejected | owner |
 | `in_progress` | approved | in_progress | owner |
-| `ready_for_review` | in_progress | ready_for_review | owner |
+| `ready_for_review` | approved, in_progress | ready_for_review | owner |
 | `confirmed` | ready_for_review | done_confirmed | owner or collaborator |
 | `still_broken` | ready_for_review | in_progress (event `still_broken`) | owner or collaborator |
 | `force_close` | any non-terminal | done_unconfirmed (event `force_close`) | owner |
+| `close_built` | approved, in_progress, ready_for_review | done_confirmed (event `close_built`) | owner; only while `built_at` is set, else `not_built` (proposal 85) |
 
-Anything else is `bad_transition` (or `forbidden` when the role may not do it at all). The
+Anything else is `bad_transition` (or `forbidden` when the role may not do it at all).
+Every state change and a merge clear `built_at` and `built_note` (the `resolve_ticket` flag). The
 daemon also closes a ticket itself: `ready_for_review` untouched for 3 days becomes
 `done_unconfirmed` (event `auto_close`, actor `system`), checked hourly, and pushed on the
 stream as `ticket.state`. `merge` sets `merged` + `merged_into`. Every change writes a
@@ -222,7 +224,8 @@ route (no token: 401). Nothing here writes, and none of it is audited. A ticket 
 is the integer `id` (not the per-project `number`): non-digits give 400, an unknown id 404.
 
 A **list row** is `{id, number, type, state, title, createdAt, updatedAt, mergedInto,
-hasChannel, stillBroken, priority}`. `priority` is `none`, `urgent`, `high` or `normal`
+hasChannel, stillBroken, priority, builtAt}`. `builtAt` is when a session last called
+`resolve_ticket` (null when unflagged; cleared on any state change, a merge or "not done"). `priority` is `none`, `urgent`, `high` or `normal`
 (default `none`; only the owner sets it, `POST /tickets/:id/priority`). `mergedInto` is a ticket `number` in the same project (or null),
 `hasChannel` is whether a Discord channel exists, and `stillBroken` is true when the state is
 `in_progress` and the stored `tickets.still_broken` column is set (the `still_broken`
@@ -232,8 +235,8 @@ merge moves between tickets).
 | Route | Result |
 |---|---|
 | `GET /projects/:id/tickets[?include=rejected]` | List rows, newest `number` first: every non-terminal ticket, plus `done_confirmed`, `done_unconfirmed` and `merged` ones whose state last changed within 14 days. `rejected` ones only with `include=rejected` (all of them, no window). 404 for an unknown project. |
-| `GET /tickets/counts` | `[{projectId, open, waiting}]`. `open` = non-terminal tickets; `waiting` = `proposed` + `in_review` + `stillBroken` ("waiting on you"). Projects with no open ticket are left out. |
-| `GET /tickets/:id[?before=<eventId>&limit=]` | `{ticket, events, hasMore, attachments}`. `ticket` = the list row plus `projectId`, `summary`, `text`, `author` (a Discord user id, or null), `stateChangedAt`, `links: {related, regressionOf, sessions, task, merges}` (`related`/`regressionOf`: ticket numbers or null; `sessions`: `[{id, title, status}]`, the Build-in-chat sessions (table `ticket_sessions`) plus every session of the linked Task, `status` `deleted` for one since removed; `task`: `{id, state}` or null; `merges`: `[{id, state, target, sha, commits[], updatedAt}]`, merge-queue items of the Task or of those build sessions, `commits` as `<short sha> <subject>` lines, empty until tested) and `mergedIntoId` (the target's `id`, for opening it). `events` = `{id, kind, author, text, files[], createdAt}`, oldest first within the page, the newest `limit` events (default 200, max 500) or, with `before`, the page ending just before that event id; `hasMore` says older ones exist. `attachments` = `{id, name, size, mime, eventId}` for every file claimed by an event of the ticket. A bad `before` is 400. `ticket` also has `builtAt` (set by the `resolve_ticket` peer tool, cleared on any state change), `taskId`, `taskMerged` (the linked Task is `done`, i.e. merged; the ticket state is **not** changed, see G1 below), and `discordMapped`. The response also has `outbox`: app replies not yet posted, `{id, text, state: pending or error, error, createdAt}`, oldest first (posted ones appear as `outbox` events). |
+| `GET /tickets/counts` | `[{projectId, open, waiting, built}]`. `open` = non-terminal tickets; `waiting` = `proposed` + `in_review` + `stillBroken` ("waiting on you"); `built` = open tickets with `builtAt` set. Projects with no open ticket are left out. |
+| `GET /tickets/:id[?before=<eventId>&limit=]` | `{ticket, events, hasMore, attachments}`. `ticket` = the list row plus `projectId`, `summary`, `text`, `author` (a Discord user id, or null), `stateChangedAt`, `links: {related, regressionOf, sessions, task, merges}` (`related`/`regressionOf`: ticket numbers or null; `sessions`: `[{id, title, status}]`, the Build-in-chat sessions (table `ticket_sessions`) plus every session of the linked Task, `status` `deleted` for one since removed; `task`: `{id, state}` or null; `merges`: `[{id, state, target, sha, commits[], updatedAt}]`, merge-queue items of the Task or of those build sessions, `commits` as `<short sha> <subject>` lines, empty until tested) and `mergedIntoId` (the target's `id`, for opening it). `events` = `{id, kind, author, text, files[], createdAt}`, oldest first within the page, the newest `limit` events (default 200, max 500) or, with `before`, the page ending just before that event id; `hasMore` says older ones exist. `attachments` = `{id, name, size, mime, eventId}` for every file claimed by an event of the ticket. A bad `before` is 400. `ticket` also has `builtAt` (set by the `resolve_ticket` peer tool, cleared on any state change), `builtNote` (the session's evidence note, untrusted agent-written text, or null; render as plain text), `taskId`, `taskMerged` (the linked Task is `done`, i.e. merged; the ticket state is **not** changed, see G1 below), and `discordMapped`. The response also has `outbox`: app replies not yet posted, `{id, text, state: pending or error, error, createdAt}`, oldest first (posted ones appear as `outbox` events). |
 | `GET /tickets/:id/attachments/:fileId` | The file's bytes (see below). |
 | `GET /tickets/search?q=&project=&limit=` | List rows plus `projectId`, best match first, over `tickets_fts` (`project` narrows to one project; `limit` default 20, max 50). The query goes through the same escaping as the socket's `ticket.search` (only letter and digit runs, each quoted: no FTS operator, column filter, `NEAR` or `*` can be injected). Empty or absent `q`, or one with no letters or digits: 400. |
 
@@ -258,7 +261,9 @@ in a path is the integer `id`; unknown is 404.
 
 | Route | Body | Result |
 |---|---|---|
-| `POST /tickets/:id/state` | `{op}`, any owner op of `planTransition` (`in_review`, `needs_info`, `approved`, `rejected`, `in_progress`, `ready_for_review`, `confirmed`, `still_broken`, `force_close`) | `{state}`. Unknown `op`: 400. Not allowed from this state: 409 `bad_transition`. Emits `ticket.state` (actor `owner-app`) when the project has a mapped server. |
+| `POST /tickets/:id/state` | `{op}`, any owner op of `planTransition` (`in_review`, `needs_info`, `approved`, `rejected`, `in_progress`, `ready_for_review`, `confirmed`, `still_broken`, `force_close`, `close_built`) | `{state}`. Unknown `op`: 400. Not allowed from this state: 409 `bad_transition`. `close_built` without the built flag: 409 `not_built`. Emits `ticket.state` (actor `owner-app`) when the project has a mapped server (`close_built` sends state `done_confirmed`, as `confirmed` does). |
+| `POST /tickets/:id/built/clear` | none | `{ok: true}`. "Not done" (proposal 85): clears `built_at` and `built_note` only; no state change, no Discord event. Writes ticket event `built_cleared` (author `owner-app`), audit `ticket.built_clear`. 409 `not_built` when there was no flag. |
+| `POST /projects/:id/tickets/batch` | `{action: "close" \| "send_review" \| "not_done", ids}`, `ids` 1 to 100 unique ticket ids (integers) | 200 `{results: [{id, ok: true, state} \| {id, ok: false, error}]}` in request order. Bad body: 400; unknown project: 404. Each id runs the single-ticket path above, one at a time (state change, `ticket.state` audit, Discord `ticket.state`, Inbox settle and raise), and one failure never stops the others. `close`: `confirmed` in `ready_for_review`, else `close_built` (an unbuilt ticket elsewhere is `not_built`); `send_review`: the `ready_for_review` op; `not_done`: the clear above (`state` = the unchanged state). Per-ticket errors: `not_found` (unknown id, or another project's), `bad_transition`, `not_built`, `forbidden`. One extra audit `ticket.batch` = `<projectId>:<action>:<ok>/<total>`. Discord gets one `ticket.state` per success, as one by one. |
 | `POST /tickets/:id/build` | `{model?}` (nothing else is read) | 201 + the new session row. Starts a **new Claude session in plan mode** (no mode parameter exists) marked `origin = 'ticket'`, which the daemon locks to read-only tools while it is in plan mode (below); first prompt = the ticket as untrusted data (below). `model` must be at most 128 chars with no whitespace or control characters, and a native (non-Claude) provider is 400 (`native models can't build from a ticket`); the app shows that message. Only in state `approved` or `in_progress`, else 409 `bad_transition`. From `approved` it moves to `in_progress` (G1) and emits `ticket.state`; from `in_progress` it only starts another session. Writes a `note` ticket event `build started: session <id>` (no session content) and links the session to the ticket (`ticket_sessions`). |
 | `POST /tickets/:id/task` | `{title, body}` | 201 `{taskId, state}`. Creates a Task through the same insert as `POST /projects/:id/tasks` (state `ready`, not dispatched; no session starts) from **the owner's text exactly**, plus a final `Ticket #N` line and no ticket text; sets `tickets.task_id`; moves `approved` to `in_progress` (G1). Same state precondition as build, and one Task per ticket: a ticket that already has a `task_id` is 409 `task_exists`. The app pre-fills the body with the summary wrapped in the data framing and the owner edits it. |
 | `POST /tickets/:id/priority` | `{priority}`: `none`, `urgent`, `high` or `normal` | `{priority}`. Anything else (including a missing value): 400. Only the owner's device sets it (`setPriority` refuses every other actor with `forbidden`, 403); no socket op can. Settles an open `ticket_urgent` Inbox row (the answer to a collaborator's `ticket.urgent`). Audited as `ticket.priority` (`<id>:<priority>`). Not sent to the bot. |
@@ -268,7 +273,7 @@ in a path is the integer `id`; unknown is 404.
 
 **What the bot sees.** Nothing here is a socket op. The bot learns of these only through the
 `subscribe` stream: `ticket.state`, `ticket.needs_channel`, `outbox.pending`. It never sees a
-Task, a session, a build or a `built_at` flag. State changes are posted to Discord from the
+Task, a session, a build, a `built_at` flag or a built note. State changes are posted to Discord from the
 `ticket.state` event; progress posts carry state only.
 
 **Plan lock (H1).** While a ticket-origin session is in plan mode it may use only `Read`, `Glob`,
@@ -310,16 +315,19 @@ by hand) the detail route says `taskMerged: true` and nothing else changes. The 
   rejected, done and merged ones, but only if the owner once approved them (a ticket rejected from
   `proposed`, or merged away from it, never shows). Up to 30, newest first;
   number, type, state, title and summary, inside the same untrusted-data markers.
-- `resolve_ticket {number}`: sets only `tickets.built_at` ("built, awaiting owner"). It never
-  changes the state and never emits to Discord or the Inbox. Refused in plan mode, and when the
-  session's mode cannot be told; only a ticket of the session's own project in state `approved`
-  or `in_progress` (unknown and other-project numbers give the same error). Audited
-  `ticket.resolve`. The app shows a "Built, awaiting your review" chip while `built_at` is set
-  and the state is `in_progress`.
+- `resolve_ticket {number, note?}`: sets only `tickets.built_at` = now ("built, awaiting owner")
+  and `tickets.built_note` = `note` (trimmed; blank or missing = null; over 1,000 chars is
+  refused, not cut). A second call replaces the note and refreshes `built_at`. Writes ticket
+  event `built` (author: the session id, text: the note). It never changes the state and never
+  emits to Discord or the Inbox. Refused in plan mode, and when the session's mode cannot be
+  told; only a ticket of the session's own project in state `approved`, `in_progress` or
+  `ready_for_review` (unknown and other-project numbers give the same error). Audited
+  `ticket.resolve`. The app shows a "Built, awaiting your review" chip, with the note as plain
+  text, on any open ticket while `built_at` is set (proposal 85).
 
 ## Errors
 
-`bad_request`, `unknown_op`, `unknown_guild`, `forbidden`, `not_found`, `bad_transition`,
+`bad_request`, `unknown_op`, `unknown_guild`, `forbidden`, `not_found`, `bad_transition`, `not_built`,
 `ticket_closed`, `too_large`, `quota`, `no_store`, `busy`, `triage_unavailable`, `rate_limited`, `internal`. Unknown
 guild on any op means the bot should leave that server.
 

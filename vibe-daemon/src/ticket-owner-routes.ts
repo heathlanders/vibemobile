@@ -16,7 +16,7 @@ import { emitDiscordEvent } from "./discord-events.js";
 import { isNativeProvider, providerFor } from "./gateway.js";
 import { createSession } from "./sessions.js";
 import { MAX_BODY_CHARS, MAX_TITLE_CHARS, insertTask } from "./tasks.js";
-import { addEvent, changeState, cleanText, createTicket, frameTicketData, linkSession, setPriority, STATE_OPS, TYPES, type StateOp, type Ticket } from "./tickets.js";
+import { addEvent, changeState, cleanText, clearBuilt, createTicket, frameTicketData, linkSession, setPriority, STATE_OPS, TYPES, type StateOp, type Ticket } from "./tickets.js";
 
 const TICKET_ID = /^\d{1,9}$/;
 const MAX_REPLY_CHARS = 8000; // the socket's `post` cap
@@ -27,6 +27,8 @@ const BUILD_FIELD_CHARS = 4000;
 const BUILD_PROMPT_CHARS = 12_000;
 const REF_ROOM = 40; // room kept for the `Ticket #N` line in a Task body
 const WHO = "owner-app";
+const BATCH_MAX = 100;
+const BATCH_ACTIONS = ["close", "send_review", "not_done"] as const;
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}… (truncated)` : s);
 
@@ -90,17 +92,68 @@ export function registerTicketOwnerRoutes(app: FastifyInstance, db: DB, tmux: Tm
     return { type: b.type as Ticket["type"], title: b.title, summary: (b.summary as string | undefined) ?? "", text: b.text };
   };
 
+  // One state change as the owner: shared by the single route and the batch (85), so both write the
+  // same ticket event, audit row, Inbox settle/raise (inside changeState) and Discord `ticket.state`.
+  const applyState = (t: Ticket, op: StateOp, dev: string | null) => {
+    const r = changeState(db, t, op, WHO, WHO);
+    if (!r.ok) return r;
+    logEvent(db, "ticket.state", dev, `${t.id}:${op}`);
+    emitState(t, r.to);
+    return r;
+  };
+
+  // "Not done" (85): the built flag and note go; the state stays, nothing goes to Discord.
+  const applyClear = (t: Ticket, dev: string | null) => {
+    const r = clearBuilt(db, t, WHO);
+    if (r.ok) logEvent(db, "ticket.built_clear", dev, `${t.id}`);
+    return r;
+  };
+
   // 1. State changes (any owner op in planTransition).
   app.post("/tickets/:id/state", async (req, reply) => {
     const t = load((req.params as { id: string }).id);
     if (!t) return reply.code(404).send({ error: "ticket not found" });
     const op = ((req.body ?? {}) as { op?: unknown }).op;
     if (typeof op !== "string" || !(STATE_OPS as readonly string[]).includes(op)) return reply.code(400).send({ error: "bad op" });
-    const r = changeState(db, t, op as StateOp, WHO, WHO);
-    if (!r.ok) return reply.code(r.error === "bad_transition" ? 409 : 403).send({ error: r.error });
-    logEvent(db, "ticket.state", device(req), `${t.id}:${op}`);
-    emitState(t, r.to);
+    const r = applyState(t, op as StateOp, device(req));
+    if (!r.ok) return reply.code(r.error === "forbidden" ? 403 : 409).send({ error: r.error });
     return { state: r.to };
+  });
+
+  // 1b. Clear the built flag ("Not done", 85).
+  app.post("/tickets/:id/built/clear", async (req, reply) => {
+    const t = load((req.params as { id: string }).id);
+    if (!t) return reply.code(404).send({ error: "ticket not found" });
+    const r = applyClear(t, device(req));
+    if (!r.ok) return reply.code(409).send({ error: r.error });
+    return { ok: true };
+  });
+
+  // 1c. Batch (85): one project, 1-100 unique ticket ids, each one through the same path as 1 / 1b,
+  // one at a time. A failing ticket never stops the others; results come back in request order.
+  app.post("/projects/:id/tickets/batch", async (req, reply) => {
+    const { id: projectId } = req.params as { id: string };
+    const b = (req.body ?? {}) as { action?: unknown; ids?: unknown };
+    const action = b.action;
+    if (typeof action !== "string" || !(BATCH_ACTIONS as readonly string[]).includes(action)) return reply.code(400).send({ error: "action must be close, send_review or not_done" });
+    const ids = b.ids;
+    if (!Array.isArray(ids) || ids.length < 1 || ids.length > BATCH_MAX || !ids.every((x) => Number.isInteger(x) && x > 0 && x <= 999_999_999) || new Set(ids).size !== ids.length)
+      return reply.code(400).send({ error: `ids must be 1-${BATCH_MAX} unique ticket ids` });
+    if (!db.prepare("SELECT 1 FROM projects WHERE id = ?").get(projectId)) return reply.code(404).send({ error: "project not found" });
+    const dev = device(req);
+    const results = (ids as number[]).map((tid) => {
+      const t = load(String(tid));
+      if (!t || t.project_id !== projectId) return { id: tid, ok: false as const, error: "not_found" };
+      if (action === "not_done") {
+        const r = applyClear(t, dev);
+        return r.ok ? { id: tid, ok: true as const, state: t.state } : { id: tid, ok: false as const, error: r.error };
+      }
+      const op: StateOp = action === "send_review" ? "ready_for_review" : t.state === "ready_for_review" ? "confirmed" : "close_built";
+      const r = applyState(t, op, dev);
+      return r.ok ? { id: tid, ok: true as const, state: r.to } : { id: tid, ok: false as const, error: r.error };
+    });
+    logEvent(db, "ticket.batch", dev, `${projectId}:${action}:${results.filter((r) => r.ok).length}/${results.length}`);
+    return { results };
   });
 
   // 2. Build in chat (T2): a new plan-mode session. Nothing in the body can change that.

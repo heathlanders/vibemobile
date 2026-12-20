@@ -30,14 +30,16 @@ test("transition matrix: every (state, op, actor) follows the table", () => {
     approved: ["proposed", "in_review", "needs_info"],
     rejected: ["proposed", "in_review", "needs_info"],
     in_progress: ["approved"],
-    ready_for_review: ["in_progress"],
+    ready_for_review: ["approved", "in_progress"],
     confirmed: ["ready_for_review"],
     still_broken: ["ready_for_review"],
     force_close: STATES.filter((s) => !TERMINAL.has(s)),
+    close_built: ["approved", "in_progress", "ready_for_review"],
   };
   const to: Record<StateOp, State> = {
     in_review: "in_review", needs_info: "needs_info", approved: "approved", rejected: "rejected", in_progress: "in_progress",
     ready_for_review: "ready_for_review", confirmed: "done_confirmed", still_broken: "in_progress", force_close: "done_unconfirmed",
+    close_built: "done_confirmed",
   };
   const both = new Set<StateOp>(["confirmed", "still_broken"]);
   for (const op of STATE_OPS) {

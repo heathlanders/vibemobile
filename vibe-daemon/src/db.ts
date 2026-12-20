@@ -287,6 +287,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   merged_into         INTEGER,
   still_broken        INTEGER NOT NULL DEFAULT 0, -- set by the still_broken transition, cleared on leaving in_progress
   built_at            TEXT,               -- set by resolve_ticket (step C2)
+  built_note          TEXT,               -- resolve_ticket's evidence note (85); cleared with built_at
   approved_event_id   INTEGER,            -- the ticket_events id of the move to approved: the cutoff for what a Build prompt may include
   priority            TEXT NOT NULL DEFAULT 'none' CHECK (priority IN ('none','urgent','high','normal')), -- owner-set only (79 U1b)
   created_at          TEXT NOT NULL,
@@ -485,6 +486,8 @@ function migrate(db: DB): void {
   // Ticket priority (proposal 79 U1b): owner-set from the app; existing tickets start at 'none'.
   if (!has("tickets", "priority"))
     db.exec("ALTER TABLE tickets ADD COLUMN priority TEXT NOT NULL DEFAULT 'none' CHECK (priority IN ('none','urgent','high','normal'))");
+  // resolve_ticket's evidence note (proposal 85): cleared wherever built_at is.
+  if (!has("tickets", "built_note")) db.exec("ALTER TABLE tickets ADD COLUMN built_note TEXT");
   if (!has("sessions", "initial_prompt")) db.exec("ALTER TABLE sessions ADD COLUMN initial_prompt TEXT");
   if (!has("sessions", "tags")) db.exec("ALTER TABLE sessions ADD COLUMN tags TEXT");
   if (!has("sessions", "total_cost_usd")) db.exec("ALTER TABLE sessions ADD COLUMN total_cost_usd REAL NOT NULL DEFAULT 0");

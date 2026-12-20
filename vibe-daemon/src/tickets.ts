@@ -37,6 +37,7 @@ export const STATE_OPS = [
   "confirmed",
   "still_broken",
   "force_close",
+  "close_built",
 ] as const;
 export type StateOp = (typeof STATE_OPS)[number];
 /** Who is acting. "owner-app" is the owner in VibeMobile (step C2); "system" is the timer. */
@@ -53,10 +54,12 @@ const RULES: Record<StateOp | "auto_close", Rule> = {
   approved: { from: TRIAGE, to: "approved", roles: OWNER },
   rejected: { from: TRIAGE, to: "rejected", roles: OWNER },
   in_progress: { from: ["approved"], to: "in_progress", roles: OWNER },
-  ready_for_review: { from: ["in_progress"], to: "ready_for_review", roles: OWNER },
+  ready_for_review: { from: ["approved", "in_progress"], to: "ready_for_review", roles: OWNER },
   confirmed: { from: ["ready_for_review"], to: "done_confirmed", roles: EITHER },
   still_broken: { from: ["ready_for_review"], to: "in_progress", roles: EITHER, label: "still_broken" },
   force_close: { from: "open", to: "done_unconfirmed", roles: OWNER, label: "force_close" },
+  // Proposal 85: the owner closes a ticket a session flagged as built (changeState checks built_at).
+  close_built: { from: ["approved", "in_progress", "ready_for_review"], to: "done_confirmed", roles: OWNER, label: "close_built" },
   auto_close: { from: ["ready_for_review"], to: "done_unconfirmed", roles: ["system"], label: "auto_close" },
 };
 
@@ -158,6 +161,7 @@ export type Ticket = {
   merged_into: number | null;
   task_id: string | null;
   built_at: string | null;
+  built_note: string | null;
   approved_event_id: number | null;
   priority: Priority;
   state_changed_at: string;
@@ -246,15 +250,16 @@ export function createTicket(db: DB, t: NewTicket, at = nowIso()): { id: number;
   return made;
 }
 
-export type Changed = { ok: true; from: State; to: State } | { ok: false; error: "forbidden" | "bad_transition" };
+export type Changed = { ok: true; from: State; to: State } | { ok: false; error: "forbidden" | "bad_transition" | "not_built" };
 
 /** Applies one state change and writes the ticket event with the actor. `who` is the event author. */
 export function changeState(db: DB, ticket: Ticket, op: StateOp | "auto_close", actor: Actor, who: string, at = nowIso()): Changed {
   const plan = planTransition(ticket.state, op, actor);
   if (!plan.ok) return plan;
+  if (op === "close_built" && !ticket.built_at) return { ok: false, error: "not_built" };
   db.transaction(() => {
-    // built_at (resolve_ticket's "built, awaiting owner" flag) never outlives a state change.
-    db.prepare("UPDATE tickets SET state = ?, still_broken = ?, built_at = NULL, updated_at = ?, state_changed_at = ? WHERE id = ?").run(
+    // built_at (resolve_ticket's "built, awaiting owner" flag) and its note never outlive a state change.
+    db.prepare("UPDATE tickets SET state = ?, still_broken = ?, built_at = NULL, built_note = NULL, updated_at = ?, state_changed_at = ? WHERE id = ?").run(
       plan.to, op === "still_broken" ? 1 : 0, at, at, ticket.id,
     );
     const ev = addEvent(db, ticket.id, { kind: "state", author: who, text: plan.label }, at);
@@ -290,6 +295,16 @@ export function frameTicketData(body: string, what = "ticket data"): string {
 }
 
 export const KEEP_NL_INVISIBLE = new RegExp(INVISIBLE.source.replace("\\u0000-\\u001f", "\\u0000-\\u0008\\u000b-\\u001f"), "gu");
+
+/** "Not done" (proposal 85): clears the built flag and note only. No state change, no Discord event. */
+export function clearBuilt(db: DB, ticket: Ticket, who: string, at = nowIso()): { ok: true } | { ok: false; error: "not_built" } {
+  if (!ticket.built_at) return { ok: false, error: "not_built" };
+  db.transaction(() => {
+    db.prepare("UPDATE tickets SET built_at = NULL, built_note = NULL, updated_at = ? WHERE id = ?").run(at, ticket.id);
+    addEvent(db, ticket.id, { kind: "built_cleared", author: who }, at);
+  })();
+  return { ok: true };
+}
 
 // ---------------------------------------------------------------------------
 // Priority and links (proposal 79 U1b)
@@ -361,7 +376,7 @@ export function mergeTickets(db: DB, projectId: string, from: number, into: numb
   const r = db.transaction((): MergeResult => {
     const moved = db.prepare("UPDATE ticket_events SET ticket_id = ? WHERE ticket_id = ?").run(b.id, a.id).changes;
     db.prepare("UPDATE ticket_attachments SET ticket_id = ? WHERE ticket_id = ?").run(b.id, a.id);
-    db.prepare("UPDATE tickets SET state = 'merged', still_broken = 0, built_at = NULL, merged_into = ?, updated_at = ?, state_changed_at = ? WHERE id = ?").run(
+    db.prepare("UPDATE tickets SET state = 'merged', still_broken = 0, built_at = NULL, built_note = NULL, merged_into = ?, updated_at = ?, state_changed_at = ? WHERE id = ?").run(
       into, at, at, a.id,
     );
     addEvent(db, a.id, { kind: "merge", author: who, text: `merged into #${into}` }, at);

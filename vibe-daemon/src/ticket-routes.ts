@@ -17,9 +17,10 @@ const FILE_ID = /^[A-Za-z0-9-]{1,64}$/;
 type Row = {
   id: number; project_id: string; number: number; type: string; state: string; title: string; created_at: string;
   updated_at: string; merged_into: number | null; channel_id: string | null; still_broken: number; priority: string;
+  built_at: string | null;
 };
 
-const LIST_COLS = `t.id, t.project_id, t.number, t.type, t.state, t.title, t.created_at, t.updated_at, t.merged_into, t.channel_id, t.still_broken, t.priority`;
+const LIST_COLS = `t.id, t.project_id, t.number, t.type, t.state, t.title, t.created_at, t.updated_at, t.merged_into, t.channel_id, t.still_broken, t.priority, t.built_at`;
 
 // Kept on the ticket row (set by the still_broken transition, cleared on leaving in_progress), not
 // derived from events, which a merge moves between tickets.
@@ -27,6 +28,7 @@ const stillBroken = (r: Row) => r.state === "in_progress" && r.still_broken === 
 const listRow = (r: Row) => ({
   id: r.id, number: r.number, type: r.type, state: r.state, title: r.title, createdAt: r.created_at, updatedAt: r.updated_at,
   mergedInto: r.merged_into, hasChannel: r.channel_id !== null, stillBroken: stillBroken(r), priority: r.priority,
+  builtAt: r.built_at,
 });
 
 const OPEN = "t.state NOT IN ('rejected','done_confirmed','done_unconfirmed','merged')";
@@ -55,10 +57,11 @@ export function registerTicketRoutes(app: FastifyInstance, db: DB): void {
     const rows = db
       .prepare(`SELECT ${LIST_COLS} FROM tickets t WHERE ${OPEN}`)
       .all() as Row[];
-    const by = new Map<string, { projectId: string; open: number; waiting: number }>();
+    const by = new Map<string, { projectId: string; open: number; waiting: number; built: number }>();
     for (const r of rows) {
-      const c = by.get(r.project_id) ?? { projectId: r.project_id, open: 0, waiting: 0 };
+      const c = by.get(r.project_id) ?? { projectId: r.project_id, open: 0, waiting: 0, built: 0 };
       c.open++;
+      if (r.built_at) c.built++;
       if (r.state === "proposed" || r.state === "in_review" || stillBroken(r)) c.waiting++;
       by.set(r.project_id, c);
     }
@@ -86,11 +89,11 @@ export function registerTicketRoutes(app: FastifyInstance, db: DB): void {
     const t = db
       .prepare(`SELECT ${LIST_COLS}, t.summary, t.text, t.author, t.related, t.regression_of, t.state_changed_at,
                        (SELECT m.id FROM tickets m WHERE m.project_id = t.project_id AND m.number = t.merged_into) AS merged_into_id,
-                       t.built_at, t.task_id,
+                       t.built_note, t.task_id,
                        (SELECT k.state FROM tasks k WHERE k.id = t.task_id) AS task_state,
                        EXISTS (SELECT 1 FROM discord_servers s WHERE s.project_id = t.project_id) AS mapped
                   FROM tickets t WHERE t.id = ?`)
-      .get(Number(id)) as (Row & { summary: string; text: string; author: string | null; related: number | null; regression_of: number | null; state_changed_at: string; merged_into_id: number | null; built_at: string | null; task_id: string | null; task_state: string | null; mapped: number }) | undefined;
+      .get(Number(id)) as (Row & { summary: string; text: string; author: string | null; related: number | null; regression_of: number | null; state_changed_at: string; merged_into_id: number | null; built_note: string | null; task_id: string | null; task_state: string | null; mapped: number }) | undefined;
     if (!t) return reply.code(404).send({ error: "ticket not found" });
     const qs = req.query as { before?: string; limit?: string };
     const before = qs.before === undefined ? null : Number(qs.before);
@@ -148,7 +151,7 @@ export function registerTicketRoutes(app: FastifyInstance, db: DB): void {
           task: t.task_id ? { id: t.task_id, state: t.task_state } : null,
         },
         mergedIntoId: t.merged_into_id,
-        builtAt: t.built_at, taskId: t.task_id, taskMerged: t.task_state === "done", discordMapped: t.mapped === 1,
+        builtAt: t.built_at, builtNote: t.built_note, taskId: t.task_id, taskMerged: t.task_state === "done", discordMapped: t.mapped === 1,
       },
       events, hasMore, attachments, outbox,
     };
