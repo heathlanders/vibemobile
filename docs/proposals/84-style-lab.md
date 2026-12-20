@@ -111,7 +111,10 @@ re-tested there. Dropped items are deleted from the branch. Then the branch is c
 2. Desktop: Windows-flavoured (Segoe UI type on Windows, smaller radii, tighter density), via the Material theme per platform, not fluent_ui.
 3. Signature: **both** the status strip (L5a) and the Android Live Update notification per run (L5b).
 4. Timing: start now. L0 boards run in parallel with proposal 85.
-5. Lab app: explained (a second, never-released copy beside the real app); needed only from L1, owner to confirm then.
+5. Lab app: explained (a second, never-released copy beside the real app); needed only from L1, owner confirmed 2026-12-20.
+6. **L0 pick (2026-12-20): A · Quiet** as the colour/type base, plus the status strip. Boards: `docs/style-lab/L0/`.
+   Reviewer note: all three boards changed only theme-reachable bits (type, shape, surface); the bigger gains are
+   layout (L3 Inbox, L4 pill diet) and routing the hard-coded `Radii`/`Spacing` uses through the theme (L1).
 
 ## Case against / risks
 - **Merge churn:** 79 U1b and other work touch the same screens. Mitigate with a weekly rebase, one
