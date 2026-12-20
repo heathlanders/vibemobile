@@ -3,8 +3,9 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import Fastify from "fastify";
 import { openDb } from "./db.js";
-import { computeAlerts, cpuPct, parseMeminfo, parseNetDev, parseNodeVersion, parseNvidia, parseProcStat, parsePs, parseTailscaleStatus, pickCpuTemp, servesPort, snapshot, startSystemMonitor, type Sources } from "./system.js";
+import { computeAlerts, cpuPct, parseMeminfo, parseNetDev, parseNodeVersion, parseNvidia, parseProcStat, parsePs, parseTailscaleStatus, pickCpuTemp, registerSystemRoutes, servesPort, snapshot, startSystemMonitor, type Sources } from "./system.js";
 
 const MEMINFO = `MemTotal:       16000000 kB
 MemFree:          500000 kB
@@ -215,4 +216,26 @@ test("diagnostics are cached between polls (no bash spawn every 3 s)", async () 
   await snapshot(src);
   assert.equal(calls.filter(([c]) => c === "env").length, 1);
   assert.deepEqual(calls.find(([c]) => c === "env")![1].slice(-3), ["bash", "-ic", "node -v"], "fixed argv");
+});
+
+test("GET /system reports the session caps the server enforces with (proposal 86)", async () => {
+  const keys = ["VIBE_MAX_CLAUDE", "VIBE_MAX_TERMINAL", "VIBE_MAX_WORKTREES"] as const;
+  const saved = keys.map((k) => process.env[k]);
+  const app = Fastify();
+  try {
+    registerSystemRoutes(app);
+    process.env.VIBE_MAX_CLAUDE = "14";
+    process.env.VIBE_MAX_TERMINAL = "9";
+    process.env.VIBE_MAX_WORKTREES = "5";
+    const set = (await app.inject({ method: "GET", url: "/system" })).json().limits;
+    assert.equal(set.claude, 14);
+    assert.equal(set.terminal, 9);
+    assert.equal(set.worktrees, 5);
+    for (const k of keys) delete process.env[k];
+    const dflt = (await app.inject({ method: "GET", url: "/system" })).json().limits;
+    assert.deepEqual([dflt.claude, dflt.terminal, dflt.worktrees], [6, 8, 12]);
+  } finally {
+    keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])));
+    await app.close();
+  }
 });

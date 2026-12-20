@@ -6,15 +6,22 @@ import 'package:shared_preferences/shared_preferences.dart';
 class WorkspacePrefs {
   static const _idsKey = 'workspace_tab_ids';
   static const _activeKey = 'workspace_active_id';
+  static const _collapsedKey = 'workspace_collapsed_groups'; // project ids folded in the tab strip (proposal 86)
 
   static Future<(List<String>, String?)> load() async {
     final prefs = await SharedPreferences.getInstance();
     return (prefs.getStringList(_idsKey) ?? const <String>[], prefs.getString(_activeKey));
   }
 
-  static Future<void> save(List<String> ids, String? active) async {
+  static Future<Set<String>> loadCollapsed() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList(_collapsedKey) ?? const <String>[]).toSet();
+  }
+
+  static Future<void> save(List<String> ids, String? active, {Set<String>? collapsed}) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(_idsKey, ids);
+    if (collapsed != null) await prefs.setStringList(_collapsedKey, collapsed.toList());
     if (active == null) {
       await prefs.remove(_activeKey);
     } else {
