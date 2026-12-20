@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Lab build (proposal 84): its own launcher name beside the real app. -->
+    <application
+        android:label="VibeMobile Lab"
+        tools:replace="android:label" />
+</manifest>

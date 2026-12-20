@@ -131,6 +131,14 @@ class SettingsScreen extends ConsumerWidget {
             value: isDark,
             onChanged: (_) => ref.read(themeModeProvider.notifier).toggle(),
           ),
+          if (ref.watch(labBuildProvider))
+            SwitchListTile(
+              secondary: const Icon(Icons.compare_outlined),
+              title: const Text('Compare: classic theme'),
+              subtitle: const Text('Lab build: the look before the restyle'),
+              value: ref.watch(classicThemeProvider),
+              onChanged: (v) => ref.read(classicThemeProvider.notifier).set(v),
+            ),
           const Divider(),
           ListTile(
             leading: Icon(Icons.logout, color: scheme.error),
