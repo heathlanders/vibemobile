@@ -192,7 +192,7 @@ ThemeData _theme({
 /// The shipped theme, untouched, plus lab tokens derived from it so the status
 /// strip mock can draw on the baseline too.
 ThemeData _current(FormFactor f) {
-  final t = AppTheme.dark;
+  final t = AppTheme.classic(Brightness.dark); // the pre-L1 look (proposal 84 L1)
   final tt = t.textTheme;
   final type = LabType(
     title: tt.titleLarge!,

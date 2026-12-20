@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../data/task_api.dart';
 import '../domain/merge_item.dart';
 
@@ -64,6 +65,7 @@ class _MergeApprovalScreenState extends State<MergeApprovalScreen> {
     final r = item.result;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final tokens = AppTokens.of(context);
     final tested = item.testedSha;
     final approvable = item.state == 'awaiting_approval' && tested != null && tested.length == 40;
 
@@ -83,17 +85,17 @@ class _MergeApprovalScreenState extends State<MergeApprovalScreen> {
       width: double.infinity,
       constraints: BoxConstraints(maxHeight: maxHeight ?? double.infinity),
       padding: const EdgeInsets.all(Spacing.sm),
-      decoration: BoxDecoration(color: scheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(8)),
+      decoration: BoxDecoration(color: scheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(tokens.radiusSm)),
       child: SingleChildScrollView(
         reverse: true, // the tail is what matters
-        child: SelectableText(text, style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
+        child: SelectableText(text, style: tokens.mono),
       ),
     );
 
     final (String, Color) testLine = switch (r) {
       MergeResult(untested: true) => ('Untested: no test command is set. Nothing checked this change.', scheme.error),
       MergeResult(timedOut: true) => ('Tests timed out', scheme.error),
-      MergeResult(testOk: true) => ('Tests passed', Colors.green),
+      MergeResult(testOk: true) => ('Tests passed', tokens.success),
       MergeResult(testOk: false) => ('Tests failed (exit ${r.testExit ?? '?'})', scheme.error),
       _ => ('No test result yet', scheme.onSurfaceVariant),
     };
@@ -115,7 +117,7 @@ class _MergeApprovalScreenState extends State<MergeApprovalScreen> {
           const SizedBox(height: Spacing.xs),
           SelectableText(
             '${shortSha(item.targetSha)}..${shortSha(tested)}',
-            style: const TextStyle(fontFamily: 'monospace'),
+            style: tokens.mono,
           ),
           if (item.attempt > 1) Text('Attempt ${item.attempt}', style: theme.textTheme.bodySmall),
           if (item.state == 'bounced') ...[
@@ -126,7 +128,7 @@ class _MergeApprovalScreenState extends State<MergeApprovalScreen> {
               padding: const EdgeInsets.all(Spacing.sm),
               decoration: BoxDecoration(
                 color: testLine.$2.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(tokens.radiusSm),
                 border: r.untested ? Border.all(color: testLine.$2) : null,
               ),
               child: Row(
@@ -136,7 +138,7 @@ class _MergeApprovalScreenState extends State<MergeApprovalScreen> {
                   Expanded(
                     child: Text(
                       testLine.$1,
-                      style: TextStyle(color: testLine.$2, fontWeight: FontWeight.w600),
+                      style: theme.textTheme.titleSmall?.copyWith(color: testLine.$2),
                     ),
                   ),
                 ],
@@ -198,20 +200,20 @@ class MergeBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final tokens = AppTokens.of(context);
     final color = switch (item.state) {
-      'merged' => Colors.green,
-      'bounced' => scheme.error,
-      'awaiting_approval' => scheme.tertiary,
-      _ => scheme.primary,
+      'merged' => tokens.success,
+      'bounced' => tokens.failed,
+      'awaiting_approval' => tokens.needsYou,
+      _ => tokens.running,
     };
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(tokens.radiusSm),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-        decoration: BoxDecoration(color: color.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(12)),
-        child: Text(mergeStateLabel(item.state), style: TextStyle(fontSize: 12, color: color)),
+        decoration: BoxDecoration(color: color.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(tokens.radiusSm)),
+        child: Text(mergeStateLabel(item.state), style: Theme.of(context).textTheme.labelMedium?.copyWith(color: color)),
       ),
     );
   }

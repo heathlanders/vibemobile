@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 
 /// One selectable row in the composer suggestion list.
 class ComposerAction {
@@ -48,7 +49,7 @@ class ComposerSuggestions extends StatelessWidget {
                 color: scheme.surfaceContainerHighest,
                 clipBehavior: Clip.antiAlias,
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(Radii.sm),
+                  borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
                   side: BorderSide(color: scheme.outlineVariant),
                 ),
                 child: ConstrainedBox(

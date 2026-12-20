@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../domain/inbox_item.dart';
 
 /// What a row or peek shows, worked out once by the view.
@@ -152,7 +153,7 @@ class ProjectChip extends StatelessWidget {
       constraints: const BoxConstraints(maxWidth: 120),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-        decoration: BoxDecoration(color: theme.colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(Radii.sm)),
+        decoration: BoxDecoration(color: theme.colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm)),
         child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelSmall),
       ),
     );

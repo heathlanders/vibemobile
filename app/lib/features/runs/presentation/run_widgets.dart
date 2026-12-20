@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../chat/presentation/chat_screen.dart';
@@ -17,15 +18,17 @@ class StateChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final tokens = AppTokens.of(context);
+    // Status roles: the role colour on a faint wash of itself.
     final (bg, fg) = switch (state) {
-      'running' || 'verifying' => (scheme.primaryContainer, scheme.onPrimaryContainer),
-      'completed' || 'done' => (scheme.tertiaryContainer, scheme.onTertiaryContainer),
-      'failed' || 'incomplete' => (scheme.errorContainer, scheme.onErrorContainer),
+      'running' || 'verifying' => (tokens.running.withValues(alpha: .15), tokens.running),
+      'completed' || 'done' => (tokens.done.withValues(alpha: .15), tokens.done),
+      'failed' || 'incomplete' => (tokens.failed.withValues(alpha: .15), tokens.failed),
       _ => (scheme.surfaceContainerHighest, scheme.onSurfaceVariant),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: Spacing.sm, vertical: 2),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Radii.sm)),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(tokens.radiusSm)),
       child: Text(state, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: fg)),
     );
   }

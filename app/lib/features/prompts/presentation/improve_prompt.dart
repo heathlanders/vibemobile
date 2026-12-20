@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../../chat/domain/chat_message.dart';
 import '../data/prompt_api.dart';
 
@@ -118,7 +119,7 @@ class _Pane extends StatelessWidget {
         padding: const EdgeInsets.all(Spacing.md),
         decoration: BoxDecoration(
           border: Border.all(color: theme.colorScheme.outlineVariant),
-          borderRadius: BorderRadius.circular(Radii.sm),
+          borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
         ),
         child: SingleChildScrollView(child: SelectableText(text, style: theme.textTheme.bodySmall)),
       ),

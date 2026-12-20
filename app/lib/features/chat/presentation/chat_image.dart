@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../../core/platform.dart';
 import '../../../core/providers.dart';
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../domain/chat_message.dart';
@@ -125,14 +126,18 @@ class ChatImageStrip extends StatelessWidget {
                 ));
               },
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(Radii.sm),
+                borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
                 child: _network(
                   creds,
                   sources[i],
                   size: size,
                   onError: (_, _, _) => hideOnError
                       ? const SizedBox.shrink()
-                      : Container(width: size, height: size, color: Colors.black12, child: const Icon(Icons.broken_image_outlined)),
+                      : Container(
+                          width: size,
+                          height: size,
+                          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                          child: const Icon(Icons.broken_image_outlined)),
                 ),
               ),
             ),
@@ -210,15 +215,17 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
   Widget _arrow(IconData icon, String tooltip, VoidCallback? onPressed) => IconButton(
         tooltip: tooltip,
         icon: Icon(icon),
-        color: Colors.white,
-        style: IconButton.styleFrom(backgroundColor: Colors.black54),
+        color: AppTokens.of(context).onScrim,
+        style: IconButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.scrim.withValues(alpha: .54)),
         onPressed: onPressed,
       );
 
   @override
   Widget build(BuildContext context) {
     final n = widget.sources.length;
-    final primary = Theme.of(context).colorScheme.primary;
+    final scheme = Theme.of(context).colorScheme;
+    final primary = scheme.primary;
+    final tokens = AppTokens.of(context);
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.of(context).maybePop(),
@@ -228,10 +235,10 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
       child: Focus(
         autofocus: true,
         child: Scaffold(
-          backgroundColor: Colors.black,
+          backgroundColor: scheme.scrim,
           appBar: AppBar(
-            backgroundColor: Colors.black,
-            foregroundColor: Colors.white,
+            backgroundColor: scheme.scrim,
+            foregroundColor: tokens.onScrim,
             title: Text(n > 1 ? '${_index + 1} / $n' : widget.sources[_index].fileName),
             actions: [
               IconButton(
@@ -265,7 +272,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
                                 widget.creds,
                                 widget.sources[i],
                                 fit: BoxFit.contain,
-                                onError: (_, _, _) => const Icon(Icons.broken_image_outlined, color: Colors.white54, size: 48),
+                                onError: (_, _, _) => Icon(Icons.broken_image_outlined, color: tokens.onScrim.withValues(alpha: .54), size: 48),
                               ),
                             ),
                           ),
@@ -308,16 +315,16 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
                           width: _thumb,
                           height: _thumb,
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(Radii.sm),
+                            borderRadius: BorderRadius.circular(tokens.radiusSm),
                             border: Border.all(color: i == _index ? primary : Colors.transparent, width: 2),
                           ),
                           child: ClipRRect(
-                            borderRadius: BorderRadius.circular(Radii.sm),
+                            borderRadius: BorderRadius.circular(tokens.radiusSm),
                             child: _network(
                               widget.creds,
                               widget.sources[i],
                               size: _thumb,
-                              onError: (_, _, _) => const Icon(Icons.broken_image_outlined, color: Colors.white54),
+                              onError: (_, _, _) => Icon(Icons.broken_image_outlined, color: tokens.onScrim.withValues(alpha: .54)),
                             ),
                           ),
                         ),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../../../core/token_store.dart';
 import '../data/rewind_api.dart';
 
@@ -135,7 +136,7 @@ class _RewindSheetState extends State<RewindSheet> {
                     for (final f in p.files)
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: Text(f, style: theme.textTheme.bodyMedium?.copyWith(fontFamily: 'monospace')),
+                        child: Text(f, style: theme.textTheme.bodyMedium?.copyWith(fontFamily: AppTheme.monoFontFamily)),
                       ),
                   ],
                 ),

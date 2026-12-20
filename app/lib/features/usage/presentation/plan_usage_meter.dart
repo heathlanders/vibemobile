@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../../../core/token_store.dart';
 import '../../chat/domain/session_usage.dart';
 import '../data/plan_usage_api.dart';
@@ -100,7 +101,7 @@ class _PlanUsageMeterState extends State<PlanUsageMeter> {
     );
     if (widget.onTap == null) return body;
     return InkWell(
-      borderRadius: BorderRadius.circular(Radii.md),
+      borderRadius: BorderRadius.circular(AppTokens.of(context).radiusMd),
       onTap: widget.onTap,
       child: Padding(padding: const EdgeInsets.all(Spacing.xs), child: body),
     );
@@ -130,7 +131,7 @@ class _Meter extends StatelessWidget {
     final pace = paceOf(limit, window, now);
     final reset = fmtReset(limit.resetsAt, now);
     final color = switch (limit.severity) {
-      'warning' => Colors.orange,
+      'warning' => AppTokens.of(context).warning,
       'critical' || 'exceeded' => t.colorScheme.error,
       _ => t.colorScheme.primary,
     };
@@ -189,7 +190,7 @@ class _Meter extends StatelessWidget {
               style: small?.copyWith(
                 color: pace == Pace.under
                     ? t.colorScheme.primary
-                    : (pace == Pace.over ? Colors.orange : t.colorScheme.outline),
+                    : (pace == Pace.over ? AppTokens.of(context).warning : t.colorScheme.outline),
               ),
             ),
         ],

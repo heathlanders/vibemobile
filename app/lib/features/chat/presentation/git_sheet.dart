@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../../../core/token_store.dart';
 import '../../projects/data/git_api.dart';
 import '../../sessions/domain/session.dart';
@@ -228,7 +229,7 @@ class _GitSheetState extends State<GitSheet> {
       onChanged: (_busy || locked)
           ? null
           : (v) => setState(() => v == true ? _selected.add(f.path) : _selected.remove(f.path)),
-      title: Text(f.path, style: theme.textTheme.bodyMedium?.copyWith(fontFamily: 'monospace'), overflow: TextOverflow.ellipsis),
+      title: Text(f.path, style: theme.textTheme.bodyMedium?.copyWith(fontFamily: AppTheme.monoFontFamily), overflow: TextOverflow.ellipsis),
       subtitle: note == null ? null : Text(note, style: theme.textTheme.labelSmall),
     );
   }

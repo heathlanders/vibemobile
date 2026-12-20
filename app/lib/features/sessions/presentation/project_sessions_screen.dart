@@ -484,7 +484,7 @@ class _TagChip extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: Spacing.sm, vertical: 2),
-      decoration: BoxDecoration(color: scheme.secondaryContainer, borderRadius: BorderRadius.circular(Radii.sm)),
+      decoration: BoxDecoration(color: scheme.secondaryContainer, borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm)),
       child: Text(label, style: Theme.of(context).textTheme.labelSmall),
     );
   }

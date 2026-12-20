@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/providers.dart';
 import '../../../core/spacing.dart';
+import '../../../core/theme.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../multichat/presentation/multi_chat_screen.dart';
@@ -134,7 +135,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 padding: const EdgeInsets.all(Spacing.md),
                 gridDelegate: _gridDelegate,
                 itemCount: 6,
-                itemBuilder: (context, _) => const SkeletonBox(height: double.infinity, radius: Radii.md),
+                itemBuilder: (context, _) => SkeletonBox(height: double.infinity, radius: AppTokens.of(context).radiusMd),
               );
             }
             if (snap.hasError) return ErrorBody(message: '${snap.error}');

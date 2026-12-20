@@ -26,14 +26,26 @@ sessions and shells on a home server from your phone. Design consequences:
 North star aesthetic: **Warp / Linear** — dark, quiet, borders over shadows,
 elevation near zero.
 
+The shipped look is **A · Quiet** (proposal 84 L1, `docs/style-lab/L0/`):
+`AppTheme.dark` / `AppTheme.light`. The pre-L1 look stays available as
+`AppTheme.classic(brightness)` for side-by-side comparison; it carries the same
+extensions, so every widget renders under both.
+
 ---
 
 ## 2. Color
 
-Material 3, seeded. Do **not** hardcode hex in widgets — read from
-`Theme.of(context).colorScheme` and the `AppColors` ThemeExtension (§7).
+Material 3, seeded. Do **not** hardcode hex or `Colors.*` in widgets — read from
+`Theme.of(context).colorScheme`, the `AppColors` ThemeExtension (§2 below) and
+`AppTokens.of(context)` (status roles, §2.1).
 
 **Seed:** `#4F9DDE` (calm blue). Dark is default; light is a seeded variant.
+
+**Quiet surfaces:** accents (`primary`, `tertiary`, `error` and their containers)
+come from the normal seeded scheme; surfaces, `onSurfaceVariant`,
+`outlineVariant` and `secondaryContainer` come from the `neutral` variant, one
+step darker, so the base is a near-black grey with almost no blue tint. Blue
+appears only on actions, links and live state.
 
 Semantic roles (Material 3 `ColorScheme`):
 
@@ -44,9 +56,25 @@ Semantic roles (Material 3 `ColorScheme`):
 | `secondaryContainer` | secondary actions, question cards |
 | `tertiaryContainer` | permission / approval prompts |
 | `errorContainer` | destructive actions, errors |
-| `surface` | scaffold + app-bar background |
-| `surfaceContainerHighest` | cards, assistant chat bubbles |
-| `outlineVariant` | chip + divider borders |
+| `surface` | scaffold, app bar, cards (outlined) |
+| `surfaceContainerHighest` | assistant chat bubbles, placeholders |
+| `outlineVariant` | card, chip + divider hairlines |
+| `scrim` | photo viewer background (with `AppTokens.onScrim` on top) |
+
+### 2.1 Status roles — `AppTokens`
+
+| Token | Means | Quiet |
+|-------|-------|-------|
+| `running` | live / in progress | `primary` |
+| `needsYou` | waiting on the user | `tertiary` |
+| `done` | finished, nothing to do | `outline` |
+| `failed` | failed / bounced | `error` |
+| `success` | tests passed, merged, diff additions | green (fixed per brightness) |
+| `warning` | quota close to the limit, over pace | amber (fixed per brightness) |
+| `onScrim` | icons/text over a photo's black scrim | white |
+
+State pills (`StateChip`, `MergeBadge`) draw the role colour on a 15% wash of
+itself.
 
 ### Connection-state colors — named, not guessed
 
@@ -68,28 +96,28 @@ color for a state.
 
 ## 3. Typography
 
-Two families. Currently the app ships Roboto default + the string `'monospace'`
-(platform-random). Fix both.
+Two families.
 
-- **Sans (UI chrome):** system default (Roboto) is fine — keep it.
-- **Mono (terminal, tool output, session IDs, code):** ship a real face —
-  **JetBrains Mono** or **IBM Plex Mono** via a bundled font asset. Declare in
-  `pubspec.yaml`; never use the bare `'monospace'` string again.
+- **Sans (UI chrome):** Segoe UI on Windows, the platform default elsewhere
+  (Roboto on Android).
+- **Mono (terminal, tool output, session IDs, code):** bundled **JetBrains Mono**
+  (`AppTheme.monoFontFamily`). Never the bare `'monospace'` string.
 
-Type scale — use Material 3 roles, don't reinvent sizes:
+**Five styles** (`AppTokens`), phone / desktop px. Every Material text slot maps
+onto one, so widgets keep using `textTheme` roles:
 
-| Role | Use |
-|------|-----|
-| `titleLarge` | screen titles |
-| `titleMedium` | card titles, section headers |
-| `bodyMedium` | primary body |
-| `bodySmall` | metadata, timestamps |
-| `labelLarge` | buttons |
-| `labelSmall` | chips, badges, section labels |
-| mono / `bodySmall` | terminal + tool output (12px) |
+| Style | Phone | Desktop | Weight | Material slots | Use |
+|-------|-------|---------|--------|----------------|-----|
+| `title` | 20 | 18 | 600, −0.2 tracking | display*, headline*, `titleLarge` | screen + app-bar titles |
+| `heading` | 14 | 13 | 500 | `titleMedium`, `titleSmall`, `labelLarge` | section headers, row titles, buttons, emphasised lines |
+| `body` | 14 | 13 | 400 | `bodyLarge`, `bodyMedium` | chat text, descriptions |
+| `label` | 12 | 11 | 400 | `bodySmall`, `labelMedium`, `labelSmall` | metadata, timestamps, chips, badges, nav labels |
+| `mono` | 12.5 | 12 | 400 | — (read `AppTokens.of(context).mono`) | code blocks, tool output, ids |
 
-Guardrail: no inline `fontSize:` in widgets except the mono terminal size. Use theme
-roles.
+Guardrail: no literal `fontSize:` in widgets. Use a `textTheme` role, or
+`AppTokens.mono` for code. Exempt: the terminal and the code editor, which
+size their own mono text; markdown headings, which scale from the body size.
+`test/style_lab_l1_test.dart` enforces this.
 
 ---
 
@@ -110,12 +138,24 @@ Expose as a `Spacing` const class. Guardrail: no raw pixel padding in widgets �
 
 ---
 
-## 5. Shape & elevation
+## 5. Shape, density & elevation
 
-- **Radius:** `chip/bubble = 8`, `card = 14`, `thumbnail = 8`. Token these as
-  `Radii.sm = 8`, `Radii.md = 14`.
-- **Elevation:** near-zero. AppBar `0` (scrolledUnder `2`), Card `0`. Use borders
-  (`outlineVariant`) and surface tints, not shadows.
+- **Radius:** two, read from `AppTokens.of(context)` so a theme swap reaches
+  every widget: `radiusSm` (chips, bubbles, code blocks, pills, thumbnails,
+  buttons, session tabs) and `radiusMd` (cards, avatars, inputs, dialogs).
+
+  | | Phone | Desktop | Classic |
+  |---|---|---|---|
+  | `radiusSm` | 6 | 4 | 8 |
+  | `radiusMd` | 10 | 6 | 14 |
+
+  `Radii.sm/md` in `spacing.dart` are the classic values only; widgets don't
+  read them. Bars, gauges and stadium/circle shapes keep their own geometry.
+- **Density:** phone `VisualDensity.compact`, padded (48 dp) tap targets;
+  desktop `VisualDensity(-3, -3)`, shrink-wrapped targets (mouse), 48 px app bar.
+  The form factor follows the platform (`AppTheme.formFactor`).
+- **Elevation:** zero. AppBar `0` with a hairline bottom border, Card `0` with
+  an `outlineVariant` hairline on `surface`. Use borders, not shadows.
 - **Icons:** 20–24 (app-bar actions), 16–18 (chips/badges). Prefer `_outlined`
   variants.
 
@@ -123,8 +163,8 @@ Expose as a `Spacing` const class. Guardrail: no raw pixel padding in widgets �
 
 ## 6. Components (canonical patterns)
 
-- **Chat bubbles** — user: right, `primaryContainer`, `Radii.sm`. Assistant: left,
-  `surfaceContainerHighest`, `Radii.sm`. `md` padding, `xs` vertical margin.
+- **Chat bubbles** — user: right, `primaryContainer`, `radiusSm`. Assistant: left,
+  `surfaceContainerHighest`, `radiusSm`. `md` padding, `xs` vertical margin.
 - **Permission card** — `tertiaryContainer`, icon + title + description + actions.
 - **Question card** — `secondaryContainer`, `FilterChip`s for multi-select.
 - **Status banner** — colored by §2 connection tokens; `sm` vertical / `md`
@@ -135,7 +175,7 @@ Expose as a `Spacing` const class. Guardrail: no raw pixel padding in widgets �
   (`titleMedium`) + metadata (`bodySmall`), live-session badge on icon.
 - **Session row** — `ListTile`, compact density, tags as `FilterChip`s below title.
 
-Lists use `VisualDensity.compact`; inputs use `isDense: true`. Keep it.
+Lists take the theme density (§5); inputs use `isDense: true`. Keep it.
 
 ---
 
@@ -144,20 +184,24 @@ Lists use `VisualDensity.compact`; inputs use `isDense: true`. Keep it.
 | DESIGN.md | Flutter home |
 |-----------|--------------|
 | Motion tokens | `core/spacing.dart` → `Motion` const class |
-| Color roles | `ColorScheme.fromSeed` in `core/theme.dart` |
-| Connection tokens | new `AppColors extends ThemeExtension` in `core/theme.dart` |
-| Type roles | `TextTheme` in `core/theme.dart`; mono font in `pubspec.yaml` |
-| Spacing | new `core/spacing.dart` → `Spacing` const class |
-| Radii | new `core/spacing.dart` → `Radii` const class |
+| Color roles | `ColorScheme.fromSeed` (+ neutral surfaces) in `core/theme.dart` |
+| Connection tokens | `AppColors extends ThemeExtension` in `core/theme.dart` |
+| Status roles, 5 type styles, radii | `AppTokens extends ThemeExtension` in `core/theme.dart` |
+| Type roles | `TextTheme` in `core/theme.dart` (`AppTokens.apply`); mono font in `pubspec.yaml` |
+| Density, form factor | `AppTheme.quiet(brightness, formFactor)` in `core/theme.dart` |
+| Spacing | `core/spacing.dart` → `Spacing` const class |
+| Radii | `AppTokens.radiusSm/radiusMd` (classic values: `Radii` in `core/spacing.dart`) |
 | Component patterns | themed widgets in `features/*/presentation/` |
 
 ---
 
 ## 8. Guardrails (agent must obey)
 
-1. No hardcoded hex in widgets — `colorScheme` or `AppColors` only.
-2. No raw pixel padding/radius — `Spacing.*` / `Radii.*` only.
-3. No inline `fontSize:` except the mono terminal size — use `TextTheme` roles.
+1. No hardcoded hex or `Colors.*` in widgets (`Colors.transparent` aside) —
+   `colorScheme`, `AppColors` or `AppTokens` only.
+2. No raw pixel padding/radius — `Spacing.*` / `AppTokens.radiusSm/Md` only.
+3. No literal `fontSize:` — use `TextTheme` roles or `AppTokens.mono`
+   (terminal and code editor exempt).
 4. Never the bare `'monospace'` string — use the bundled mono family.
 5. Connection state is shown only via §2 tokens.
 6. Elevation stays near-zero; use borders/tints, not shadows.

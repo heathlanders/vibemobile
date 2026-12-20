@@ -14,7 +14,8 @@ abstract final class Spacing {
   static const EdgeInsets pageH = EdgeInsets.symmetric(horizontal: lg);
 }
 
-/// Corner radii.
+/// Corner radii of the classic theme. Widgets read the live values from
+/// `AppTokens.of(context).radiusSm/radiusMd` so a theme swap reaches them.
 abstract final class Radii {
   static const double sm = 8; // chips, bubbles, thumbnails
   static const double md = 14; // cards

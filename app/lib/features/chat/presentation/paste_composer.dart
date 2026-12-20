@@ -119,7 +119,7 @@ class _CollapsibleTextState extends State<CollapsibleText> {
             padding: const EdgeInsets.only(top: Spacing.xs),
             child: Text(
               _open ? 'Show less' : (foldable ? 'Show $hidden more lines' : 'Show more'),
-              style: TextStyle(color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w600),
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(color: Theme.of(context).colorScheme.primary),
             ),
           ),
         ),

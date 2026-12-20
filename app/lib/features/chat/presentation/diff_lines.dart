@@ -20,7 +20,7 @@ class DiffLine extends StatelessWidget {
     Color? bg;
     Color? fg;
     if (line.startsWith('+')) {
-      bg = Colors.green.withValues(alpha: 0.12);
+      bg = AppTokens.of(context).success.withValues(alpha: 0.12);
     } else if (line.startsWith('-')) {
       bg = theme.colorScheme.error.withValues(alpha: 0.12);
     } else if (line.startsWith('@@') || line.startsWith('…') || line.startsWith(r'\')) {
