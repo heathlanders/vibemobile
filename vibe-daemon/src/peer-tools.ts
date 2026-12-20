@@ -19,7 +19,7 @@ import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import type { EngineSession, SessionMode } from "./engine.js";
 import { claimTask, completeTask, listTasksText } from "./tasks.js";
-import { frameTicketData, TERMINAL } from "./tickets.js";
+import { addEvent, frameTicketData, KEEP_NL_INVISIBLE, TERMINAL } from "./tickets.js";
 import { cancelRun, createRun, onStepCompleted, resetRunLimits, runStatus } from "./runs.js";
 
 export const PEER_SERVER = "vibe-peers";
@@ -178,8 +178,11 @@ export function resolveNote(d: PeerDeps, noteId: string): Result {
 
 // Tickets (proposal 75 G2). list_tickets is read-only and scoped to this session's project; the text
 // is Discord-sourced and returned framed as DATA. resolve_ticket only sets the "built, awaiting owner"
-// flag (tickets.built_at): never a state change, never an event to Discord, and refused in plan mode.
+// flag (tickets.built_at) with an optional evidence note (85): never a state change, never an event to
+// Discord, and refused in plan mode. The note is agent-written text: stored and shown as data only.
 const MAX_TICKETS_LISTED = 30;
+export const MAX_BUILT_NOTE_CHARS = 1000;
+const BUILT_STATES = ["approved", "in_progress", "ready_for_review"];
 const MAX_TICKET_SUMMARY_LISTED = 400;
 // Tickets the owner has not approved (proposed, in_review, needs_info) are never listed: unreviewed text stays out of sessions.
 const LISTED_STATES = ["approved", "in_progress", "ready_for_review"];
@@ -202,7 +205,7 @@ export function listTickets(d: PeerDeps, includeClosed = false): Result {
   return ok(frameTicketData(body, "ticket titles and summaries"));
 }
 
-export function resolveTicket(d: PeerDeps, number: number): Result {
+export function resolveTicket(d: PeerDeps, number: number, note?: string): Result {
   // Plan mode, or a mode that can't be told, is refused: only a session known to be non-plan may flag.
   const mode = d.getMode();
   if (mode === "plan" || !mode) return fail("resolve_ticket is disabled in plan mode");
@@ -214,9 +217,17 @@ export function resolveTicket(d: PeerDeps, number: number): Result {
     : undefined;
   // Unknown and other-project look identical, as for notes.
   if (!t) return fail("no such ticket in this project");
-  if (t.state !== "approved" && t.state !== "in_progress") return fail(`ticket #${number} is ${t.state}: only an approved or in-progress ticket can be flagged as built`);
-  if (t.built_at) return ok("Already flagged as built.");
-  d.db.prepare("UPDATE tickets SET built_at = ? WHERE id = ?").run(new Date((d.now ?? Date.now)()).toISOString(), t.id);
+  if (!BUILT_STATES.includes(t.state))
+    return fail(`ticket #${number} is ${t.state}: only an approved, in-progress or ready-for-review ticket can be flagged as built`);
+  // Zero-width, bidi and control characters go, as for ticket text: the note must read as it is.
+  const text = note?.replace(KEEP_NL_INVISIBLE, "").trim() || null;
+  if (text && text.length > MAX_BUILT_NOTE_CHARS) return fail(`note too long: at most ${MAX_BUILT_NOTE_CHARS} characters`);
+  // A second call replaces the note and refreshes built_at.
+  const at = new Date((d.now ?? Date.now)()).toISOString();
+  d.db.transaction(() => {
+    d.db.prepare("UPDATE tickets SET built_at = ?, built_note = ? WHERE id = ?").run(at, text, t.id);
+    addEvent(d.db, t.id, { kind: "built", author: d.selfId, text }, at);
+  })();
   logEvent(d.db, "ticket.resolve", null, `${d.selfId}:${t.id}`);
   return ok("Flagged as built. The owner will review it; the ticket's state is unchanged.");
 }
@@ -280,9 +291,12 @@ export function createPeerServer(d: PeerDeps) {
       ),
       tool(
         "resolve_ticket",
-        "Flag one of this project's approved or in-progress tickets as built, awaiting the owner's review, once the work is built and tested. It changes no state and posts nothing; the owner decides. Not available in plan mode.",
-        { number: z.number().int().describe("Ticket number from list_tickets") },
-        async (a) => asTool(resolveTicket(d, a.number)),
+        "Flag one of this project's approved, in-progress or ready-for-review tickets as built, awaiting the owner's review, once the work is built and tested. Add a short note with the evidence (what changed, how it was tested, the commit or PR). Calling it again replaces the note. It changes no state and posts nothing; the owner decides. Not available in plan mode.",
+        {
+          number: z.number().int().describe("Ticket number from list_tickets"),
+          note: z.string().optional().describe(`Evidence for the owner, at most ${MAX_BUILT_NOTE_CHARS} characters`),
+        },
+        async (a) => asTool(resolveTicket(d, a.number, a.note)),
       ),
       tool(
         "list_tasks",

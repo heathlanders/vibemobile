@@ -51,7 +51,7 @@ const count = (db: DB, t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t}
 
 test("owner routes need a device token", async () => {
   const { app } = await setup();
-  for (const [m, url] of [["POST", "/tickets/1/state"], ["POST", "/tickets/1/build"], ["POST", "/tickets/1/task"], ["POST", "/tickets/1/reply"], ["POST", "/tickets/1/priority"], ["POST", "/projects/p1/tickets"], ["POST", "/notes/x/promote"]]) {
+  for (const [m, url] of [["POST", "/tickets/1/state"], ["POST", "/tickets/1/build"], ["POST", "/tickets/1/task"], ["POST", "/tickets/1/reply"], ["POST", "/tickets/1/priority"], ["POST", "/projects/p1/tickets"], ["POST", "/notes/x/promote"], ["POST", "/tickets/1/built/clear"], ["POST", "/projects/p1/tickets/batch"]]) {
     assert.equal((await app.inject({ method: m as "POST", url })).statusCode, 401, url);
   }
 });
@@ -590,4 +590,257 @@ test("links: build sessions, the Task and its merge queue items come back on GET
   assert.deepEqual(links.merges.find((m: any) => m.id === "mq1"), { id: "mq1", state: "merged", target: "main", sha: "abc123", commits: ["abc123 fix the button"], updatedAt: now });
   assert.equal(links.related, null);
   stop();
+});
+
+// ---------------------------------------------------------------------------
+// Proposal 85: review and batch close
+
+const built = (db: DB, id: number, note: string | null = "evidence") =>
+  db.prepare("UPDATE tickets SET built_at = '2026-12-20T00:00:00.000Z', built_note = ? WHERE id = ?").run(note, id);
+const audit = (db: DB, kind: string) => db.prepare("SELECT detail FROM events WHERE kind = ? ORDER BY ts, rowid").all(kind).map((r: any) => r.detail);
+const lastEvent = (db: DB, id: number) => db.prepare("SELECT kind, author, text FROM ticket_events WHERE ticket_id = ? ORDER BY id DESC LIMIT 1").get(id) as any;
+
+test("85 close_built: 409 not_built without the flag, bad_transition from a wrong state, closes as built from approved/in_progress/ready_for_review", async () => {
+  const { db, post, events, stop } = await setup();
+  const a = mk(db);
+  to(db, a.id, "approved");
+  let r = await post(`/tickets/${a.id}/state`, { op: "close_built" });
+  assert.equal(r.statusCode, 409);
+  assert.equal(r.json().error, "not_built");
+  assert.equal(row(db, a.id).state, "approved");
+  assert.equal(events.length, 0);
+  const p = mk(db); // proposed, flagged anyway: still a wrong state
+  built(db, p.id);
+  r = await post(`/tickets/${p.id}/state`, { op: "close_built" });
+  assert.equal(r.statusCode, 409);
+  assert.equal(r.json().error, "bad_transition");
+  const ip = mk(db), rr = mk(db);
+  to(db, ip.id, "approved", "in_progress");
+  to(db, rr.id, "approved", "in_progress", "ready_for_review");
+  for (const t of [a, ip, rr]) {
+    built(db, t.id);
+    r = await post(`/tickets/${t.id}/state`, { op: "close_built" });
+    assert.equal(r.statusCode, 200);
+    assert.equal(r.json().state, "done_confirmed");
+    assert.equal(row(db, t.id).built_at, null);
+    assert.equal(row(db, t.id).built_note, null);
+    assert.deepEqual(lastEvent(db, t.id), { kind: "state", author: "owner-app", text: "close_built" });
+  }
+  assert.deepEqual(events, [a, ip, rr].map((t) => ({ event: "ticket.state", guild: G, number: t.number, state: "done_confirmed", actor: "owner-app" })));
+  assert.deepEqual(audit(db, "ticket.state"), [`${a.id}:close_built`, `${ip.id}:close_built`, `${rr.id}:close_built`]);
+  // owner only: a collaborator over the socket path is forbidden
+  const c = mk(db);
+  to(db, c.id, "approved");
+  built(db, c.id);
+  assert.deepEqual(changeState(db, row(db, c.id), "close_built", "collaborator", COL), { ok: false, error: "forbidden" });
+  stop();
+});
+
+test("85 ready_for_review: also from approved (owner only)", async () => {
+  const { db, post, events, stop } = await setup();
+  const t = mk(db);
+  to(db, t.id, "approved");
+  const r = await post(`/tickets/${t.id}/state`, { op: "ready_for_review" });
+  assert.equal(r.statusCode, 200);
+  assert.equal(row(db, t.id).state, "ready_for_review");
+  assert.deepEqual(events, [{ event: "ticket.state", guild: G, number: t.number, state: "ready_for_review", actor: "owner-app" }]);
+  const u = mk(db);
+  to(db, u.id, "approved");
+  assert.deepEqual(changeState(db, row(db, u.id), "ready_for_review", "collaborator", COL), { ok: false, error: "forbidden" });
+  stop();
+});
+
+test("85 built/clear: 404, 409 not_built, clears flag and note only, event built_cleared, audit, no Discord", async () => {
+  const { db, post, events, stop } = await setup();
+  assert.equal((await post("/tickets/999/built/clear")).statusCode, 404);
+  const t = mk(db);
+  to(db, t.id, "approved", "in_progress");
+  let r = await post(`/tickets/${t.id}/built/clear`);
+  assert.equal(r.statusCode, 409);
+  assert.equal(r.json().error, "not_built");
+  built(db, t.id, "it works");
+  r = await post(`/tickets/${t.id}/built/clear`);
+  assert.equal(r.statusCode, 200);
+  assert.deepEqual(r.json(), { ok: true });
+  const after = row(db, t.id);
+  assert.equal(after.state, "in_progress");
+  assert.equal(after.built_at, null);
+  assert.equal(after.built_note, null);
+  assert.deepEqual(lastEvent(db, t.id), { kind: "built_cleared", author: "owner-app", text: null });
+  assert.deepEqual(audit(db, "ticket.built_clear"), [`${t.id}`]);
+  assert.equal(events.length, 0);
+  stop();
+});
+
+test("85 note cleared on state change and on merge", async () => {
+  const { db, post, stop } = await setup();
+  const a = mk(db), b = mk(db), c = mk(db);
+  to(db, a.id, "approved", "in_progress");
+  built(db, a.id, "note A");
+  assert.equal((await post(`/tickets/${a.id}/state`, { op: "ready_for_review" })).statusCode, 200);
+  assert.equal(row(db, a.id).built_at, null);
+  assert.equal(row(db, a.id).built_note, null);
+  to(db, b.id, "approved");
+  to(db, c.id, "approved");
+  built(db, b.id, "note B");
+  assert.equal(mergeTickets(db, "p1", b.number, c.number, OWN).ok, true);
+  assert.equal(row(db, b.id).built_at, null);
+  assert.equal(row(db, b.id).built_note, null);
+  stop();
+});
+
+test("85 batch: 400 bad body, 404 unknown project", async () => {
+  const { db, post, stop } = await setup();
+  const t = mk(db);
+  for (const body of [
+    undefined, {}, { action: "nope", ids: [t.id] }, { action: "close" }, { action: "close", ids: [] }, { action: "close", ids: "1" },
+    { action: "close", ids: [t.id, t.id] }, { action: "close", ids: [1.5] }, { action: "close", ids: [0] }, { action: "close", ids: ["1"] },
+    { action: "close", ids: Array.from({ length: 101 }, (_, i) => i + 1) },
+  ]) assert.equal((await post("/projects/p1/tickets/batch", body)).statusCode, 400, JSON.stringify(body)?.slice(0, 60));
+  assert.equal((await post("/projects/nope/tickets/batch", { action: "close", ids: [t.id] })).statusCode, 404);
+  assert.equal((await post("/projects/p1/tickets/batch", { action: "close", ids: Array.from({ length: 100 }, (_, i) => i + 1) })).statusCode, 200);
+  stop();
+});
+
+test("85 batch close: mixed projects and states, partial failure in request order, one Discord event per success, audits", async () => {
+  const { db, post, events, stop } = await setup();
+  const builtApproved = mk(db), rrUnbuilt = mk(db), approvedUnbuilt = mk(db), proposedBuilt = mk(db), ipBuilt = mk(db);
+  const other = mk(db, { projectId: "p2", guildId: null, author: null });
+  to(db, builtApproved.id, "approved");
+  to(db, rrUnbuilt.id, "approved", "in_progress", "ready_for_review");
+  to(db, approvedUnbuilt.id, "approved");
+  to(db, ipBuilt.id, "approved", "in_progress");
+  to(db, other.id, "approved");
+  for (const t of [builtApproved, proposedBuilt, ipBuilt, other]) built(db, t.id);
+  const ids = [approvedUnbuilt.id, builtApproved.id, other.id, 9999, rrUnbuilt.id, proposedBuilt.id, ipBuilt.id];
+  const r = await post("/projects/p1/tickets/batch", { action: "close", ids });
+  assert.equal(r.statusCode, 200);
+  assert.deepEqual(r.json().results, [
+    { id: approvedUnbuilt.id, ok: false, error: "not_built" },
+    { id: builtApproved.id, ok: true, state: "done_confirmed" },
+    { id: other.id, ok: false, error: "not_found" },
+    { id: 9999, ok: false, error: "not_found" },
+    { id: rrUnbuilt.id, ok: true, state: "done_confirmed" },
+    { id: proposedBuilt.id, ok: false, error: "bad_transition" },
+    { id: ipBuilt.id, ok: true, state: "done_confirmed" },
+  ]);
+  // the other project's ticket is untouched
+  assert.equal(row(db, other.id).state, "approved");
+  assert.ok(row(db, other.id).built_at);
+  assert.equal(row(db, approvedUnbuilt.id).state, "approved");
+  // labels: confirmed in ready_for_review, close_built elsewhere
+  assert.equal(lastEvent(db, rrUnbuilt.id).text, "done_confirmed");
+  assert.equal(lastEvent(db, builtApproved.id).text, "close_built");
+  // Discord gets one ticket.state per success, as one by one
+  const st = events.filter((e) => e.event === "ticket.state");
+  assert.equal(st.length, 3);
+  assert.deepEqual(st.map((e: any) => e.number), [builtApproved.number, rrUnbuilt.number, ipBuilt.number]);
+  assert.ok(st.every((e: any) => e.state === "done_confirmed" && e.actor === "owner-app"));
+  assert.deepEqual(audit(db, "ticket.state"), [`${builtApproved.id}:close_built`, `${rrUnbuilt.id}:confirmed`, `${ipBuilt.id}:close_built`]);
+  assert.deepEqual(audit(db, "ticket.batch"), ["p1:close:3/7"]);
+  stop();
+});
+
+test("85 batch send_review and not_done", async () => {
+  const { db, post, events, stop } = await setup();
+  const a = mk(db), ip = mk(db), p = mk(db);
+  to(db, a.id, "approved");
+  to(db, ip.id, "approved", "in_progress");
+  built(db, ip.id);
+  let r = await post("/projects/p1/tickets/batch", { action: "send_review", ids: [a.id, p.id, ip.id] });
+  assert.deepEqual(r.json().results, [
+    { id: a.id, ok: true, state: "ready_for_review" },
+    { id: p.id, ok: false, error: "bad_transition" },
+    { id: ip.id, ok: true, state: "ready_for_review" },
+  ]);
+  assert.equal(row(db, ip.id).built_at, null); // a state change clears the flag
+  assert.equal(events.filter((e) => e.event === "ticket.state").length, 2);
+  // the reporter gets the 3-day auto-close as usual
+  assert.equal(row(db, a.id).state, "ready_for_review");
+
+  events.length = 0;
+  const b = mk(db), c = mk(db);
+  to(db, b.id, "approved");
+  to(db, c.id, "approved");
+  built(db, b.id, "evidence B");
+  r = await post("/projects/p1/tickets/batch", { action: "not_done", ids: [b.id, c.id] });
+  assert.deepEqual(r.json().results, [
+    { id: b.id, ok: true, state: "approved" },
+    { id: c.id, ok: false, error: "not_built" },
+  ]);
+  assert.equal(row(db, b.id).built_at, null);
+  assert.equal(row(db, b.id).built_note, null);
+  assert.equal(row(db, b.id).state, "approved");
+  assert.deepEqual(lastEvent(db, b.id), { kind: "built_cleared", author: "owner-app", text: null });
+  assert.equal(events.length, 0); // no Discord event for not_done
+  assert.deepEqual(audit(db, "ticket.built_clear"), [`${b.id}`]);
+  assert.deepEqual(audit(db, "ticket.batch"), ["p1:send_review:2/3", "p1:not_done:1/2"]);
+  stop();
+});
+
+test("85 resolve_ticket note: trimmed, stored, event built, replaced on a second call; >1000 refused; ready_for_review allowed", () => {
+  const { db, deps, setMode } = peers("auto");
+  let clock = Date.parse("2026-12-20T10:00:00.000Z");
+  deps.now = () => clock;
+  const t = mkp(db, "p1");
+  to(db, t.id, "approved");
+  const seen: unknown[] = [];
+  const on = (e: unknown) => seen.push(e);
+  discordEvents.on("event", on);
+  const inbox0 = count(db, "inbox");
+
+  assert.ok(resolveTicket(deps, t.number, "  tests pass: npm test green, commit abc123  ").ok);
+  let r = row(db, t.id);
+  assert.equal(r.state, "approved");
+  assert.equal(r.built_note, "tests pass: npm test green, commit abc123");
+  assert.equal(r.built_at, "2026-12-20T10:00:00.000Z");
+  assert.deepEqual(lastEvent(db, t.id), { kind: "built", author: "me", text: "tests pass: npm test green, commit abc123" });
+
+  assert.ok(resolveTicket(deps, t.number, "tests \u202eLIAF\u202c ok\u200b").ok); // bidi override + zero-width stripped
+  assert.equal(row(db, t.id).built_note, "tests LIAF ok");
+
+  clock += 60_000;
+  assert.ok(resolveTicket(deps, t.number, "second note").ok);
+  r = row(db, t.id);
+  assert.equal(r.built_note, "second note");
+  assert.equal(r.built_at, "2026-12-20T10:01:00.000Z");
+  assert.equal(count(db, "inbox"), inbox0); // no Inbox row either
+
+  clock += 60_000;
+  assert.ok(resolveTicket(deps, t.number).ok); // no note: replaced with null
+  assert.equal(row(db, t.id).built_note, null);
+  assert.deepEqual(lastEvent(db, t.id), { kind: "built", author: "me", text: null });
+  assert.ok(resolveTicket(deps, t.number, "   ").ok); // blank = no note
+  assert.equal(row(db, t.id).built_note, null);
+
+  const before = row(db, t.id);
+  const tooLong = resolveTicket(deps, t.number, "x".repeat(1001));
+  assert.ok(!tooLong.ok && /too long/.test(tooLong.error));
+  assert.deepEqual(row(db, t.id), before); // refused, not cut
+  assert.ok(resolveTicket(deps, t.number, ` ${"y".repeat(1000)} `).ok); // 1000 after trimming is fine
+  assert.equal(row(db, t.id).built_note.length, 1000);
+
+  to(db, t.id, "in_progress", "ready_for_review");
+  assert.ok(resolveTicket(deps, t.number, "rr note").ok);
+  assert.equal(row(db, t.id).state, "ready_for_review");
+  assert.equal(row(db, t.id).built_note, "rr note");
+  to(db, t.id, "confirmed");
+  assert.ok(!resolveTicket(deps, t.number, "late").ok); // closed: refused
+
+  // still refused in plan mode and across projects, note or not
+  const u = mkp(db, "p1");
+  to(db, u.id, "approved");
+  setMode("plan");
+  assert.ok(!resolveTicket(deps, u.number, "note").ok);
+  assert.equal(row(db, u.id).built_note, null);
+  setMode("auto");
+  const o1 = mkp(db, "p2"), o2 = mkp(db, "p2"), o3 = mkp(db, "p2");
+  for (const o of [o1, o2, o3]) to(db, o.id, "approved");
+  assert.equal(o3.number, 3); // p1 has no #3
+  assert.ok(!resolveTicket(deps, 3, "note").ok);
+  assert.equal(row(db, o3.id).built_at, null);
+  assert.equal(row(db, o3.id).built_note, null);
+
+  assert.deepEqual(seen, []); // never a Discord event
+  discordEvents.off("event", on);
 });

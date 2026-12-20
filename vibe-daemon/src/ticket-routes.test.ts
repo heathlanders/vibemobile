@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { openDb, type DB } from "./db.js";
 import { buildApp } from "./app.js";
 import { createPairingCode } from "./auth.js";
@@ -66,7 +67,7 @@ test("list: 404 project, open + 14-day window, rejected only on request, stillBr
   assert.equal(byTitle("Fix the button").stillBroken, false);
   assert.equal(byTitle("Fix the button").hasChannel, true);
   assert.equal(byTitle("sb").hasChannel, false);
-  assert.deepEqual(Object.keys(byTitle("sb")).sort(), ["createdAt", "hasChannel", "id", "mergedInto", "number", "priority", "state", "stillBroken", "title", "type", "updatedAt"]);
+  assert.deepEqual(Object.keys(byTitle("sb")).sort(), ["builtAt", "createdAt", "hasChannel", "id", "mergedInto", "number", "priority", "state", "stillBroken", "title", "type", "updatedAt"]);
   const all = (await get(app, auth, "/projects/p1/tickets?include=rejected")).json() as any[];
   assert.deepEqual(all.map((r) => r.title).sort(), ["Fix the button", "done", "rej", "sb"]);
   // back in progress after a later ready_for_review again: no longer stillBroken
@@ -88,8 +89,8 @@ test("counts: open and waiting per project", async () => {
   toState(db, e.id, "rejected"); // not open
   mk(db, { projectId: "p2", guildId: null, author: null });
   const rows = (await get(app, auth, "/tickets/counts")).json() as any[];
-  assert.deepEqual(rows.find((r) => r.projectId === "p1"), { projectId: "p1", open: 4, waiting: 3 });
-  assert.deepEqual(rows.find((r) => r.projectId === "p2"), { projectId: "p2", open: 1, waiting: 1 });
+  assert.deepEqual(rows.find((r) => r.projectId === "p1"), { projectId: "p1", open: 4, waiting: 3, built: 0 });
+  assert.deepEqual(rows.find((r) => r.projectId === "p2"), { projectId: "p2", open: 1, waiting: 1, built: 0 });
 });
 
 test("detail: 400/404, events newest-last with before cursor, attachment metadata", async () => {
@@ -393,4 +394,40 @@ test("stillBroken is stored on the ticket: a merge moving a newer still_broken e
   const c = ((await get(app, auth, "/tickets/counts")).json() as any[]).find((r) => r.projectId === "p1");
   assert.equal(c.waiting, 0);
   assert.ok((db.prepare("PRAGMA table_info(tickets)").all() as { name: string }[]).some((col) => col.name === "still_broken"));
+});
+
+test("85 read: list and search rows carry builtAt, detail builtNote, counts built per project (open only)", async () => {
+  const { app, auth, db } = await setup();
+  const a = mk(db, { title: "alpha built" }), b = mk(db, { title: "beta plain" }), c = mk(db, { title: "gamma closed" });
+  toState(db, a.id, "approved");
+  toState(db, b.id, "approved");
+  toState(db, c.id, "approved");
+  db.prepare("UPDATE tickets SET built_at = '2026-12-20T00:00:00.000Z', built_note = ? WHERE id IN (?, ?)").run("tests pass <b>hi</b>", a.id, c.id);
+  toState(db, c.id, "force_close"); // terminal: clears the flag anyway, and is not counted
+  db.prepare("UPDATE tickets SET built_at = '2026-12-20T00:00:00.000Z' WHERE id = ?").run(c.id); // stale flag on a closed row
+  const rows = (await get(app, auth, "/projects/p1/tickets")).json() as any[];
+  assert.equal(rows.find((r) => r.id === a.id).builtAt, "2026-12-20T00:00:00.000Z");
+  assert.equal(rows.find((r) => r.id === b.id).builtAt, null);
+  const hits = (await get(app, auth, "/tickets/search?q=alpha")).json() as any[];
+  assert.equal(hits[0].builtAt, "2026-12-20T00:00:00.000Z");
+  const d = (await get(app, auth, `/tickets/${a.id}`)).json().ticket;
+  assert.equal(d.builtAt, "2026-12-20T00:00:00.000Z");
+  assert.equal(d.builtNote, "tests pass <b>hi</b>"); // returned as stored data
+  assert.equal((await get(app, auth, `/tickets/${b.id}`)).json().ticket.builtNote, null);
+  const counts = (await get(app, auth, "/tickets/counts")).json() as any[];
+  assert.deepEqual(counts.find((r) => r.projectId === "p1"), { projectId: "p1", open: 2, waiting: 0, built: 1 });
+});
+
+test("85: built_note migration adds the column to an old tickets table", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vibe-85-mig-"));
+  const file = join(dir, "v.db");
+  const db = openDb(file);
+  db.close();
+  const raw = new Database(file);
+  raw.exec("ALTER TABLE tickets DROP COLUMN built_note");
+  raw.close();
+  const again = openDb(file);
+  assert.ok((again.prepare("PRAGMA table_info(tickets)").all() as { name: string }[]).some((col) => col.name === "built_note"));
+  again.close();
+  rmSync(dir, { recursive: true, force: true });
 });
