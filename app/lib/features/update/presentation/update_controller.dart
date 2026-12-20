@@ -5,6 +5,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../../core/app_log.dart';
 import '../../../core/providers.dart';
+import '../../../core/theme_controller.dart';
 import '../data/update_api.dart';
 import '../data/update_installer.dart';
 import '../domain/update_info.dart';
@@ -62,6 +63,7 @@ class UpdateController extends Notifier<UpdateState> {
 
   /// Launch/resume check, at most hourly. Silent on failure.
   Future<void> check({DateTime? now}) async {
+    if (ref.read(labBuildProvider)) return; // the lab never replaces the real app (proposal 84)
     final t = now ?? DateTime.now();
     if (_lastCheck != null && t.difference(_lastCheck!) < _every) return;
     _lastCheck = t;
@@ -75,6 +77,7 @@ class UpdateController extends Notifier<UpdateState> {
   /// Settings' "Check for updates": ignores the hourly limit, re-shows a
   /// dismissed banner, and returns a line for the user (errors included).
   Future<String> checkNow() async {
+    if (ref.read(labBuildProvider)) return 'Updates are off in the lab build';
     _lastCheck = DateTime.now();
     try {
       final info = await _fetch();
@@ -120,7 +123,7 @@ class UpdateController extends Notifier<UpdateState> {
     final info = state.info, platform = _platform;
     final f = platform == null ? null : info?.entryFor(platform);
     final creds = await ref.read(credsProvider.future);
-    if (f == null || creds == null || state.progress != null) return;
+    if (f == null || creds == null || state.progress != null || ref.read(labBuildProvider)) return;
     state = state.copyWith(progress: 0.0, error: null);
     final installer = UpdateInstaller(ref.read(updateApiProvider));
     void onProgress(double p) => state = state.copyWith(progress: p);

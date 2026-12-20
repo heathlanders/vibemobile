@@ -17,6 +17,10 @@ if (keystorePropertiesFile.exists()) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
+// Lab build (proposal 84): `flutter build apk --flavor lab`. The flavor exists only when a
+// Lab task is requested, so the default/release build keeps no flavors and stays unchanged.
+val labBuild = gradle.startParameter.taskNames.any { it.contains("Lab") }
+
 android {
     namespace = "com.vibemobile.vibemobile"
     compileSdk = flutter.compileSdkVersion
@@ -66,6 +70,24 @@ android {
             }
         }
     }
+
+    if (labBuild) {
+        flavorDimensions += "track"
+        productFlavors {
+            create("lab") {
+                dimension = "track"
+                // Installs beside the real app; name comes from src/lab/AndroidManifest.xml.
+                applicationIdSuffix = ".lab"
+                signingConfig = signingConfigs.getByName("debug")
+            }
+        }
+    }
+}
+
+// No Firebase app is registered for the .lab id, so the lab skips google-services
+// (push init fails soft; see docs/style-lab/LAB.md).
+tasks.configureEach {
+    if (labBuild && name.contains("GoogleServices") && name.contains("Lab")) enabled = false
 }
 
 flutter {
