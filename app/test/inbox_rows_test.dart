@@ -1,5 +1,5 @@
 // Inbox rows (proposal 79 U1b): each Needs-you kind reads without opening its target —
-// title on line 1, project chip + kind + the daemon's context on line 2 — and its primary
+// title on line 1, project + kind + the daemon's context on line 2 — and its primary
 // action runs in place. Target text is untrusted: plain text, cleaned.
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -23,8 +23,7 @@ void main() {
     ]);
     final text = rowText(tester, 't');
     expect(text.first, 'Login fails on iOS');
-    expect(text, contains('demo-app'));
-    expect(text, contains('New ticket · #23 · bug · Discord user …0002 · After the 2.1 update the button does nothing · urgent'));
+    expect(text, contains('demo-app · New ticket · #23 · bug · Discord user …0002 · After the 2.1 update the button does nothing · urgent'));
     expect(find.textContaining('200000000000000002'), findsNothing);
     await tester.tap(find.text('Approve'));
     await settleInbox(tester);
@@ -38,7 +37,7 @@ void main() {
     await pumpInboxView(tester, actions: actions, rows: [
       ibJson('m', kind: 'merge_ready', targetKind: 'merge', targetId: 'mq_1', title: 'Fix pager', context: 'vibe/s_1 → main · 2 files +84 −3 · tests passed', count: 2),
     ]);
-    expect(rowText(tester, 'm'), containsAll(['Fix pager', 'Ready to merge · vibe/s_1 → main · 2 files +84 −3 · tests passed', ' ×2']));
+    expect(rowText(tester, 'm'), containsAll(['Fix pager', 'demo-app · Ready to merge · vibe/s_1 → main · 2 files +84 −3 · tests passed', ' ×2']));
     await tester.tap(find.text('Merge'));
     await tester.pumpAndSettle();
     expect(find.text('Merge into main?'), findsOneWidget);
@@ -61,15 +60,15 @@ void main() {
       ibJson('r', kind: 'run_stalled', targetKind: 'run', targetId: 'r_1', title: 'Nightly', context: 'running · T1 · waiting for capacity'),
       ibJson('v', kind: 'verify_failed', targetKind: 'task', targetId: 'k_1', title: 'Fix pager', context: 'T1 · tests still red'),
     ]);
-    expect(rowText(tester, 'r'), containsAll(['Nightly', 'Stalled · running · T1 · waiting for capacity']));
-    expect(rowText(tester, 'v'), containsAll(['Fix pager', 'Verify failed · T1 · tests still red']));
+    expect(rowText(tester, 'r'), containsAll(['Nightly', 'demo-app · Stalled · running · T1 · waiting for capacity']));
+    expect(rowText(tester, 'v'), containsAll(['Fix pager', 'demo-app · Verify failed · T1 · tests still red']));
   });
 
   testWidgets('budget pause: spent / cap; Raise asks for a higher cap, then clears the row', (tester) async {
     final h = await pumpInboxView(tester, rows: [
       ibJson('b', kind: 'budget_paused', targetKind: 'task', targetId: 'k_1', title: 'Fix pager', context: r'$4.80 / $5.00'),
     ]);
-    expect(rowText(tester, 'b'), containsAll(['Fix pager', r'Budget paused · $4.80 / $5.00']));
+    expect(rowText(tester, 'b'), containsAll(['Fix pager', r'demo-app · Budget paused · $4.80 / $5.00']));
     await tester.tap(find.text('Raise'));
     await tester.pumpAndSettle();
     expect(find.text('10.00'), findsOneWidget); // double the cap, prefilled
@@ -86,7 +85,7 @@ void main() {
 
   testWidgets('session permission: the tool on line 2; Allow and Deny answer in place', (tester) async {
     final h = await pumpInboxView(tester, rows: [ibJson('p', kind: 'permission', targetId: 's_1', title: 'Release prep', context: 'Bash')]);
-    expect(rowText(tester, 'p'), containsAll(['Release prep', 'Approval · Bash']));
+    expect(rowText(tester, 'p'), containsAll(['Release prep', 'demo-app · Approval · Bash']));
     await tester.tap(find.text('Allow'));
     await settleInbox(tester);
     h.actions.permissionWaiting = false;
@@ -98,7 +97,7 @@ void main() {
 
   testWidgets('session question: the question on line 2; Answer opens the session', (tester) async {
     final h = await pumpInboxView(tester, rows: [ibJson('q', kind: 'question', targetId: 's_2', title: 'Asker', context: 'Which branch?')]);
-    expect(rowText(tester, 'q'), containsAll(['Asker', 'Question · Which branch?']));
+    expect(rowText(tester, 'q'), containsAll(['Asker', 'demo-app · Question · Which branch?']));
     await tester.tap(find.text('Answer'));
     await settleInbox(tester);
     expect(h.opened, ['item q']);
@@ -112,7 +111,7 @@ void main() {
     ]);
     final text = rowText(tester, 'x');
     expect(text.first, '**Bold** [link](https://evil.example)');
-    expect(text, contains('Still broken · #5 · bug · You · line one line two'));
+    expect(text, contains('demo-app · Still broken · #5 · bug · You · line one line two'));
   });
 
   testWidgets('a live frame without title falls back to the kind phrase', (tester) async {

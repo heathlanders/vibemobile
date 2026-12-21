@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/spacing.dart';
-import '../../../core/theme.dart';
 import '../domain/inbox_item.dart';
 
 /// What a row or peek shows, worked out once by the view.
@@ -10,12 +9,17 @@ class InboxRowData {
   final InboxItem item;
   final String title;
 
-  /// The project's name; null for a row with no project (no chip).
+  /// The project's name; null for a row with no project.
   final String? project;
   final String age;
 
-  /// Line 2 after the chip: what kind of attention, then the daemon's context.
-  String get line2 => [inboxKindShort(item.kind), if (inboxContextText(item).isNotEmpty) inboxContextText(item)].join(' · ');
+  /// Line 2: the project as quiet text (unless [withProject] is false), what kind of
+  /// attention, then the daemon's context.
+  String line2({bool withProject = true}) => [
+        if (withProject && project != null) project!,
+        inboxKindShort(item.kind),
+        if (inboxContextText(item).isNotEmpty) inboxContextText(item),
+      ].join(' · ');
 }
 
 /// The inline buttons of a row's primary action (proposal 79 U1b): Allow and Deny, Answer,
@@ -23,15 +27,16 @@ class InboxRowData {
 List<Widget> inboxPrimaryButtons(InboxItem item, void Function(InboxPrimary p, {bool allow}) onPrimary) {
   final p = inboxPrimaryOf(item);
   if (p == null) return const [];
-  const dense = VisualDensity.compact;
+  // Tight padding keeps Allow and Deny side by side on a phone row.
+  const dense = ButtonStyle(visualDensity: VisualDensity.compact, padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: Spacing.md)));
   return switch (p) {
     InboxPrimary.allow => [
-        FilledButton.tonal(style: const ButtonStyle(visualDensity: dense), onPressed: () => onPrimary(p, allow: true), child: const Text('Allow')),
-        OutlinedButton(style: const ButtonStyle(visualDensity: dense), onPressed: () => onPrimary(p, allow: false), child: const Text('Deny')),
+        FilledButton.tonal(style: dense, onPressed: () => onPrimary(p, allow: true), child: const Text('Allow')),
+        OutlinedButton(style: dense, onPressed: () => onPrimary(p, allow: false), child: const Text('Deny')),
       ],
     _ => [
         FilledButton.tonal(
-          style: const ButtonStyle(visualDensity: dense),
+          style: dense,
           onPressed: () => onPrimary(p),
           child: Text(switch (p) {
             InboxPrimary.answer => 'Answer',
@@ -46,8 +51,9 @@ List<Widget> inboxPrimaryButtons(InboxItem item, void Function(InboxPrimary p, {
 
 enum InboxMenu { open, done, hour, tomorrow }
 
-/// One Inbox row: icon + title, then project chip, kind and context, age and stack count;
-/// a Needs-you row adds its primary action. All target text is plain [Text].
+/// One Inbox row: icon + title, then project, kind and context as one quiet line, age and
+/// stack count; a Needs-you row adds its primary action on one line (proposal 84 L3: no
+/// pills). All target text is plain [Text].
 class InboxRow extends StatelessWidget {
   const InboxRow({
     super.key,
@@ -57,6 +63,7 @@ class InboxRow extends StatelessWidget {
     required this.onPrimary,
     this.selected = false,
     this.dimmed = false,
+    this.showProject = true,
   });
   final InboxRowData data;
   final VoidCallback onTap;
@@ -66,6 +73,9 @@ class InboxRow extends StatelessWidget {
   final void Function(InboxPrimary p, {bool allow})? onPrimary;
   final bool selected;
   final bool dimmed;
+
+  /// False when the Inbox is filtered to one project: the filter already names it.
+  final bool showProject;
 
   @override
   Widget build(BuildContext context) {
@@ -102,17 +112,15 @@ class InboxRow extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Row(children: [
-                      if (data.project != null) ...[
-                        ProjectChip(data.project!),
-                        const SizedBox(width: Spacing.xs),
-                      ],
-                      Expanded(child: Text(data.line2, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: muted))),
+                      Expanded(child: Text(data.line2(withProject: showProject), maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: muted))),
                       if (item.count > 1) Text(' ×${item.count}', style: theme.textTheme.bodySmall?.copyWith(color: muted)),
                     ]),
                     if (buttons.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(top: Spacing.xs),
-                        child: Wrap(spacing: Spacing.sm, runSpacing: Spacing.xs, children: buttons),
+                        child: Row(children: [
+                          for (final (n, b) in buttons.indexed) ...[if (n > 0) const SizedBox(width: Spacing.sm), Flexible(child: b)],
+                        ]),
                       ),
                   ],
                 ),
@@ -137,24 +145,6 @@ class InboxRow extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-class ProjectChip extends StatelessWidget {
-  const ProjectChip(this.name, {super.key});
-  final String name;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 120),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-        decoration: BoxDecoration(color: theme.colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm)),
-        child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelSmall),
       ),
     );
   }

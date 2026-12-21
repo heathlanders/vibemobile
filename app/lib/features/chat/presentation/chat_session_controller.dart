@@ -369,6 +369,7 @@ class ChatSessionController extends ChangeNotifier with WidgetsBindingObserver {
           if (m.role == ChatRole.tool && m.toolUseId == id) {
             m.toolResult = f['content'] as String? ?? '';
             m.toolResultIsError = f['isError'] as bool? ?? false;
+            m.resultAt = DateTime.now();
             m.images = ((f['images'] as List?) ?? const []).cast<String>();
             break;
           }

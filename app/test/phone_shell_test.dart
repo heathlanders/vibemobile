@@ -166,10 +166,10 @@ void main() {
     await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('Inbox')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Needs you · 2'), findsOneWidget);
-    expect(find.text('In review · 1'), findsOneWidget);
+    expect(find.text('Done · 1'), findsOneWidget);
     expect(find.text('Merge ready to approve'), findsOneWidget);
-    expect(find.textContaining('Working · '), findsOneWidget);
-    expect(find.text('docs-site'), findsWidgets); // the merge row's project chip
+    expect(find.textContaining('Running · '), findsOneWidget);
+    expect(find.textContaining('docs-site · '), findsWidgets); // the merge row's project, as text
     expect(find.descendant(of: find.byKey(const ValueKey('inbox-i1')), matching: find.text('Login flow')), findsOneWidget);
     expect(find.text('New chat'), findsNothing);
 

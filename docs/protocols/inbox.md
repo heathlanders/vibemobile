@@ -310,11 +310,11 @@ check.
   platform returns only the button's arguments). The old chat-driven desktop toasts are
   gone; the chat's in-memory attention flag still outlines a workspace tab. On the
   phone, see foreground prompt notes above; a backgrounded phone gets the push alone.
-- **Inbox screen:** replaces Live. Sections by state (proposal 79 U1b): **Needs you**,
-  **In review**, **FYI**, **Working**, then the snoozed rows behind a count; or the same
-  rows by project. Desktop badge counts unread Inbox rows.
+- **Inbox screen:** replaces Live. Groups by state (proposals 79 U1b, 84 L3): **Needs you**,
+  **Running**, **Done** (In review, then FYI), then the snoozed rows behind a count; or the
+  same rows by project. Desktop badge counts unread Inbox rows.
 
-### Inbox screen details (app, steps A2 and 79 U1b)
+### Inbox screen details (app, steps A2, 79 U1b and 84 L3)
 
 - **Connection.** Started once the app is paired (the app root), stopped on sign-out.
   The client opens `/events`, buffers frames, fetches `GET /inbox?state=open`, applies
@@ -338,30 +338,38 @@ check.
   result. If the plugin fails to start, the lifecycle path is used. The phone keeps the
   lifecycle path.
 - **Sections.** From the row's `section` (computed from `kind` when absent, like
-  `sectionOf`). Labels reuse the Runs lanes (`Lane` in the app): **Needs you** (permissions
-  first, then the oldest `createdAt` first; empty shows "Nothing needs you"), **In review**
-  (newest first, folds), **FYI** (newest first, collapsed; **Clear all** sends `done` for
-  each FYI row shown, there is no bulk route), **Working** (one line, "N sessions, M runs",
-  from the app's live sessions and `GET /runs` with state `running`; expands to the list),
-  **Snoozed · N** (expands to the snoozed rows, which only open their target).
-- **Filters.** By state / By project toggle; a project filter (multi-select, "General" =
-  no project) and a section filter. Nothing is saved.
+  `sectionOf`), shown in three groups (84 L3): **Needs you** (permissions first, then the
+  oldest `createdAt` first; empty shows "Nothing needs you"); **Running** (one line,
+  "N sessions, M runs", from the app's live sessions and `GET /runs` with state `running`;
+  expands to the list); **Done** (the In review rows newest first, then the FYI rows newest
+  first; collapsed; **Clear all** sends `done` for each Done row shown, there is no bulk
+  route); then **Snoozed · N** (expands to the snoozed rows, which only open their target).
+  The section labels (Needs you, In review, FYI) reuse the Runs lanes and name the section
+  filter.
+- **Filters.** One header row: a project filter on the left (multi-select, "General" = no
+  project) and a **View options** menu on the right with By state / By project and the
+  section filter (All sections, Needs you, In review, FYI; a set filter shows its name next
+  to the menu and opens Done). Nothing is saved.
 - **Row text.** Line 1: kind icon and `title` (a live chat title wins for a session; empty
-  `title` falls back to the session's title, else the kind's phrase). Line 2: project chip,
-  a short kind label, then `context` (a ticket author that is a Discord id shows as
+  `title` falls back to the session's title, else the kind's phrase). Line 2: the project
+  as plain text (no pill; left out when the Inbox is filtered to that one project), a short
+  kind label, then `context` (a ticket author that is a Discord id shows as
   "Discord user …1234", `owner` as "You"), then `×N` when `count` is above 1. Age as `now`,
   `5m`, `3h`, `2d`. Unread rows are bold with a red icon. `title` and `context` are
   untrusted: invisible and bidi characters and newlines are stripped, and they render as
   plain text only.
-- **Primary action** (Needs-you rows, inline and in the peek), each through the target's
+- **Primary action** (Needs-you rows, inline on one line (Allow and Deny side by side) and
+  in the peek), each through the target's
   own route: `permission` Allow / Deny (the session's first waiting request, from
   `/pending`); `question` Answer (opens the session); `ticket_awaiting_approval` Approve
   (`POST /tickets/:id/state` `approved`); `merge_ready` Merge (fetches the project's merge
   queue, confirms the tested commit, then approves that sha); `budget_paused` Raise (asks
   for a cap above the current one, `POST /governor/budget`, then marks the row done, since
   the daemon does not resolve it on a raise).
-- **Phone.** One column. Swipe right = Done, left = Snooze 1 hour (the row leaves at once
-  and returns if the call fails). Tap = `read` and a bottom-sheet peek with the full
+- **Phone.** One column. Swipe right = Done, left = Snooze 1 hour. The row leaves at once
+  and a snackbar offers **Undo**; there is no un-done or un-snooze route, so the call is sent
+  only when the snackbar closes without Undo (a newer swipe closes it at once). A failed call
+  brings the row back with a snackbar. Tap = `read` and a bottom-sheet peek with the full
   context and every action (primary, Open, Done, Snooze 1 hour, Until tomorrow).
 - **Desktop** (840 px and wider). List left, the selected row's peek right. J / K move
   the selection, E done, H snooze 1 hour (both select the next row), Enter opens, Space

@@ -1,5 +1,5 @@
-// Inbox triage (proposal 79 U1b): on the phone swipe right = Done, left = Snooze and a tap
-// peeks; on the desktop list + detail with J/K move, E done, H snooze, Enter open, Space peek.
+// Inbox triage (proposals 79 U1b, 84 L3): on the phone swipe right = Done, left = Snooze
+// (sent when the Undo snackbar closes) and a tap peeks; on the desktop list + detail with J/K move, E done, H snooze, Enter open, Space peek.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,12 +16,21 @@ void main() {
         ibJson('c', kind: 'system_alert', targetKind: 'system', targetId: 'system', project: null, title: 'Third', updated: t0.add(const Duration(minutes: 2))),
       ];
 
+  /// Let the Undo snackbar time out, then the call land.
+  Future<void> undoTimesOut(WidgetTester tester) async {
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await settleInbox(tester);
+  }
+
   group('phone', () {
     testWidgets('swipe right marks Done', (tester) async {
       final h = await pumpInboxView(tester, rows: rows());
       await tester.drag(find.text('First'), const Offset(300, 0));
       await tester.pumpAndSettle();
       await settleInbox(tester);
+      expect(h.api.calls, isEmpty); // held while Undo is offered
+      await undoTimesOut(tester);
       expect(h.api.calls, ['done a']);
       expect(find.text('First'), findsNothing);
       expect(h.container.read(inboxProvider).items.map((i) => i.id), unorderedEquals(['b', 'c']));
@@ -31,7 +40,7 @@ void main() {
       final h = await pumpInboxView(tester, rows: rows());
       await tester.drag(find.text('Second'), const Offset(-300, 0));
       await tester.pumpAndSettle();
-      await settleInbox(tester);
+      await undoTimesOut(tester);
       expect(h.api.calls, ['snooze b']);
       expect(find.text('Second'), findsNothing);
     });
@@ -41,7 +50,7 @@ void main() {
       h.api.actionError = Exception('down');
       await tester.drag(find.text('First'), const Offset(300, 0));
       await tester.pumpAndSettle();
-      await settleInbox(tester);
+      await undoTimesOut(tester);
       expect(find.text('First'), findsOneWidget);
       expect(find.text('Could not update the inbox. Try again.'), findsOneWidget);
     });
