@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { openDb } from "./db.js";
-import { accountProblem, blockedKeySource, checkAccount, guardQuery, guardedOneShot, API_KEY_ALERT_TARGET } from "./subscription-guard.js";
+import { accountProblem, blockedKeySource, checkAccount, guardQuery, guardedOneShot, API_KEY_ALERT_TARGET, PROCESS_DIED } from "./subscription-guard.js";
 import { refineTitle } from "./titler.js";
 import { improvePrompt } from "./prompt-improve.js";
 import { reviewerOptions } from "./verify.js";
@@ -150,6 +150,14 @@ test("checkAccount: fakes without accountInfo pass; the real SDK without it, or 
   assert.equal(await checkAccount({ accountInfo: async () => SUB }, true), null);
 });
 
+test("checkAccount: the CLI process dying is PROCESS_DIED, not an account finding", async () => {
+  for (const msg of ["Claude Code process terminated by signal SIGTERM", "Claude Code process exited with code 143"]) {
+    assert.equal(await checkAccount({ accountInfo: async () => { throw new Error(msg); } }, true), PROCESS_DIED);
+  }
+  // Anything else still fails closed.
+  assert.equal(await checkAccount({ accountInfo: async () => { throw new Error("ProcessTransport is not ready for writing"); } }, true), "account unknown");
+});
+
 // A one-shot fake shaped like the real SDK: accountInfo() at startup, then it reads the prompt stream.
 function realShaped(account: unknown, source: string | null = "none") {
   const seen = { pulled: [] as any[], options: null as any };
@@ -206,6 +214,24 @@ test("guardedOneShot: a timeout during the account check is not reported as a fi
   await assert.rejects(async () => {
     for await (const _ of guardedOneShot(fn, { prompt: "x", options: { abortController: ac } }, db, "t:1", true));
   }, /aborted/);
+  assert.deepEqual(audits(db), []);
+  assert.equal(alerts(db).length, 0);
+});
+
+test("guardedOneShot: the CLI dying during the account check throws, sends nothing, reports no finding", async () => {
+  const db = seedDb();
+  const seen = { pulled: 0 };
+  const fn = (p: { prompt: any }) =>
+    Object.assign(
+      (async function* () { for await (const _ of p.prompt) seen.pulled++; })(),
+      { accountInfo: async () => { throw new Error("Claude Code process terminated by signal SIGTERM"); } },
+    );
+  let blocked = 0;
+  await assert.rejects(async () => {
+    for await (const _ of guardedOneShot(fn, { prompt: "x", options: { abortController: new AbortController() } }, db, "t:1", true, () => blocked++));
+  }, /process died/);
+  assert.equal(seen.pulled, 0);
+  assert.equal(blocked, 0); // not a finding: the caller handles it as a crash (verify.ts retries)
   assert.deepEqual(audits(db), []);
   assert.equal(alerts(db).length, 0);
 });

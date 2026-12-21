@@ -45,7 +45,7 @@ import { governor } from "./governor.js";
 import { HeavyHolds, HOOK_TIMEOUT_S } from "./heavy-hook.js";
 import { workerEnv } from "./worker-env.js";
 import { HANDOFF_INSTRUCTION, handoffFileUnder, handoffPathFrom, resumePrompt } from "./rollover.js";
-import { blockedKeySource, checkAccount, reportBlockedKeySource } from "./subscription-guard.js";
+import { blockedKeySource, checkAccount, PROCESS_DIED, reportBlockedKeySource } from "./subscription-guard.js";
 
 // Loose SDK shapes — the SDK's types are large; the spike already casts (any).
 type SdkMsg = any;
@@ -275,7 +275,9 @@ export class ClaudeSession implements EngineSession {
     this.strict = this.queryFn === (sdkQuery as unknown) || typeof (q as { accountInfo?: unknown }).accountInfo === "function";
     void checkAccount(q, this.strict).then((problem) => {
       release(problem === null && !this.stopped);
-      if (problem !== null && !this.stopped && !this.abort.signal.aborted) this.blockApiKey(problem);
+      if (problem === null || this.stopped || this.abort.signal.aborted) return;
+      if (problem === PROCESS_DIED) this.endCrashed("Claude Code process died before the account check");
+      else this.blockApiKey(problem);
     });
     // The real SDK answers this before any user message (625 ms, M13 spike) — and only emits
     // `init` once the first message is sent, so waiting for init would leave the composer's
@@ -917,13 +919,17 @@ export class ClaudeSession implements EngineSession {
     }
     this.status.end(); // the loop is over — no turn can still be running
     this.heavy?.cancel(); // no tool can still hold a build/test slot
-    // The SDK loop threw: nothing would ever read pushUser again. Tell clients to
-    // reconnect (1012) and leave the registry so the next attach starts a fresh
-    // session that resumes the transcript (proposal 69 R3).
-    if (crashed) {
-      this.stop(1012, "session ended");
-      this.onEnded?.();
-    }
+    if (crashed) this.endCrashed();
+  }
+
+  // The SDK loop threw, or the CLI died before the account check: nothing would ever read pushUser
+  // again. Tell clients to reconnect (1012) and leave the registry so the next attach starts a fresh
+  // session that resumes the transcript (proposal 69 R3) and runs the account check again.
+  private endCrashed(message?: string): void {
+    if (this.stopped) return;
+    if (message) this.send({ t: "error", message });
+    this.stop(1012, "session ended");
+    this.onEnded?.();
   }
 
   // The CLI is not on the subscription (subscription-guard.ts, ADR 0037): the account check or the
