@@ -52,14 +52,18 @@ export function accountProblem(info: unknown, gateway = !!process.env.VIBE_GATEW
 }
 
 // Run the account check on a started query. Null = pass. `strict` (the real SDK): a query without
-// accountInfo() is blocked; a fake without it passes. A failed call blocks ("account unknown").
+// accountInfo() is blocked; a fake without it passes. A failed call blocks ("account unknown"),
+// except when the CLI process itself died (earlyoom, a crash): that is PROCESS_DIED, not an account
+// finding. Callers still never send a message on it; they end the query as a crash, not a block.
+export const PROCESS_DIED = "process died";
+const DIED_RE = /^Claude Code process (exited|terminated)/;
 export async function checkAccount(q: unknown, strict: boolean): Promise<string | null> {
   const fn = (q as { accountInfo?: unknown } | null)?.accountInfo;
   if (typeof fn !== "function") return strict ? "account unknown" : null;
   try {
     return accountProblem(await fn.call(q));
-  } catch {
-    return "account unknown";
+  } catch (e) {
+    return DIED_RE.test((e as Error)?.message ?? "") ? PROCESS_DIED : "account unknown";
   }
 }
 
@@ -119,9 +123,11 @@ export async function* guardedOneShot(
   if (problem !== null) {
     release(false);
     const timedOut = ac.signal.aborted; // the caller's timeout fired first: not an account finding
-    if (!timedOut) reportBlockedKeySource(db, who, problem);
-    abort();
-    throw timedOut ? new Error("aborted") : blockedError(problem);
+    const died = problem === PROCESS_DIED; // the CLI died: a crash, not an account finding
+    if (!timedOut && !died) reportBlockedKeySource(db, who, problem);
+    if (died) ac.abort(); // not a finding: the caller may retry (verify.ts) as for any other crash
+    else abort();
+    throw timedOut ? new Error("aborted") : died ? new Error("Claude Code process died before the account check") : blockedError(problem);
   }
   release(true);
   yield* guardQuery(q, abort, db, who, true);

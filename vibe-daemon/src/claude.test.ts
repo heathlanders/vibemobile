@@ -1043,6 +1043,45 @@ test("account check: a failing accountInfo() blocks before the first user messag
   assert.deepEqual(r.audits, ["s1:account unknown"]);
 });
 
+test("account check: the CLI dying (earlyoom) ends the session as a crash, not a block; nothing is sent", async () => {
+  const died = { then: (_: unknown, reject: (e: Error) => void) => reject(new Error("Claude Code process terminated by signal SIGTERM")) };
+  const r = await runBlocked(died, { apiKeySource: "none" });
+  assert.equal(r.seen.pulled, 0, "no user message reached the SDK");
+  assert.deepEqual(r.ws.closed[0], [1012, "session ended"]);
+  assert.equal(r.ended, 1);
+  assert.deepEqual(r.audits, []);
+  assert.equal(r.alerts, 0);
+  assert.notEqual(r.status, "stale");
+});
+
+for (const accountFirst of [true, false]) {
+  test(`account check: the CLI dying fails accountInfo and the stream (${accountFirst ? "account" : "stream"} first): one error, one 1012`, async () => {
+    const db = seedDb();
+    const ws = fakeWs();
+    const err = () => new Error("Claude Code process terminated by signal SIGTERM");
+    const fn = (params: { prompt: AsyncIterable<any> }) => {
+      const gen = (async function* () {
+        await sleep(accountFirst ? 10 : 0);
+        throw err();
+        yield* params.prompt; // never reached: nothing is sent
+      })();
+      return Object.assign(gen, { accountInfo: async () => { await sleep(accountFirst ? 0 : 10); throw err(); } });
+    };
+    const s = new ClaudeSession(db, "s1", "/tmp", fn as any);
+    let ended = 0;
+    s.onEnded = () => ended++;
+    s.attach(ws);
+    s.pushUser("hi");
+    s.start();
+    await waitFor(() => ws.closed.length > 0);
+    await sleep(30);
+    assert.deepEqual(ws.closed, [[1012, "session ended"]]);
+    assert.equal(ws.frames.filter((m: any) => m.t === "error").length, 1);
+    assert.equal(ended, 1);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'session.blocked_api_key'").get() as any).n, 0);
+  });
+}
+
 test("init without apiKeySource on a query that has accountInfo (the real SDK shape) is blocked (fail closed)", async () => {
   const r = await runBlocked(SUB_ACCOUNT, {});
   assert.deepEqual(r.ws.closed[0], [1000, "blocked: model API key"]);
