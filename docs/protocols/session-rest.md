@@ -374,6 +374,27 @@ CPU hwmon sensor. `net` holds byte counters since boot for real interfaces
 (`lo`, `veth*`, `br-*`, `docker*`, `virbr*` dropped); the client turns two polls
 into rates.
 
+## Drain (`/drain`)
+
+Owner-only drain before a daemon restart ([proposal 82](../proposals/82-drain-before-restart.md),
+[security.md](../security.md) #47). Bearer-gated like every route; no peer tool, run worker or Discord path calls it.
+State is in memory: a restart ends the drain. There is no restart endpoint.
+
+- `POST /drain` `{ timeoutSec? }` (default 600, clamped 60..3600) starts the drain and returns the view below.
+  Every busy SDK chat session, and every one waiting on a permission prompt or question, gets one fixed-text turn
+  "not typed by the user" (finish the step, start nothing new, commit or stash, finish or abort a rebase, write a
+  handoff if work is left, end the turn). Idle sessions get nothing; terminal sessions are listed, never touched.
+  Calling it while draining is idempotent: the current view, no second turn. Audited `drain.start`.
+- `GET /drain` returns `{active, startedAt, deadline, ready, sessions:[{id, projectId, title, kind, state}]}`.
+  `state` is derived live: `busy`, `waiting_owner` (a prompt waits on the owner), `safe`, `timed_out` (not safe
+  at the deadline) or `terminal`. `ready` = every SDK session is `safe`, or the deadline passed; terminals never block.
+- `DELETE /drain` cancels and re-admits (audited `drain.cancel`); queued merge items then proceed.
+
+While draining, `governor.admit` refuses the automatic kinds `run_step` (the step is deferred and retried),
+`schedule` and `continue` (retried next tick) with reason `draining before a restart`, and the merge queue starts
+no new rebase/test (items stay `queued`, never bounced). `POST /tasks/:id/dispatch` is a phone action, so it still
+works and the response carries `warning: "draining before a restart"`. Work already running continues.
+
 ## GET /governor
 
 Resource governor read model ([proposal 78](../proposals/78-orchestration-graph-and-loop.md) O1).

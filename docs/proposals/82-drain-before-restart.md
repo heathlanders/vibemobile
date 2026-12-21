@@ -1,6 +1,6 @@
 # 82 — Drain: bring every session to a safe point before a daemon restart
 
-**Status:** idea 2026-12-17 (owner: "do recommended"). Pairs with [78](78-orchestration-graph-and-loop.md) O9
+**Status:** building (2026-12-21): the daemon part is built (`/drain`, refused automatic starts, safe-point turn); the restart button and the app banner are open. Idea 2026-12-17 (owner: "do recommended"). Pairs with [78](78-orchestration-graph-and-loop.md) O9
 (durable resume) and security.md #38 (cross-session messaging off). Build step: PLAN.md "Next phase", O9a.
 
 ## Why

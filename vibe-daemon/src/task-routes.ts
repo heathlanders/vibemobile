@@ -9,6 +9,7 @@ import { logEvent, type Device } from "./auth.js";
 import { createSession } from "./sessions.js";
 import { taskInQueue } from "./merge-queue.js";
 import { governor } from "./governor.js";
+import { DRAIN_REASON, isDraining } from "./drain.js";
 import {
   COLS, MAX_BODY_CHARS, MAX_DEPS, MAX_TITLE_CHARS, bindSession, broadcastTaskDone, getTask, insertTask, normalizeScope, releaseTask,
   reserveTask, taskPrompt, toTask,
@@ -186,6 +187,6 @@ export function registerTaskRoutes(
     logEvent(db, "task.dispatch", device(req), `${id}:${res.body.id}`);
     // First turn without a client attached: the same start path a WS attach uses.
     deps.start(db.prepare("SELECT * FROM sessions WHERE id = ?").get(res.body.id) as Record<string, unknown>);
-    return { task: getTask(db, id), session_id: res.body.id };
+    return { task: getTask(db, id), session_id: res.body.id, ...(isDraining() ? { warning: DRAIN_REASON } : {}) }; // owner start: allowed, with a warning (proposal 82)
   });
 }
