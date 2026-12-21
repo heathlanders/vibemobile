@@ -45,3 +45,4 @@ fresh t8; echo x >docs/a.md; commit; git remote remove origin; expect "no origin
 fresh t9; echo x >>README.md; commit; echo x >>app/test/b_test.dart; expect "uncommitted change" "app" "test/b_test.dart"
 fresh t10; echo x >docs/new.md; expect "untracked change only (docs)" "none"
 fresh t11; expect "empty diff" "daemon discord"
+fresh t12; g mv vibe-daemon/x.ts docs/x.ts; commit; expect "moved out of a workspace" "daemon discord"

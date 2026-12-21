@@ -9,7 +9,7 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Changed paths: committed since the merge base plus uncommitted/untracked. Empty or unknown = everything.
 changed=""
 if base="$(git merge-base HEAD origin/main 2>/dev/null)"; then
-  changed="$(git diff --name-only "$base" HEAD 2>/dev/null; git status --porcelain -uall 2>/dev/null | cut -c4- | sed 's/.* -> //')" || changed=""
+  changed="$(git diff --no-renames --name-only "$base" HEAD 2>/dev/null; git status --porcelain -uall 2>/dev/null | cut -c4- | sed 's/.* -> //')" || changed=""
 fi
 
 daemon=0 app=0 apptests=()
