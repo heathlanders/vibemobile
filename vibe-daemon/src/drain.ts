@@ -21,6 +21,9 @@ const MIN_SEC = 60;
 const MAX_SEC = 3600;
 export const TICK_MS = 2_000;
 export const SAFE_MS = 30_000; // a session is safe only after this long continuously idle
+// Until a tick has seen a notified session go idle and then busy again (the notice's own turn), a longer idle is
+// required: the notice may be absorbed into the running turn, or its turn may take a while to start.
+export const UNCONFIRMED_SAFE_MS = 120_000;
 export const EXPIRE_MS = 30 * 60_000; // auto-cancel this long after the deadline
 
 // Fixed text, never built from another session's content. Framed like the run/verify notices.
@@ -30,11 +33,14 @@ export const DRAIN_TURN = [
   "start no new subagents or steps, commit or stash your changes, finish or abort any rebase in progress,",
   "write a handoff if work is left, then end your turn.",
 ].join(" ");
-export const CANCEL_TURN = "The restart was cancelled. Continue your work. (not typed by the user)";
+export const CANCEL_TURN = "The restart was cancelled. If you stopped only because of the restart notice, continue; otherwise do nothing. (not typed by the user)";
 
 export type DrainState = "busy" | "waiting_owner" | "safe" | "timed_out" | "terminal";
 type Ctx = { db: DB; registry: EngineRegistry; now: () => number; tickMs: number };
-type Drain = Ctx & { startedAt: number; deadline: number; notified: Set<string>; idleSince: Map<string, number>; timer: ReturnType<typeof setInterval> };
+// One notified session: the engine instance told (a restarted worker is a new instance) and how far its notice got:
+// 0 = sent, 1 = a tick saw it idle afterwards, 2 = it went busy again (the notice turn started).
+type Notified = { engine: EngineSession; stage: 0 | 1 | 2 };
+type Drain = Ctx & { startedAt: number; deadline: number; notified: Map<string, Notified>; idleSince: Map<string, number>; timer: ReturnType<typeof setInterval> };
 
 let drain: Drain | null = null;
 
@@ -76,10 +82,21 @@ function tick(d: Drain): number {
   for (const r of liveRows(d)) {
     const s = r.kind === "claude" ? d.registry.get(r.id) : undefined;
     if (!s) continue;
-    if (unsafe(s)) d.idleSince.delete(r.id);
-    else if (!d.idleSince.has(r.id)) d.idleSince.set(r.id, t);
-    if (!d.notified.has(r.id) && turnBusy(s) && sendTurn(s, r.id, DRAIN_TURN)) {
-      d.notified.add(r.id);
+    let n = d.notified.get(r.id);
+    if (n && n.engine !== s) {
+      d.notified.delete(r.id); // a restarted worker is a new engine: it is told once itself
+      d.idleSince.delete(r.id);
+      n = undefined;
+    }
+    if (unsafe(s)) {
+      d.idleSince.delete(r.id);
+      if (n?.stage === 1) n.stage = 2;
+    } else {
+      if (!d.idleSince.has(r.id)) d.idleSince.set(r.id, t);
+      if (n?.stage === 0) n.stage = 1;
+    }
+    if (!n && turnBusy(s) && sendTurn(s, r.id, DRAIN_TURN)) {
+      d.notified.set(r.id, { engine: s, stage: 0 });
       d.idleSince.delete(r.id);
       sent++;
     }
@@ -96,17 +113,17 @@ function cancel(d: Drain, kind: string, deviceId: string | null): void {
   setDraining(false);
   let sent = 0;
   for (const r of liveRows(d)) {
-    const s = d.notified.has(r.id) ? d.registry.get(r.id) : undefined;
-    if (s && sendTurn(s, r.id, CANCEL_TURN)) sent++;
+    const s = d.registry.get(r.id);
+    if (s && d.notified.get(r.id)?.engine === s && sendTurn(s, r.id, CANCEL_TURN)) sent++;
   }
   logEvent(d.db, kind, deviceId, `notified=${d.notified.size} resumed=${sent}`);
   resumeQueues(d.db); // items left queued while draining proceed
 }
 
 type Work = { kind: "verify" | "merge"; id: string; projectId: string; title: string | null; state: string };
-// Work with no live session row: verification of a step, and merge items being rebased, tested or merged.
+// Work with no live session row: verification of a step of a running run (a cancelled run leaves the step marked), and merge items being rebased, tested or merged.
 function workOf(db: DB): Work[] {
-  const v = db.prepare("SELECT id, project_id AS projectId, title, step_state AS state FROM tasks WHERE step_state = 'verifying'").all() as Omit<Work, "kind">[];
+  const v = db.prepare("SELECT t.id, t.project_id AS projectId, t.title, t.step_state AS state FROM tasks t JOIN runs r ON r.id = t.run_id WHERE t.step_state = 'verifying' AND r.state = 'running'").all() as Omit<Work, "kind">[];
   const m = db
     .prepare(
       "SELECT q.id, q.project_id AS projectId, t.title, q.state FROM merge_queue q LEFT JOIN tasks t ON t.id = q.task_id WHERE q.state IN ('rebasing','testing','merging')",
@@ -124,8 +141,9 @@ function view() {
     let state: DrainState = "terminal";
     if (r.kind === "claude") {
       const s = d.registry.get(r.id);
+      const n = d.notified.get(r.id);
       if (!s) state = "safe";
-      else if (!unsafe(s) && t - (d.idleSince.get(r.id) ?? t) >= SAFE_MS) state = "safe";
+      else if (!unsafe(s) && t - (d.idleSince.get(r.id) ?? t) >= (n && n.engine === s && n.stage < 2 ? UNCONFIRMED_SAFE_MS : SAFE_MS)) state = "safe";
       else state = waiting(s) ? "waiting_owner" : "busy";
       if (state !== "safe" && past) state = "timed_out";
     }
@@ -147,7 +165,7 @@ export function registerDrainRoutes(app: FastifyInstance, db: DB, registry: Engi
     const raw = ((req.body ?? {}) as { timeoutSec?: unknown }).timeoutSec;
     const sec = typeof raw === "number" && Number.isFinite(raw) ? Math.min(MAX_SEC, Math.max(MIN_SEC, Math.round(raw))) : DEFAULT_SEC;
     const startedAt = ctx.now();
-    const d: Drain = { ...ctx, startedAt, deadline: startedAt + sec * 1000, notified: new Set(), idleSince: new Map(), timer: undefined as never };
+    const d: Drain = { ...ctx, startedAt, deadline: startedAt + sec * 1000, notified: new Map(), idleSince: new Map(), timer: undefined as never };
     d.timer = setInterval(() => tick(d), ctx.tickMs);
     d.timer.unref?.();
     drain = d;

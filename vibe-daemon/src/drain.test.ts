@@ -15,7 +15,7 @@ import { governor } from "./governor.js";
 import { kick } from "./merge-queue.js";
 import { ClaudeSession } from "./claude.js";
 import { NativeSession } from "./native.js";
-import { CANCEL_TURN, DRAIN_REASON, DRAIN_TURN, EXPIRE_MS, SAFE_MS, _tick, isDraining, registerDrainRoutes } from "./drain.js";
+import { CANCEL_TURN, DRAIN_REASON, DRAIN_TURN, EXPIRE_MS, SAFE_MS, UNCONFIRMED_SAFE_MS, _tick, isDraining, registerDrainRoutes } from "./drain.js";
 
 process.env.VIBE_AUTO_TITLE_LLM = "0";
 process.env.VIBE_OLLAMA_URL = "http://127.0.0.1:9/v1";
@@ -130,16 +130,13 @@ test("timeout is clamped to 60..3600 seconds", async () => {
 test("safe only after 30 s continuously idle; busy again resets it; waiting_owner; PTY listed but not blocking", async () => {
   const t = mk();
   t.add("a"); t.add("pty", "terminal");
-  const a = new Fake(); a.isBusy = true;
+  const a = new Fake();
   t.registry.set("a", a);
-  assert.equal((await t.call("POST")).json().ready, false);
+  assert.equal((await t.call("POST")).json().ready, false); // idle, but not for long enough yet
   assert.equal(await t.state("pty"), "terminal");
-  a.isBusy = false;
-  t.wait(1000);
-  assert.equal(await t.state("a"), "busy", "idle, but not for long enough yet");
-  t.wait(SAFE_MS - 2000);
+  t.wait(SAFE_MS - 1000);
   assert.equal(await t.state("a"), "busy");
-  t.wait(2000);
+  t.wait(1000);
   assert.equal(await t.state("a"), "safe");
   const g = await t.get();
   assert.deepEqual([g.ready, g.forced], [true, false]); // the terminal does not block
@@ -151,6 +148,51 @@ test("safe only after 30 s continuously idle; busy again resets it; waiting_owne
   a.prompts = 1;
   t.wait(2000);
   assert.equal(await t.state("a"), "waiting_owner");
+});
+
+test("F2: after a notice, 30 s idle counts only once the session went idle and busy again; else 120 s", async () => {
+  const t = mk();
+  t.add("absorbed"); t.add("ran");
+  const absorbed = new Fake(); absorbed.isBusy = true; // the CLI folds the notice into the running turn
+  const ran = new Fake(); ran.isBusy = true;
+  t.registry.set("absorbed", absorbed); t.registry.set("ran", ran);
+  await t.call("POST");
+  absorbed.isBusy = false; ran.isBusy = false;
+  t.wait(2000); // both seen idle after the notice
+  ran.isBusy = true; // the notice's own turn starts, seen by a tick
+  t.wait(2000);
+  ran.isBusy = false;
+  t.wait(2000);
+  t.wait(SAFE_MS);
+  assert.equal(await t.state("ran"), "safe");
+  assert.equal(await t.state("absorbed"), "busy", "no new turn ever started: stays unconfirmed");
+  t.wait(UNCONFIRMED_SAFE_MS - SAFE_MS - 6000);
+  assert.equal(await t.state("absorbed"), "busy");
+  t.wait(4000);
+  assert.equal(await t.state("absorbed"), "safe");
+});
+
+test("F3: a worker restarted under the same id is a new engine and is notified once itself; cancel only reaches the notified instance", async () => {
+  const t = mk();
+  t.add("w");
+  const w1 = new Fake(); w1.isBusy = true;
+  t.registry.set("w", w1);
+  await t.call("POST");
+  const w2 = new Fake(); w2.isBusy = true;
+  t.registry.set("w", w2);
+  t.wait(2000);
+  t.wait(2000);
+  assert.deepEqual([w1.turns, w2.turns], [[DRAIN_TURN], [DRAIN_TURN]]);
+  const w3 = new Fake(); // swapped in after the last tick, never told
+  t.registry.set("w", w3);
+  await t.call("DELETE");
+  assert.deepEqual(w3.turns, []);
+  assert.deepEqual(w2.turns, [DRAIN_TURN]);
+  t.registry.set("w", w2);
+  await t.call("POST");
+  t.wait(2000);
+  await t.call("DELETE");
+  assert.deepEqual(w2.turns.at(-1), CANCEL_TURN);
 });
 
 test("deadline: unsafe sessions are timed_out, ready is true but forced", async () => {
@@ -177,12 +219,16 @@ test("an engine without busy() is never safe", async () => {
 
 test("verifying steps and merge items in motion block ready until the deadline", async () => {
   const t = mk();
-  const ins = t.db.prepare("INSERT INTO tasks (id, project_id, title, state, step_state, created_at, updated_at) VALUES ('t1','p','Step','running','verifying','x','x')");
-  ins.run();
+  t.db.prepare("INSERT INTO runs (id, project_id, orchestrator_session_id, title, state, created_at, updated_at) VALUES ('r1','p','o','R','running','x','x')").run();
+  t.db.prepare("INSERT INTO tasks (id, project_id, title, state, step_state, run_id, created_at, updated_at) VALUES ('t1','p','Step','running','verifying','r1','x','x')").run();
   await t.call("POST", { timeoutSec: 60 });
   t.wait(SAFE_MS + 1000);
   let v = await t.get();
   assert.deepEqual([v.ready, v.work.length, v.work[0].kind, v.work[0].title], [false, 1, "verify", "Step"]);
+  t.db.prepare("UPDATE runs SET state = 'cancelled'").run(); // cancel leaves the step marked 'verifying': not work
+  assert.deepEqual([(await t.get()).work.length, (await t.get()).ready], [0, true]);
+  t.db.prepare("UPDATE runs SET state = 'running'").run();
+  assert.equal((await t.get()).ready, false);
   t.db.prepare("UPDATE tasks SET step_state = 'completed'").run();
   assert.equal((await t.get()).ready, true);
   t.db.prepare("INSERT INTO merge_queue (id, project_id, task_id, session_id, target, state, created_at, updated_at) VALUES ('m1','p','t1','s','main','testing','x','x')").run();
@@ -242,7 +288,7 @@ test("cancel sends one fixed notice to each notified session (not to others); PO
   a.isBusy = false;
   assert.equal((await t.call("DELETE")).json().active, false);
   assert.deepEqual(a.turns, [DRAIN_TURN, CANCEL_TURN]);
-  assert.match(CANCEL_TURN, /not typed by the user/);
+  assert.equal(CANCEL_TURN, "The restart was cancelled. If you stopped only because of the restart notice, continue; otherwise do nothing. (not typed by the user)");
   assert.deepEqual(idle.turns, []);
   assert.equal(isDraining(), false);
   await t.call("DELETE"); // idempotent
@@ -333,6 +379,7 @@ function fakeQuery(seen: string[], holds: [RegExp, Promise<void>][] = [], afterR
           yield { type: "result", subtype: "success", total_cost_usd: 0, num_turns: 0, result: "" };
           continue;
         }
+        yield { type: "stream_event", event: { type: "message_start" } }; // the real SDK begins every queued turn like this
         await holds.find(([re]) => re.test(text))?.[1];
         const out = text.startsWith("Write a Handoff") ? "Done. `docs/handoffs/2026-12-17-x.md`" : `ok: ${text.slice(0, 20)}`;
         yield { type: "assistant", message: { content: [{ type: "text", text: out }] } };
@@ -380,7 +427,8 @@ test("BUG 2: ready stays false across the gap between a result and the queued no
   const seen: string[] = [];
   const turn1 = gate();
   const gap = gate();
-  const s = new ClaudeSession(t.db, "s1", "/tmp", fakeQuery(seen, [[/^work/, turn1.p]], gap.p) as any);
+  const notice = gate();
+  const s = new ClaudeSession(t.db, "s1", "/tmp", fakeQuery(seen, [[/^work/, turn1.p], [/^\[Notice from VibeMobile/, notice.p]], gap.p) as any);
   s.start();
   t.registry.set("s1", s);
   s.pushUser("work");
@@ -397,6 +445,9 @@ test("BUG 2: ready stays false across the gap between a result and the queued no
   assert.deepEqual([g.ready, g.sessions[0].state], [false, "busy"]);
   gap.open();
   await waitFor(() => seen.includes(DRAIN_TURN));
+  t.wait(2000); // a tick sees the notice's turn running
+  assert.equal((await t.get()).ready, false);
+  notice.open();
   await waitFor(() => !s.busy());
   t.wait(2000);
   t.wait(SAFE_MS);
@@ -404,7 +455,7 @@ test("BUG 2: ready stays false across the gap between a result and the queued no
   s.stop();
 });
 
-test("BUG 3: a running native session is busy, not safe; safe 30 s after it finishes", async () => {
+test("BUG 3: a running native session is busy, not safe; safe once idle long enough", async () => {
   const t = mk();
   t.add("s1");
   const g = gate();
@@ -427,7 +478,7 @@ test("BUG 3: a running native session is busy, not safe; safe 30 s after it fini
   await waitFor(() => !s.busy());
   t.wait(2000);
   assert.equal(await t.state("s1"), "busy");
-  t.wait(SAFE_MS);
+  t.wait(UNCONFIRMED_SAFE_MS);
   assert.equal(await t.state("s1"), "safe");
   s.stop();
 });

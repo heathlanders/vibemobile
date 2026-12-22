@@ -163,6 +163,7 @@ export class NativeSession implements EngineSession {
     logEvent(this.db, "turn.interrupted", null, this.id);
     this.abort.abort();
     this.abort = new AbortController(); // fresh controller for the next turn
+    this.gate.resolveAllDenied(); // a turn parked at a permission prompt must end, or busy() stays true until the prompt times out
     this.send({ t: "result", subtype: "interrupt", cost: 0 });
   }
 

@@ -387,17 +387,22 @@ State is in memory: a restart ends the drain. There is no restart endpoint.
   POST (finish the step, start nothing new, commit or stash, finish or abort a rebase, write a handoff if work is
   left, end the turn). Idle sessions get nothing; terminal sessions are listed, never touched. Nothing is sent to a
   session that is rolling over (the notice would land between the handoff turn and `/clear`; the ticker sends it
-  once the rollover ends) or whose task is over its budget (the turn would be stored for replay).
+  once the rollover ends) or whose task is over its budget (the turn would be stored for replay). "Notified" is
+  tracked per engine instance: a worker restarted under the same session id (after failed verification) is a new
+  engine and is notified once itself.
 - `GET /drain` returns `{active, startedAt, deadline, ready, forced, sessions:[{id, projectId, title, kind, state}],
   work:[{kind, id, projectId, title, state}]}`. `state` is derived live: `busy`, `waiting_owner` (a prompt waits on
   the owner), `safe`, `timed_out` (not safe at the deadline) or `terminal`. A chat session is `safe` only after it
   has been continuously idle for 30 s: no running or queued turn, no pending prompt, not rolling over, no live
-  background task; an engine that cannot report `busy()` is never safe. `work` lists what has no live session:
-  `verify` (a run step being verified) and `merge` (an item rebasing, testing or merging).
+  background task; an engine that cannot report `busy()` is never safe. After a notice the 30 s counts only once a
+  tick has seen the session go idle and then busy again (the notice's own turn); until then it needs 120 s of
+  continuous idle, so a notice absorbed into the running turn, or one slow to start, never reads as safe early. `work` lists what has no live session:
+  `verify` (a step being verified in a running run; a cancelled run leaves its step marked, which does not count) and `merge` (an item rebasing, testing or merging).
   `ready` = every chat session is `safe` and `work` is empty, **or** the deadline passed. `forced: true` means it is
   ready only because the deadline passed; a client must never show that as safe. Terminals never block `ready`.
 - `DELETE /drain` cancels and re-admits (audited `drain.cancel`): each notified session still present gets one
-  fixed turn "The restart was cancelled. Continue your work. (not typed by the user)" (not while rolling over), and
+  fixed turn "The restart was cancelled. If you stopped only because of the restart notice, continue; otherwise do
+  nothing. (not typed by the user)" (only to the engine instance that was notified; not while rolling over), and
   queued merge items proceed. A drain nobody cancels expires 30 min after its deadline (audited `drain.expired`,
   same path), so automatic work never stays paused forever.
 
