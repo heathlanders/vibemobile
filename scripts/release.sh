@@ -134,7 +134,7 @@ mv "$out/.latest.json.tmp" "$out/latest.json"
 
 # Keep the newest $keep of each kind.
 for pat in 'vibemobile-[0-9]*.apk' 'vibemobile-windows-*.zip'; do
-  (cd "$out" && ls -1 $pat 2>/dev/null | sort -V | head -n -"$keep" | xargs -r rm -f)
+  (cd "$out" && { ls -1 $pat 2>/dev/null || true; } | sort -V | head -n -"$keep" | xargs -r rm -f)
 done
 
 # Windows installer for new PCs: `irm <dl>/install.ps1 | iex`.
