@@ -60,14 +60,14 @@ const SUBSCRIPTION_TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN";
 // Any key- or token-shaped name (a model key under a name not in the list above, e.g.
 // GOOGLE_GENERATIVE_AI_API_KEY), every Anthropic base URL, and the CLI's cloud-provider routes
 // (Bedrock, Vertex, Foundry, Mantle, Anthropic on AWS / Google Cloud, enterprise gateway): their
-// switches, skip-auth switches, endpoints and credentials, as named in the bundled CLI (0.3.291).
+// switches, skip-auth switches, endpoints and credentials, as named in the bundled CLI (0.3.354).
 // Generic cloud credentials (AWS_ACCESS_KEY_ID, GOOGLE_APPLICATION_CREDENTIALS) stay: projects use
 // them for their own work, and without a switch the CLI never routes to that cloud.
 const CREDENTIAL_PATTERNS: readonly RegExp[] = [
   /_API_KEY$|_API_TOKEN$|_AUTH_TOKEN$/,
   /^ANTHROPIC_\w*BASE_URL$/,
   /^ANTHROPIC_(BEDROCK|VERTEX|FOUNDRY|AWS|GOOGLE_CLOUD)_/,
-  /^CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS|ANTHROPIC_GOOGLE_CLOUD|GATEWAY)$/,
+  /^CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS|ANTHROPIC_GOOGLE_CLOUD|GATEWAY|GATEWAY_AUTH)$/,
   /^CLAUDE_CODE_SKIP_\w+_AUTH$/,
   /^AWS_BEARER_TOKEN_BEDROCK$/,
 ];
