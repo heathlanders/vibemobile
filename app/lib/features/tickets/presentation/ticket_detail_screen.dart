@@ -121,6 +121,7 @@ class _Body extends StatelessWidget {
     final r = detail.row;
     final byId = {for (final a in detail.attachments) a.id: a};
     final original = stripHidden(detail.text).trim();
+    final awaitingReview = detail.built && ticketIsOpen(r.state);
     final head = <Widget>[
         Text('#${r.number}  ${r.title.isEmpty ? 'Untitled' : r.title}', style: theme.textTheme.titleLarge),
         const SizedBox(height: Spacing.sm),
@@ -129,12 +130,20 @@ class _Body extends StatelessWidget {
           runSpacing: Spacing.xs,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Chip(label: Text(ticketTypeLabel(r.type))),
-            Chip(label: Text(ticketStateLabel(r.state, stillBroken: r.stillBroken))),
-            Text(relativeAge(r.createdAt), style: theme.textTheme.bodySmall),
+            // One status pill. A built ticket awaiting review has its pill in the Built card
+            // below, so the state is plain text then; type and age are always plain text.
+            if (!awaitingReview) Chip(label: Text(ticketStateLabel(r.state, stillBroken: r.stillBroken))),
+            Text(
+              [
+                if (awaitingReview) ticketStateLabel(r.state, stillBroken: r.stillBroken),
+                ticketTypeLabel(r.type),
+                relativeAge(r.createdAt),
+              ].join(' · '),
+              style: theme.textTheme.bodySmall,
+            ),
             if (r.mergedInto != null)
-              ActionChip(
-                avatar: const Icon(Icons.call_merge, size: 16),
+              TextButton.icon(
+                icon: const Icon(Icons.call_merge, size: 16),
                 label: Text('Merged into #${r.mergedInto}'),
                 onPressed: detail.mergedIntoId == null ? null : () => onOpenTicket(detail.mergedIntoId!),
               ),
@@ -212,7 +221,7 @@ class _PriorityState extends State<_Priority> {
   @override
   Widget build(BuildContext context) {
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      Icon(Icons.flag_outlined, size: 18, semanticLabel: 'Priority', color: Theme.of(context).colorScheme.onSurfaceVariant),
+      Icon(Icons.flag_outlined, size: 18, semanticLabel: 'Priority', color: widget.value == 'urgent' ? Theme.of(context).colorScheme.error : Theme.of(context).colorScheme.onSurfaceVariant),
       const SizedBox(width: Spacing.xs),
       DropdownButton<String>(
         key: const ValueKey('ticket-priority'),

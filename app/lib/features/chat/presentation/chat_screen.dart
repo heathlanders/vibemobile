@@ -1224,6 +1224,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     );
   }
 
+  List<Widget> _statusBands() {
+    var primary = _controller.state != ConnState.live;
+    bool quiet() {
+      final q = primary;
+      primary = true;
+      return q;
+    }
+
+    return [
+      if (_controller.limitWaiting)
+        _LimitBanner(resetsAt: _controller.limitResetsAt, continueAt: _controller.limitContinueAt, quiet: quiet()),
+      if (_controller.external != null) _ExternalBanner(run: _controller.external!, quiet: quiet()),
+      if (_controller.offline && _controller.messages.isNotEmpty)
+        _StatusLine(icon: Icons.cloud_off, text: 'Offline — showing cached transcript', quiet: quiet()),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     // Every DropTarget hears every OS drop and only checks its bounds, so hidden
@@ -1359,22 +1376,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                     ? const SizedBox(width: double.infinity)
                     : _Banner(key: ValueKey(_controller.state), state: _controller.state, onRetry: _controller.retryNow),
               ),
-              if (_controller.external != null) _ExternalBanner(run: _controller.external!),
-              if (_controller.limitWaiting) _LimitBanner(resetsAt: _controller.limitResetsAt, continueAt: _controller.limitContinueAt),
-              if (_controller.offline && _controller.messages.isNotEmpty)
-                Container(
-                  width: double.infinity,
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  padding: const EdgeInsets.symmetric(vertical: Spacing.xs, horizontal: Spacing.md),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: const [
-                      Icon(Icons.cloud_off, size: 14),
-                      SizedBox(width: 6),
-                      Text('Offline — showing cached transcript'),
-                    ],
-                  ),
-                ),
+              // One coloured status band at the top (proposal 84 L4): the most urgent of
+              // connection, usage limit, PC mirror, offline. Any others show as quiet lines.
+              ..._statusBands(),
               Expanded(
                 child: Stack(children: [
                   Builder(builder: (context) {
@@ -2606,9 +2610,10 @@ class _ContinueItem extends StatelessWidget {
 
 /// "Usage limit hit — continues at HH:MM" (proposal 67); resets-only when it will not continue.
 class _LimitBanner extends StatelessWidget {
-  const _LimitBanner({required this.resetsAt, required this.continueAt});
+  const _LimitBanner({required this.resetsAt, required this.continueAt, this.quiet = false});
   final DateTime? resetsAt;
   final DateTime? continueAt;
+  final bool quiet;
 
   static String _hhmm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
@@ -2619,47 +2624,48 @@ class _LimitBanner extends StatelessWidget {
         : resetsAt != null
             ? 'Usage limit hit — resets at ${_hhmm(resetsAt!)}'
             : 'Usage limit hit';
-    return Container(
-      width: double.infinity,
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
-      padding: const EdgeInsets.symmetric(vertical: Spacing.xs, horizontal: Spacing.md),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Icon(Icons.hourglass_bottom, size: 14),
-          const SizedBox(width: 6),
-          Flexible(child: Text(text, textAlign: TextAlign.center)),
-        ],
-      ),
-    );
+    return _StatusLine(icon: Icons.hourglass_bottom, text: text, quiet: quiet);
   }
 }
 
 /// Strip shown while mirroring a CLI session that runs on the server (ADR 0012).
 class _ExternalBanner extends StatelessWidget {
-  const _ExternalBanner({required this.run});
+  const _ExternalBanner({required this.run, this.quiet = false});
   final ExternalRun run;
+  final bool quiet;
 
   @override
   Widget build(BuildContext context) {
     final state = run.busy ? 'working…' : 'idle';
+    return _StatusLine(
+      icon: Icons.computer,
+      text: run.canReply ? 'Running on PC · $state' : 'Running on PC · $state · read-only (start with vc to reply)',
+      quiet: quiet,
+    );
+  }
+}
+
+/// One line under the chat header: an icon and a message. The first status of the chat is a
+/// coloured band; any further ones are [quiet], plain text with no fill (proposal 84 L4).
+class _StatusLine extends StatelessWidget {
+  const _StatusLine({required this.icon, required this.text, this.quiet = false});
+  final IconData icon;
+  final String text;
+  final bool quiet;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Container(
       width: double.infinity,
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      color: quiet ? null : theme.colorScheme.surfaceContainerHighest,
       padding: const EdgeInsets.symmetric(vertical: Spacing.xs, horizontal: Spacing.md),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Icon(Icons.computer, size: 14),
+          Icon(icon, size: 14),
           const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              run.canReply
-                  ? 'Running on PC · $state'
-                  : 'Running on PC · $state · read-only (start with vc to reply)',
-              textAlign: TextAlign.center,
-            ),
-          ),
+          Flexible(child: Text(text, textAlign: TextAlign.center, style: quiet ? theme.textTheme.bodySmall : null)),
         ],
       ),
     );
