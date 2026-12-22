@@ -3,6 +3,7 @@
 **Status:** Accepted (2026-10-18; proposed the same day). Extends [ADR 0024](0024-git-write-surface.md)
 (local git writes, no rebase/merge) and [ADR 0022](0022-worktree-sessions.md)
 (worktree per session). Implements S3 of [proposal 64](../proposals/64-swarm-and-prior-art-survey.md).
+**2026-12-22:** Approve is refused for projects with a GitHub `origin`, see [proposal 87](../proposals/87-merge-through-github.md).
 
 ## Context
 

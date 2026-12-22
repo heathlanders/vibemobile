@@ -192,6 +192,26 @@ test("red test bounces; a session that is not live sends its task back to ready"
   assert.equal(taskState(a.taskId), "ready");
 });
 
+test("approve: a GitHub origin is refused and nothing changes; any other origin still merges (proposal 87)", async () => {
+  const { dir, session, run, approve, row, taskState } = await setup();
+  const a = await session({ "g.txt": "x\n" });
+  const id = await run(a.taskId);
+  const before = git(dir, "rev-parse", "main").trim();
+  git(dir, "remote", "add", "origin", "git@github.com:o/r.git");
+
+  const no = await approve(id, row(id).tested_sha);
+  assert.equal(no.statusCode, 409, no.body);
+  assert.match(no.json().error, /merges on GitHub/);
+  assert.equal(row(id).state, "awaiting_approval");
+  assert.equal(taskState(a.taskId), "review");
+  assert.equal(git(dir, "rev-parse", "main").trim(), before);
+
+  git(dir, "remote", "set-url", "origin", "https://git.example.com/o/r.git");
+  const ok = await approve(id, row(id).tested_sha);
+  assert.equal(ok.statusCode, 200, ok.body);
+  assert.equal(git(dir, "rev-parse", "main").trim(), row(id).tested_sha);
+});
+
 test("approve: sha pin mismatch and bad shas are refused", async () => {
   const { session, run, approve, row, dir } = await setup();
   const a = await session({ "p.txt": "x\n" });

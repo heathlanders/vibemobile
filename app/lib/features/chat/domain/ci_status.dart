@@ -10,11 +10,14 @@ class CiCheck {
 }
 
 class CiPullRequest {
-  const CiPullRequest({required this.number, required this.title, required this.state, required this.url, this.isDraft = false, this.review, this.mergeState});
+  const CiPullRequest({required this.number, required this.title, required this.state, required this.url, this.base, this.isDraft = false, this.review, this.mergeState});
   final int number;
   final String title, state, url;
   final bool isDraft;
   final String? review, mergeState;
+
+  /// The branch the PR merges into; null from a daemon that doesn't send it.
+  final String? base;
 
   /// "Open" / "Merged" / "Closed" / "Draft".
   String get stateLabel => isDraft && state == 'OPEN' ? 'Draft' : '${state.isEmpty ? '?' : state[0]}${state.length > 1 ? state.substring(1).toLowerCase() : ''}';
@@ -69,6 +72,7 @@ class CiStatus {
               title: s(p['title']) ?? '',
               state: s(p['state']) ?? '',
               url: s(p['url']) ?? '',
+              base: s(p['base']),
               isDraft: p['isDraft'] == true,
               review: s(p['review']),
               mergeState: s(p['mergeState']),

@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vibemobile/features/chat/domain/ci_status.dart';
 import 'package:vibemobile/features/notifications/domain/push_note.dart';
 import 'package:vibemobile/features/tasks/data/task_api.dart';
 import 'package:vibemobile/features/tasks/domain/merge_item.dart';
@@ -44,8 +45,19 @@ class _Recorder extends Interceptor {
 }
 
 class _FakeApi extends TaskApi {
-  _FakeApi() : super(Dio());
+  _FakeApi([this.ci]) : super(Dio());
   final approved = <(String, String)>[];
+
+  /// The `/sessions/:id/ci` reply; null = the request fails.
+  final Map<String, dynamic>? ci;
+  final ciAsked = <String>[];
+
+  @override
+  Future<CiStatus> ciStatus(String sessionId) async {
+    ciAsked.add(sessionId);
+    if (ci == null) throw Exception('offline');
+    return CiStatus.fromJson(ci);
+  }
 
   @override
   Future<MergeItem> approve(String itemId, String sha) async {
@@ -160,6 +172,46 @@ void main() {
     await tester.tap(find.text('Approve'));
     await tester.pumpAndSettle();
     expect(api.approved, [('m1', _tested)]);
+  });
+
+  Map<String, dynamic> githubCi(Map<String, dynamic>? pr) =>
+      {'available': true, 'repo': 'o/r', 'branch': 'vibe/s1', 'pr': pr, 'checks': [], 'checksState': 'passing', 'runs': []};
+  const prJson = {'number': 14, 'title': 'Add a thing', 'state': 'OPEN', 'url': 'https://github.com/o/r/pull/14', 'base': 'main'};
+
+  testWidgets('GitHub project: shows the PR with Open on GitHub, offers Reject but no Approve', (tester) async {
+    final api = _FakeApi(githubCi(prJson));
+    final opened = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: MergeApprovalScreen(api: api, item: MergeItem.fromJson(_json()), open: (u) async => opened.add(u)),
+    ));
+    await tester.pumpAndSettle();
+    expect(api.ciAsked, ['s1']);
+    expect(find.text('#14 Add a thing'), findsOneWidget);
+    expect(find.text('Open · Base: main'), findsOneWidget);
+    expect(find.text('Checks: Passed'), findsOneWidget);
+    expect(find.text('Approve'), findsNothing);
+    expect(find.text('Reject'), findsOneWidget);
+    await tester.tap(find.text('Open on GitHub'));
+    expect(opened, ['https://github.com/o/r/pull/14']);
+  });
+
+  testWidgets('GitHub project without a PR says so; a PR from an older daemon has no base', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: MergeApprovalScreen(api: _FakeApi(githubCi(null)), item: MergeItem.fromJson(_json()))));
+    await tester.pumpAndSettle();
+    expect(find.text('No pull request for this branch yet.'), findsOneWidget);
+    expect(find.text('Open on GitHub'), findsNothing);
+    expect(find.text('Approve'), findsNothing);
+    expect(CiStatus.fromJson(githubCi({...prJson}..remove('base'))).pr!.base, isNull);
+  });
+
+  testWidgets('CI unavailable or failing to load: Approve stays', (tester) async {
+    for (final ci in [<String, dynamic>{'available': false, 'reason': 'origin is not a GitHub repository'}, null]) {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(MaterialApp(home: MergeApprovalScreen(api: _FakeApi(ci), item: MergeItem.fromJson(_json()))));
+      await tester.pumpAndSettle();
+      expect(find.text('Approve'), findsOneWidget);
+      expect(find.text('Open on GitHub'), findsNothing);
+    }
   });
 
   testWidgets('bounced at 3 attempts disables Requeue and explains', (tester) async {

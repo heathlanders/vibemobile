@@ -15,6 +15,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
+import { parseGithubRepo } from "./ci.js";
 import { governor, type Governor } from "./governor.js";
 import { isDraining } from "./drain-flag.js";
 import { canonical, inside } from "./file-scope.js";
@@ -487,6 +488,12 @@ export async function approve(deps: Deps, itemId: string, sha: unknown, deviceId
     if (item.state !== "awaiting_approval" || !item.tested_sha || !item.target_sha || !item.source_sha) return fail(409, `item is ${item.state}, not awaiting approval`);
     if (sha !== item.tested_sha) return fail(409, "sha does not match the tested commit");
     try {
+      // A GitHub project merges through its pull request (proposal 87). `config --get` exits 1 when there is no origin.
+      const origin = await G(c.projectPath, "main", ["config", "--get", "remote.origin.url"]).catch((e) => {
+        if ((e as { code?: unknown }).code === 1) return "";
+        throw e;
+      });
+      if (parseGithubRepo(origin)) return fail(409, "This project merges on GitHub. Open its pull request there.");
       const targetRef = `refs/heads/${item.target}`;
       const now = (await G(c.projectPath, "main", ["rev-parse", "--verify", "--end-of-options", `${targetRef}^{commit}`])).trim();
       if (now !== item.target_sha) {

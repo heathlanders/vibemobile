@@ -24,7 +24,7 @@ const exec = promisify(execFile);
 
 export type CiCheck = { name: string; state: "passing" | "failing" | "pending" | "skipped"; url?: string };
 export type CiState = "passing" | "failing" | "pending" | "none";
-export type CiPr = { number: number; title: string; state: string; url: string; isDraft: boolean; review: string | null; mergeState: string | null };
+export type CiPr = { number: number; title: string; state: string; url: string; base: string; isDraft: boolean; review: string | null; mergeState: string | null };
 export type CiRun = { name: string; state: CiCheck["state"]; branch: string; url?: string; createdAt?: string };
 export type CiResult =
   | { available: false; reason: string }
@@ -102,7 +102,7 @@ export async function fetchCi(cwd: string, deps: CiDeps): Promise<CiResult> {
 
   let prs: unknown;
   try {
-    prs = json(await deps.gh(["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "1", "--json", "number,title,state,url,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup"]));
+    prs = json(await deps.gh(["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "1", "--json", "number,title,state,url,baseRefName,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup"]));
   } catch (e) {
     return { available: false, reason: ghReason(e) };
   }
@@ -110,7 +110,7 @@ export async function fetchCi(cwd: string, deps: CiDeps): Promise<CiResult> {
   if (first && typeof first.number === "number") {
     const { checks, state } = summarizeChecks(first.statusCheckRollup);
     const pr: CiPr = {
-      number: first.number, title: str(first.title, 200), state: str(first.state, 20), url: httpUrl(first.url) ?? "", isDraft: first.isDraft === true,
+      number: first.number, title: str(first.title, 200), state: str(first.state, 20), url: httpUrl(first.url) ?? "", base: str(first.baseRefName, 200), isDraft: first.isDraft === true,
       review: str(first.reviewDecision, 30) || null, mergeState: str(first.mergeStateStatus, 30) || null,
     };
     return { available: true, repo, branch, pr, checks, checksState: state, runs: [] };

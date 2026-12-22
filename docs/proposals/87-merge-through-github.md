@@ -1,6 +1,6 @@
 # 87 — Merge through GitHub, not the local queue
 
-**Status:** building (accepted by the owner 2026-12-22). Asked: should Approve in the app merge the task's GitHub PR? Checked first; the answer
+**Status:** building (accepted by the owner 2026-12-22; steps 2 and 3 of the approach are built). Asked: should Approve in the app merge the task's GitHub PR? Checked first; the answer
 below is a smaller change.
 
 ## Why

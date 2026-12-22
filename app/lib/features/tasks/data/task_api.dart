@@ -2,6 +2,8 @@ import 'package:dio/dio.dart';
 
 import '../domain/merge_item.dart';
 import '../domain/task.dart';
+import '../../chat/data/ci_api.dart';
+import '../../chat/domain/ci_status.dart';
 import '../../../core/providers.dart';
 
 /// Swarm tasks (proposal 65) — /projects/:id/tasks, /tasks/:id[/dispatch].
@@ -74,6 +76,9 @@ class TaskApi {
     _check(res);
     return MergeItem.fromJson(res.data!);
   }
+
+  /// PR + CI status of a session's branch (proposal 87: what the merge screen shows).
+  Future<CiStatus> ciStatus(String sessionId) => CiApi(_dio).status(sessionId);
 
   /// The project's test command argv, or null when none is set.
   Future<List<String>?> getProjectSettings(String projectId) async {
