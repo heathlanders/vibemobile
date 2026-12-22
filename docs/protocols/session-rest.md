@@ -540,7 +540,7 @@ Tears the session down for good (distinct from a WS close, which only detaches):
 - delete the `sessions` row (cascade `messages`)
 
 A worktree session's checkout is removed **only if nothing would be lost** — clean
-tree, no commits beyond `base_ref`, never `--force` (a hand-deleted directory is
+tree, no git-ignored `.env*` outside `node_modules` (reported as `dirty`), no commits beyond `base_ref`, never `--force` (a hand-deleted directory is
 just pruned). Otherwise it stays on disk and the response is `200`
 `{ "kept": true, "path": "…", "branch": "vibe/s_…", "reason": "dirty"|"commits"|"error" }`
 (the session row is deleted either way). Audited `session.worktree.remove` /
