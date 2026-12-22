@@ -290,20 +290,9 @@ class _ProjectSessionsScreenState extends State<ProjectSessionsScreen> {
                             ? Icons.smart_toy_outlined
                             : (s.isLive ? Icons.terminal : Icons.terminal_outlined)),
                         title: Text(s.label),
-                        subtitle: s.tags.isEmpty
-                            ? Text(_meta(s))
-                            : Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(_meta(s)),
-                                  const SizedBox(height: Spacing.xs),
-                                  Wrap(
-                                    spacing: 4,
-                                    runSpacing: 2,
-                                    children: [for (final t in s.tags) _TagChip(t)],
-                                  ),
-                                ],
-                              ),
+                        // Tags are quiet text, not pills (proposal 84 L4); the chips above filter by them.
+                        subtitle: Text([_meta(s), if (s.tags.isNotEmpty) s.tags.map((t) => '#$t').join(' ')].join('\n')),
+                        isThreeLine: s.tags.isNotEmpty,
                         onTap: s.canOpen ? () => _openSession(s) : null,
                         onLongPress: () => _sessionActions(s), // rename / tags / copy id / kill
                       );
@@ -473,19 +462,3 @@ String _meta(Session s) => [
       if (s.worktreeBranch != null) 'isolated · ${s.worktreeBranch}',
       s.costLabel,
     ].where((p) => p.isNotEmpty).join(' · ');
-
-/// A compact read-only tag label on a session tile (proposal 12).
-class _TagChip extends StatelessWidget {
-  const _TagChip(this.label);
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: Spacing.sm, vertical: 2),
-      decoration: BoxDecoration(color: scheme.secondaryContainer, borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm)),
-      child: Text(label, style: Theme.of(context).textTheme.labelSmall),
-    );
-  }
-}

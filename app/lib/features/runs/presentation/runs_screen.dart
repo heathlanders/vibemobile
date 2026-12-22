@@ -233,8 +233,10 @@ class _LaneCard extends StatelessWidget {
             Text('${item.run.title} · $projectName', style: theme.textTheme.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis),
             const SizedBox(height: Spacing.sm),
             Wrap(spacing: Spacing.sm, runSpacing: Spacing.xs, crossAxisAlignment: WrapCrossAlignment.center, children: [
-              StateChip(s.state),
-              if (item.budgetPaused) const StateChip('budget paused'),
+              // One pill: a budget pause needs the owner, so it takes the pill and the step
+              // state drops to plain text (proposal 84 L4).
+              if (item.budgetPaused) const StateChip('budget paused') else StateChip(s.state),
+              if (item.budgetPaused) Text(s.state, style: theme.textTheme.labelSmall),
               if (cost.isNotEmpty) Text(cost, style: theme.textTheme.labelSmall),
             ]),
             if (reason != null && reason.isNotEmpty) ...[

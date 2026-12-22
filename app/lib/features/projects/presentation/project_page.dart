@@ -189,13 +189,19 @@ class _Header extends StatelessWidget {
         children: [
           Text(age.isEmpty ? 'No activity yet' : 'Last activity $age', style: theme.textTheme.bodySmall),
           const SizedBox(height: Spacing.sm),
+          // One status pill: Needs you, when something waits on the owner. The run and session
+          // counts (and a quiet "Needs you 0") are plain text beside it (proposal 84 L4).
           Wrap(
             spacing: Spacing.sm,
             runSpacing: Spacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Chip(key: const Key('project-needs-you'), avatar: const Icon(Icons.priority_high, size: 18), label: Text('Needs you ${_n(o.needsYou)}')),
-              Chip(key: const Key('project-runs'), label: Text('Runs ${_n(o.activeRuns?.length)} active')),
-              Chip(key: const Key('project-sessions'), label: Text('Sessions ${_n(o.liveSessions?.length)} live')),
+              if ((o.needsYou ?? 0) > 0)
+                Chip(key: const Key('project-needs-you'), avatar: const Icon(Icons.priority_high, size: 18), label: Text('Needs you ${_n(o.needsYou)}'))
+              else
+                Text('Needs you ${_n(o.needsYou)}', key: const Key('project-needs-you'), style: theme.textTheme.bodySmall),
+              Text('Runs ${_n(o.activeRuns?.length)} active', key: const Key('project-runs'), style: theme.textTheme.bodySmall),
+              Text('Sessions ${_n(o.liveSessions?.length)} live', key: const Key('project-sessions'), style: theme.textTheme.bodySmall),
             ],
           ),
         ],

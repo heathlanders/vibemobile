@@ -366,10 +366,8 @@ class _SessionTile extends StatelessWidget {
       visualDensity: VisualDensity.compact,
       selected: selected,
       selectedTileColor: scheme.secondaryContainer,
-      leading: Icon(
-        session.kind == 'claude' ? Icons.smart_toy_outlined : Icons.terminal,
-        color: session.isLive ? scheme.primary : null,
-      ),
+      // One status mark per row, the trailing dot; the kind icon stays neutral (proposal 84 L4).
+      leading: Icon(session.kind == 'claude' ? Icons.smart_toy_outlined : Icons.terminal),
       title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: subtitle == null ? null : Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
