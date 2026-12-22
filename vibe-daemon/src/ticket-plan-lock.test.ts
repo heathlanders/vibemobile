@@ -114,7 +114,7 @@ function capture() {
 const hookOf = (options: any) => options.hooks?.PreToolUse?.[0]?.hooks?.[0] as ((i: any) => Promise<any>) | undefined;
 const denied = (o: any) => o?.hookSpecificOutput?.permissionDecision === "deny";
 
-test("start() passes the PreToolUse hook only for ticket-origin sessions", () => {
+test("start() passes the PreToolUse hook to every session; the plan lock is on ticket-origin ones only", async () => {
   const a = capture();
   const t = new ClaudeSession(seed("ticket"), "s1", "/tmp", a.fn as any, undefined, null, "plan");
   t.start();
@@ -123,7 +123,7 @@ test("start() passes the PreToolUse hook only for ticket-origin sessions", () =>
   const b = capture();
   const n = new ClaudeSession(seed(null), "s1", "/tmp", b.fn as any, undefined, null, "plan");
   n.start();
-  assert.equal(b.calls[0].options.hooks.PreToolUse, undefined);
+  assert.deepEqual(await hookOf(b.calls[0].options)!({ tool_name: "Write", tool_input: {} }), {}); // only the pairing guard
   n.stop();
 });
 
@@ -160,7 +160,7 @@ test("the hook denies in plan, passes through (never allow) for the read-only se
   // the input's own permission_mode is not trusted: the session's mode decides
   assert.ok(denied(await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", permission_mode: "default" })));
   assert.ok(s.setMode("auto"));
-  assert.deepEqual(await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", permission_mode: "plan" }), {});
+  assert.deepEqual(await hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, permission_mode: "plan" }), {});
   assert.ok(s.setMode("plan"));
   assert.ok(denied(await hook({ hook_event_name: "PreToolUse", tool_name: "Bash" })));
   // audited by tool name only

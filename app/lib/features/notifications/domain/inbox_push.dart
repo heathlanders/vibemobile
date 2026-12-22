@@ -101,6 +101,12 @@ bool isSafeId(String? s) => s != null && _safeId.hasMatch(s);
 /// push replaces it in place and `inbox.remove` can cancel it.
 int inboxNoteId(String inboxId) => stableNoteId('inbox:$inboxId');
 
+/// The new-device alert is the exception: any paired device, the new one included, can mark the
+/// row done, and a done row cancels [inboxNoteId]. So each alert gets an id of its own, which no
+/// row change cancels and a later alert does not silently replace.
+int _noteIdFor(InboxItem i) =>
+    isDevicePairedRow(i) ? stableNoteId('device-paired:${i.id}:${i.updatedAt.microsecondsSinceEpoch}') : inboxNoteId(i.id);
+
 const genericTitle = 'VibeMobile needs you';
 
 /// Text with no daemon data: used when the daemon is unreachable or slow.
@@ -137,7 +143,7 @@ PushNote rowNote(InboxItem item, {PushNote? detail}) {
   final base = detail == null ? null : NotePayload.decode(detail.payload);
   final channel = channelForKind(item.kind);
   return PushNote(
-    id: inboxNoteId(item.id),
+    id: _noteIdFor(item),
     title: detail?.title ?? gTitle,
     body: '${detail?.body ?? gBody}$stacked',
     actions: detail?.actions ?? const [],

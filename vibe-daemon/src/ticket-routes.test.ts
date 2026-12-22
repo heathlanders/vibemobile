@@ -19,6 +19,7 @@ async function setup() {
   const db = openDb(":memory:");
   const app = await buildApp(db);
   const { token } = (await app.inject({ method: "POST", url: "/pair", payload: { code: createPairingCode(db), device_name: "t" } })).json();
+  db.exec("DELETE FROM inbox"); // the pairing itself raised the new-device alert (device-alert.test.ts)
   const auth = { authorization: `Bearer ${token}` };
   for (const id of ["p1", "p2"]) db.prepare("INSERT INTO projects (id, path, name, type) VALUES (?,?,?,?)").run(id, `/home/user/${id}`, id, "unknown");
   db.prepare("INSERT INTO discord_servers (guild_id, project_id, created_at) VALUES (?,?,?)").run(G, "p1", "x");

@@ -169,6 +169,10 @@ With auto-allow **off**, every tool call emits a `permission_request` and
   next attach (so a roam mid-approval recovers) — see `ClaudeSession.attach`.
 - Turning auto-allow **on** resolves any pending `permission_request` as an
   allow (audited), so a mid-approval toggle unblocks the turn.
+- **Pairing guard** ([security.md](../security.md) #48): a call that could pair a
+  device always emits a `permission_request`, in Auto mode and with
+  `permissions.approve_all` on too, and switching to Auto does not resolve it. A
+  `PreToolUse` hook returns `ask` so CLI allow rules don't skip it.
 - Never `bypassPermissions` — the gate stays in place (auditing, AskUserQuestion
   routing); auto-allow only changes the default answer.
 

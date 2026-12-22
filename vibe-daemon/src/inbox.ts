@@ -181,6 +181,8 @@ export type NotifyInput = {
   sessionId?: string;
   // false = write the row but send no push (the owner's own action; protocols/inbox.md). Default true.
   push?: boolean;
+  // true = push even while a client reports focus (device-alert.ts only). Default false.
+  evenIfFocused?: boolean;
 };
 
 const nowIso = () => new Date().toISOString();
@@ -207,7 +209,7 @@ export function notify(db: DB, input: NotifyInput, send: PushSender = notifyDevi
     const item = toItem(getRow(db, id)!);
     broadcast(db, { t: "inbox.upsert", item });
 
-    if (PUSH_KINDS.has(kind) && input.push !== false && !anyFocused(db)) {
+    if (PUSH_KINDS.has(kind) && input.push !== false && (input.evenIfFocused || !anyFocused(db))) {
       // Content-free: ids and kinds only (ADR 0013). sessionId is the one-release compat field.
       const data: Record<string, string> = { type: kind, inboxId: id, target: target.kind, targetId: target.id };
       const sid = target.kind === "session" ? target.id : input.sessionId;

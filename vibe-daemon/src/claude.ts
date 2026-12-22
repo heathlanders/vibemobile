@@ -32,6 +32,7 @@ import { cumulativeCostDelta, recordCumulative } from "./spend.js";
 import { capHistory } from "./history.js";
 import { autoScopeDirs, fileToolInScope } from "./file-scope.js";
 import { bashInScope } from "./bash-scope.js";
+import { daemonPort, touchesPairing } from "./pairing-guard.js";
 import { PermissionGate } from "./permission-gate.js";
 import { toolResultImages } from "./attachments.js";
 import { notifySession, resolve as resolveInbox, type InboxKind } from "./inbox.js";
@@ -259,9 +260,9 @@ export class ClaudeSession implements EngineSession {
         systemPrompt: rules ? { type: "preset", preset: "claude_code", append: rules.text } : undefined,
         thinking: showThinking() ? { type: "adaptive", display: "summarized" } : undefined,
         canUseTool: this.canUseTool,
-        // Ticket-origin sessions only: a hook runs before the CLI's allow rules, read-only-Bash and
-        // preapproved-host shortcuts, none of which reach canUseTool (security.md #37).
-        // Worktree workers also queue heavy Bash commands for a governor slot (heavy-hook.ts).
+        // A hook runs before the CLI's allow rules, read-only-Bash and preapproved-host shortcuts, none
+        // of which reach canUseTool: the ticket plan lock (security.md #37) and the pairing guard
+        // (#48) need that. Worktree workers also queue heavy Bash commands for a slot (heavy-hook.ts).
         hooks: this.sdkHooks(),
         onUserDialog: this.onUserDialog,
         resume: resumeId ?? undefined,
@@ -758,15 +759,24 @@ export class ClaudeSession implements EngineSession {
   }
 
   // One PreToolUse callback, so the order is fixed: the ticket plan-mode denial runs first and wins;
-  // only a call it lets through can wait for a heavy slot.
+  // then the pairing guard sends the call to canUseTool; only any other call can wait for a heavy slot
+  // here (a guarded one waits after its approval).
   private sdkHooks() {
     const heavy = this.heavy;
     const wrapUp = { hooks: [this.wrapUpHook] };
-    if (!this.ticketOrigin && !heavy) return { PostToolUse: [wrapUp] };
     const pre = async (input: any, toolUseID: string | undefined, opts?: { signal?: AbortSignal }): Promise<Record<string, unknown>> => {
       if (this.ticketOrigin) {
         const out = await this.ticketPlanHook(input);
         if ("hookSpecificOutput" in out) return out;
+      }
+      if (touchesPairing(String(input?.tool_name), input?.tool_input, daemonPort())) {
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "ask",
+            permissionDecisionReason: "This could pair a new device, so the owner has to approve it.",
+          },
+        };
       }
       // Plan mode: the call is denied anyway, so it must not queue for a slot.
       return heavy && this.mode !== "plan" ? heavy.pre(input, toolUseID, opts?.signal) : {};
@@ -803,7 +813,14 @@ export class ClaudeSession implements EngineSession {
   // A denied call never reaches PostToolUse, so a slot its PreToolUse took is freed here.
   private canUseTool = async (toolName: string, input: Record<string, unknown>, opts: any): Promise<unknown> => {
     const r = (await this.canUseToolInner(toolName, input, opts)) as { behavior?: string } | undefined;
-    if (r?.behavior !== "allow" && typeof opts?.toolUseID === "string") this.heavy?.release(opts.toolUseID);
+    if (r?.behavior !== "allow") {
+      if (typeof opts?.toolUseID === "string") this.heavy?.release(opts.toolUseID);
+    } else if (this.heavy && this.mode !== "plan" && touchesPairing(toolName, input, daemonPort())) {
+      // The hook skipped the slot for a guarded command; take it now that it is approved.
+      const call = { tool_name: toolName, tool_input: input, tool_use_id: opts?.toolUseID };
+      const out = await this.heavy.pre(call, opts?.toolUseID, opts?.signal);
+      if ("hookSpecificOutput" in out) return { behavior: "deny", message: "Cancelled while waiting for a build/test slot." };
+    }
     return r;
   };
 

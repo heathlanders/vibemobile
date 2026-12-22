@@ -267,10 +267,16 @@ InboxPrimary? inboxPrimaryOf(InboxItem i) => switch ((i.kind, i.targetKind)) {
       _ => null,
     };
 
-/// What a row says: its kind's phrase, except the `system_alert` row for the ticket files
-/// size warning (75 G7), which names its cause.
-String inboxRowText(InboxItem i) =>
-    i.kind == 'system_alert' && i.targetKind == 'system' && i.targetId == 'ticket_files' ? 'Ticket attachments passed the size warning' : inboxKindText(i.kind);
+/// The new-device alert (security.md #48).
+bool isDevicePairedRow(InboxItem i) => i.kind == 'system_alert' && i.targetKind == 'system' && i.targetId == 'device-paired';
+
+/// What a row says: its kind's phrase, except the `system_alert` rows for the ticket files
+/// size warning (75 G7) and a new device, which name their cause.
+String inboxRowText(InboxItem i) => isDevicePairedRow(i)
+    ? 'A new device was paired'
+    : i.kind == 'system_alert' && i.targetKind == 'system' && i.targetId == 'ticket_files'
+        ? 'Ticket attachments passed the size warning'
+        : inboxKindText(i.kind);
 
 IconData inboxKindIcon(InboxItem i) => switch (i.kind) {
       'permission' || 'cli_permission' => Icons.gpp_maybe_outlined,

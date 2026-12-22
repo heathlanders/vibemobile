@@ -72,6 +72,10 @@ Work in this order; each step is one small PR with its tests.
   `OPEN`. Tests: `pty-ws.test.ts` (4401 + racing frame never reaches the shell, checked by
   removing the listener drop: 3/3 fail; revoke mid-attach never attaches), `session-ws.test.ts`
   (chat socket 4401). `docs/security.md` row 4 updated.
+- **A3** (2026-12-22, **partly: detection only, still open**). No box-side confirmation or ADR yet, and a
+  paired device can still mint codes and revoke others. What shipped: every new device raises a pushed
+  alert, and a chat session's pairing-related commands always ask the phone (a tripwire, not a
+  sandbox). `docs/security.md` row 48.
 - **A4** (2026-11-19, code half). `recordPairFailure` (`auth.ts`) counts `pair.fail` events across
   all clients in the last hour, since the last lockout. At 20 it marks every unused code used and
   logs `pair.lockout`; pairing stays dead until a new code is minted, and old failures don't

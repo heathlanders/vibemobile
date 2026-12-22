@@ -412,6 +412,19 @@ void main() {
       expect(await noteForPush(data(), inbox: api, push: push), isNull);
     });
 
+    test('new device: shows even when its row is done or gone, and no row change can cancel it', () async {
+      final d = data(type: 'system_alert', target: 'system', targetId: 'device-paired');
+      api.rows = [ibJson('ib1', kind: 'system_alert', targetKind: 'system', targetId: 'device-paired', done: t0)];
+      final first = (await noteForPush(d, inbox: api, push: push))!;
+      expect(first.body, 'A new device was paired');
+      expect(first.id, isNot(inboxNoteId('ib1')), reason: 'a done row cancels inboxNoteId');
+      api.rows = [];
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+      final second = (await noteForPush(d, inbox: api, push: push))!;
+      expect(second.id, isNot(first.id), reason: 'a second device alerts on its own');
+      expect(NotePayload.decode(second.payload)!.inbox!.targetId, 'device-paired');
+    });
+
     test('request already gone: nothing to show', () async {
       api.rows = [ibJson('ib1', targetId: 's1')];
       push.pendingBody = {'title': 't', 'permissions': [], 'dialogs': []};

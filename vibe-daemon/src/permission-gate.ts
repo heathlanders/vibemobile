@@ -18,12 +18,13 @@ import { randomUUID } from "node:crypto";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { previewForTool } from "./diff-preview.js";
+import { daemonPort, touchesPairing } from "./pairing-guard.js";
 
 export type PermissionDecision =
   | { behavior: "allow"; updatedInput: Record<string, unknown> }
   | { behavior: "deny"; message: string };
 
-type Pending = { resolve: (r: PermissionDecision) => void; req: Record<string, unknown> };
+type Pending = { resolve: (r: PermissionDecision) => void; req: Record<string, unknown>; guarded: boolean };
 
 // What the call does, for the audit log (proposal 69 R6; security.md #5): the Bash
 // command, or the path / URL / pattern a tool acts on. One line, 200 chars max —
@@ -83,7 +84,10 @@ export class PermissionGate {
     input: Record<string, unknown>,
     opts?: { toolUseID?: string; title?: string; displayName?: string; description?: string },
   ): Promise<PermissionDecision> {
-    if (this.autoAllow) {
+    // A call that could pair a device always asks (pairing-guard.ts): no auto-allow, no approve_all.
+    const guarded = touchesPairing(toolName, input, daemonPort());
+    if (guarded) logEvent(this.db, "permission.guarded", null, auditDetail(this.sessionId, toolName, input));
+    if (this.autoAllow && !guarded) {
       if (this.inScope(toolName, input)) {
         logEvent(this.db, "permission.auto_allow", null, auditDetail(this.sessionId, toolName, input));
         return Promise.resolve({ behavior: "allow", updatedInput: input });
@@ -112,7 +116,7 @@ export class PermissionGate {
       diffPreview: previewForTool(toolName, input, this.cwd) ?? undefined,
     };
     return new Promise((resolve) => {
-      this.pending.set(toolUseID, { resolve, req });
+      this.pending.set(toolUseID, { resolve, req, guarded });
       this.send(req);
       this.onRequest();
       setTimeout(() => {
@@ -152,11 +156,12 @@ export class PermissionGate {
   }
 
   // Toggle auto-approval. Turning it ON flushes any request already waiting on the
-  // phone (a mid-approval toggle unblocks the turn).
+  // phone (a mid-approval toggle unblocks the turn), except a guarded one.
   setAutoAllow(on: boolean): void {
     this.autoAllow = on;
     if (!on) return;
     for (const [toolUseID, p] of this.pending) {
+      if (p.guarded) continue;
       this.pending.delete(toolUseID);
       logEvent(this.db, "permission.auto_allow", null, auditDetail(this.sessionId, p.req.toolName as string, p.req.input as Record<string, unknown>));
       this.send({ t: "permission_closed", toolUseID });
