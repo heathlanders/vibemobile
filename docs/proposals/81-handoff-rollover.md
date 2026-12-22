@@ -64,6 +64,8 @@ no one is watching (overnight work, run workers).
 session" and the 60% threshold above; automatic handoffs still aren't committed.
 
 ## What shipped
+- **Stale handoffs refused (2026-12-22).** The named file must be non-empty and written since the handoff
+  turn began, else nothing is cleared. Headings are not checked: real handoffs vary.
 - **H4 — automatic (2026-12-22).** A Claude chat whose turn ends at 300k tokens or more
   (`AUTO_HANDOFF_TOKENS`; 80% of the compaction point on a smaller window) rolls over by itself. The
   CLI's default compacts current 1M models near 400k. A turn still running past 300k is told to
