@@ -65,7 +65,7 @@ void main() {
       'timed_out': false,
       'output': 'boom',
       'reason': 'red test',
-      'notes': 'not synced',
+      'notes': ['not synced', 'reset it'], // a list, as merge-queue.ts writes it
     }));
     expect(i.target, 'main');
     expect(i.testedSha, _tested);
@@ -74,7 +74,7 @@ void main() {
     expect(i.result.testExit, 1);
     expect(i.result.output, 'boom');
     expect(i.result.reason, 'red test');
-    expect(i.result.notes, 'not synced');
+    expect(i.result.notes, 'not synced\nreset it');
   });
 
   test('MergeItem.fromJson tolerates a missing or empty result; untested parses', () {

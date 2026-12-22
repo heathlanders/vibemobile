@@ -44,7 +44,7 @@ class MergeResult {
       timedOut: j['timed_out'] == true,
       output: (j['output'] as String?) ?? '',
       reason: j['reason'] as String?,
-      notes: j['notes'] as String?,
+      notes: (j['notes'] as List<dynamic>?)?.join('\n'),
     );
   }
 }
