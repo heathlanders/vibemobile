@@ -184,11 +184,12 @@ export class PermissionGate {
     for (const { req } of this.pending.values()) send(req);
   }
 
-  // Session ending: resolve everything as deny so no turn hangs.
-  resolveAllDenied(): void {
+  // Session ending, or a switch to Plan: resolve everything as deny so no turn hangs.
+  resolveAllDenied(message = "session ended"): void {
     for (const [toolUseID, p] of this.pending) {
       this.send({ t: "permission_closed", toolUseID });
-      p.resolve({ behavior: "deny", message: "session ended" });
+      logEvent(this.db, "permission.deny", null, auditDetail(this.sessionId, p.req.toolName as string, p.req.input as Record<string, unknown>));
+      p.resolve({ behavior: "deny", message });
     }
     this.pending.clear();
     this.settled();

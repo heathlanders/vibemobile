@@ -562,8 +562,8 @@ device through `PUT /projects/:id/settings`, never from the repo and never throu
   `PostToolUseFailure` and `PermissionDenied` free it, and so do an interrupt, a stop or the end of the SDK loop. A wait
   longer than 25 min runs the command anyway (audit `governor.heavy_wait_timeout`); a slot is freed after 60 min
   whatever happens. Ticket-origin sessions keep one composed hook: its plan-mode denial runs first and wins.
-  Known limits: a backgrounded command frees its slot when the tool call returns; in Ask mode the slot is
-  taken before the permission prompt.
+  Known limits: a backgrounded command frees its slot when the tool call returns; a command that
+  asks the phone takes its slot after the approval.
 
 ## GET /presets
 

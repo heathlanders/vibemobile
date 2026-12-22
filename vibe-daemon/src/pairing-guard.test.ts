@@ -267,6 +267,12 @@ test("Ask mode: the hook asks for acting tools and out-of-project reads, not for
   assert.equal(await decision("Read", { file_path: "/tmp/a.txt" }), undefined);
   assert.equal(await decision("Grep", { pattern: "x" }), undefined);
   assert.equal(await decision("ToolSearch", { query: "x" }), undefined);
+  assert.equal(await decision("Agent", { prompt: "x" }), undefined);
+  assert.equal(await decision("AskUserQuestion", {}), undefined);
+  assert.equal(await decision("mcp__vibe-peers__list_tasks", {}), undefined);
+  for (const tool of ["Skill", "EnterWorktree", "ExitWorktree", "CronCreate", "SendMessage", "mcp__vibe-peers__send_message", "ToolFromTheFuture"]) {
+    assert.equal(await decision(tool, {}), "ask", tool);
+  }
   t.s.stop();
 });
 
@@ -291,4 +297,60 @@ test("Ask mode: a heavy command takes its slot after approval, even if the mode 
   assert.equal((await p).behavior, "allow");
   assert.deepEqual(slots, ["a"]);
   t.s.stop();
+});
+
+test("switching to Plan denies what is waiting, and a call the Ask hook already sent", async () => {
+  const t = session("ask");
+  await t.pre({ command: "rm -rf build" }, "Bash", "a");
+  const waiting = t.call({ command: "rm -rf build" }, "a");
+  await t.pre({ command: "touch x" }, "Bash", "b");
+  t.s.setMode("plan");
+  assert.equal((await waiting).behavior, "deny");
+  assert.equal((await t.call({ command: "touch x" }, "b")).behavior, "deny");
+  assert.equal(t.events("permission.auto_allow").length, 0);
+  t.s.stop();
+});
+
+test("switching Auto to Ask during a slot wait still asks, and keeps the slot it got", async () => {
+  let grant!: () => void;
+  const waits: string[] = [];
+  const heavy = { pre: (i: any) => (waits.push(i.tool_use_id), new Promise((r) => (grant = () => r({})))), release() {}, cancel() {} };
+  const t = session("auto", { heavy });
+  const out = t.pre({ command: "npm test" }, "Bash", "a");
+  await new Promise((r) => setImmediate(r));
+  t.s.setMode("ask");
+  grant();
+  assert.equal((await out).hookSpecificOutput.permissionDecision, "ask");
+  const p = t.call({ command: "npm test" }, "a");
+  t.s.onPermission("a", true);
+  assert.equal((await p).behavior, "allow");
+  assert.deepEqual(waits, ["a"], "no second wait");
+  t.s.stop();
+});
+
+test("a failing hook asks; under the ticket plan lock it denies", async () => {
+  const real = console.error;
+  console.error = () => {};
+  try {
+    const t = session("auto");
+    (t.s as any).askReason = () => { throw new Error("db"); };
+    assert.equal((await t.pre({ command: "ls" })).hookSpecificOutput.permissionDecision, "ask");
+    t.s.stop();
+    const k = session("plan", { origin: "ticket" });
+    (k.s as any).ticketPlanHook = async () => { throw new Error("db"); };
+    assert.equal((await k.pre({ command: "ls" })).hookSpecificOutput.permissionDecision, "deny");
+    k.s.stop();
+  } finally {
+    console.error = real;
+  }
+});
+
+test("a skill's own shell lines can't run a pairing command, in any mode", async () => {
+  for (const mode of ["ask", "auto", "plan"] as const) {
+    const t = session(mode);
+    const run = (command: string) => t.options().hooks.PreSkillShellCommand[0].hooks[0]({ tool_name: "Bash", tool_input: { command } });
+    assert.equal((await run("npm run pair:new")).hookSpecificOutput.permissionDecision, "deny");
+    assert.deepEqual(await run("git status"), {});
+    t.s.stop();
+  }
 });
