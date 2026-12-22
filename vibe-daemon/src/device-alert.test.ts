@@ -62,6 +62,33 @@ test("a row written straight into the DB alerts on its first use, once", async (
   await app.close();
 });
 
+test("a swapped token on a known device alerts, once", async () => {
+  const db = openDb(":memory:");
+  insertDevice(db, "d_old", "old");
+  const { app, pushes } = await setup(db);
+  assert.equal((await get(app, "old")).statusCode, 200);
+  db.prepare("UPDATE devices SET token_hash = ? WHERE id = 'd_old'").run(sha256("swapped"));
+  assert.equal((await get(app, "swapped")).statusCode, 200);
+  assert.equal((await get(app, "swapped")).statusCode, 200);
+  assert.equal(pushes.length, 1);
+  await app.close();
+});
+
+test("a revoked device put back alerts again, even with its old token", async () => {
+  const { db, app, pushes } = await setup();
+  insertDevice(db, "d_owner", "owner");
+  insertDevice(db, "d_planted", "t1");
+  await get(app, "owner");
+  await get(app, "t1");
+  assert.equal(pushes.length, 2);
+  const del = await app.inject({ method: "DELETE", url: "/devices/d_planted", headers: { authorization: "Bearer owner" } });
+  assert.equal(del.statusCode, 204);
+  insertDevice(db, "d_planted", "t1");
+  assert.equal((await get(app, "t1")).statusCode, 200);
+  assert.equal(pushes.length, 3);
+  await app.close();
+});
+
 test("devices already there at startup are known", async () => {
   const db = openDb(":memory:");
   insertDevice(db, "d_old", "old");

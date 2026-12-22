@@ -7,6 +7,7 @@ import '../../sessions/data/session_api.dart';
 import '../../sessions/domain/session.dart';
 import '../../runs/presentation/run_detail_screen.dart';
 import '../../runs/presentation/runs_screen.dart';
+import '../../settings/presentation/devices_screen.dart';
 import '../../system/presentation/system_screen.dart';
 import '../../tickets/presentation/ticket_detail_screen.dart';
 import '../../tasks/presentation/tasks_panel.dart';
@@ -19,7 +20,8 @@ import '../domain/inbox_item.dart';
 /// - session: that chat or terminal (looked up on the daemon if the host's list lacks it)
 /// - merge, task: the project's Tasks panel (it holds the merge queue)
 /// - run: the run's detail
-/// - system: Usage for `usage_reset`, Runs for the governor (`governor`, `budget-day`), else Server health
+/// - system: Usage for `usage_reset`, Runs for the governor (`governor`, `budget-day`), Paired devices for
+///   `device-paired`, else Server health
 /// - ticket: the ticket's detail screen (fetched by id)
 /// - anything else: the project, if there is one
 Future<void> openInboxTarget(
@@ -50,7 +52,9 @@ Future<void> openInboxTarget(
           ? UsageScreen(creds: creds)
           : item.targetId == 'governor' || item.targetId == 'budget-day'
               ? RunsScreen(creds: creds)
-              : SystemScreen(creds: creds);
+              : isDevicePairedRow(item)
+                  ? DevicesScreen(creds: creds)
+                  : SystemScreen(creds: creds);
       await Navigator.of(context).push(sharedAxisRoute(screen));
     case 'ticket':
       final id = int.tryParse(item.targetId);

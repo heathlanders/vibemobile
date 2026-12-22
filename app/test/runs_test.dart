@@ -7,6 +7,7 @@ import 'package:vibemobile/features/dashboard/presentation/desktop_shell.dart';
 import 'package:vibemobile/features/inbox/domain/inbox_item.dart';
 import 'package:vibemobile/features/inbox/presentation/inbox_nav.dart';
 import 'package:vibemobile/features/notifications/domain/inbox_push.dart';
+import 'package:vibemobile/features/settings/presentation/devices_screen.dart';
 import 'package:vibemobile/features/runs/data/runs_api.dart';
 import 'package:vibemobile/features/runs/domain/governor.dart';
 import 'package:vibemobile/features/runs/domain/run.dart';
@@ -464,6 +465,12 @@ void main() {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
       }
     }
+
+    testWidgets('a new-device alert opens Paired devices', (tester) async {
+      await open(tester, ib('ib1', kind: 'system_alert', targetKind: 'system', targetId: 'device-paired', project: null));
+      expect(find.byType(DevicesScreen), findsOneWidget);
+      await drain(tester);
+    });
 
     testWidgets('target run opens the run detail', (tester) async {
       await open(tester, item('run_stalled', target: 'run'));

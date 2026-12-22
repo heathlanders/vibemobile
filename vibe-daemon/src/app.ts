@@ -10,7 +10,7 @@ import type { IncomingMessage } from "node:http";
 import type { WebSocket } from "ws";
 import type { DB } from "./db.js";
 import { authenticate, createPairingCode, pairDevice, recordPairFailure, logEvent, PAIR_TTL_MIN, type Device } from "./auth.js";
-import { devicePaired, deviceSeen, loadKnownDevices } from "./device-alert.js";
+import { devicePaired, deviceSeen, forgetDevice, loadKnownDevices } from "./device-alert.js";
 import type { PushSender } from "./inbox.js";
 import { scanProjects, upsertProjects, projectRoots } from "./scanner.js";
 import { realTmux, type Tmux } from "./tmux.js";
@@ -252,6 +252,7 @@ export async function buildApp(
     const { id } = req.params as { id: string };
     const info = db.prepare("DELETE FROM devices WHERE id = ?").run(id);
     if (info.changes === 0) return reply.code(404).send({ error: "not found" });
+    forgetDevice(db, id);
     // Codes a lost device minted die with it, or they'd outlive the revoke (ADR 0029).
     db.prepare("UPDATE pairing_codes SET used = 1 WHERE issued_by = ? AND used = 0").run(id);
     logEvent(db, "device.revoked", id, `by ${(req as { device?: Device }).device?.id ?? "unknown"}`);

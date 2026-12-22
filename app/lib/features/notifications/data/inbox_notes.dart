@@ -152,7 +152,8 @@ Future<PushNote?> noteAfterAnswer(
 }
 
 /// The note for an FCM push that carries an `inboxId`. Null = show nothing (and cancel
-/// any note already shown): the row is gone or done, or its request is.
+/// any note already shown): the row is gone or done, or its request is. The new-device alert
+/// always shows, from the push alone: the new device could have marked its row done.
 Future<PushNote?> noteForPush(
   PushData d, {
   required InboxApi inbox,
@@ -161,6 +162,16 @@ Future<PushNote?> noteForPush(
   Duration wait = noteFetchTimeout,
 }) async {
   final id = d.inboxId!;
+  final target = d.target ?? (d.sessionId != null ? 'session' : 'system');
+  final fromPush = InboxItem(
+    id: id,
+    kind: d.type,
+    targetKind: target,
+    targetId: d.targetId ?? d.sessionId ?? '',
+    createdAt: DateTime.now(),
+    updatedAt: DateTime.now(),
+  );
+  if (isDevicePairedRow(fromPush)) return rowNote(fromPush);
   InboxItem? row;
   var reachable = true;
   try {
@@ -169,16 +180,7 @@ Future<PushNote?> noteForPush(
   } catch (_) {
     reachable = false;
   }
-  final target = d.target ?? (d.sessionId != null ? 'session' : 'system');
-  final item = row ??
-      InboxItem(
-        id: id,
-        kind: d.type,
-        targetKind: target,
-        targetId: d.targetId ?? d.sessionId ?? '',
-        createdAt: DateTime.now(),
-        updatedAt: DateTime.now(),
-      );
+  final item = row ?? fromPush;
   return noteForRow(item, push: push, shown: shown, fetchDetail: reachable, wait: wait);
 }
 

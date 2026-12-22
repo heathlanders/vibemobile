@@ -276,6 +276,10 @@ check.
   request. After a button answers a request, the app refetches `/pending` and re-renders
   the row's note with the next request; it cancels only when none is left (or the row
   is done).
+- **New-device alert.** `device-paired` is the exception to the two rules above: any paired
+  device, the new one included, can mark the row done. The phone shows it from the push alone
+  (no fetch) under an id of its own per alert, so no row change cancels it and a second new
+  device raises a second notification. A tap opens Paired devices.
 - **Foreground prompt notes.** A phone in the foreground with a prompt in an off-screen
   session raises a local note itself. If the session's open inbox row is already held,
   the note is the row's (`inboxNoteId`, so a later push replaces it in place).
