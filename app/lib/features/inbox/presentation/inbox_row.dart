@@ -52,8 +52,8 @@ List<Widget> inboxPrimaryButtons(InboxItem item, void Function(InboxPrimary p, {
 enum InboxMenu { open, done, hour, tomorrow }
 
 /// One Inbox row: icon + title, then project, kind and context as one quiet line, age and
-/// stack count; a Needs-you row adds its primary action on one line (proposal 84 L3: no
-/// pills). All target text is plain [Text].
+/// stack count; a Needs-you row adds its primary action on one line, in its own strip below
+/// (proposal 84 L3: no pills). All target text is plain [Text].
 class InboxRow extends StatelessWidget {
   const InboxRow({
     super.key,
@@ -92,56 +92,66 @@ class InboxRow extends StatelessWidget {
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(Spacing.lg, Spacing.sm, Spacing.xs, Spacing.sm),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Icon(inboxKindIcon(item), size: 20, color: unread ? scheme.error : muted, semanticLabel: inboxRowText(item)),
-              ),
-              const SizedBox(width: Spacing.md),
-              Expanded(
-                child: Column(
+              // With buttons below, this block is kept taller than their strip, so the row's centre
+              // is always here: a tap meant to open the row can't land on Allow (proposal 84 L6).
+              ConstrainedBox(
+                constraints: BoxConstraints(minHeight: buttons.isEmpty ? 0 : kMinInteractiveDimension + Spacing.sm),
+                child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      data.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(fontWeight: unread ? FontWeight.w700 : FontWeight.w400, color: dimmed ? muted : null),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Icon(inboxKindIcon(item), size: 20, color: unread ? scheme.error : muted, semanticLabel: inboxRowText(item)),
                     ),
-                    const SizedBox(height: 2),
-                    Row(children: [
-                      Expanded(child: Text(data.line2(withProject: showProject), maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: muted))),
-                      if (item.count > 1) Text(' ×${item.count}', style: theme.textTheme.bodySmall?.copyWith(color: muted)),
-                    ]),
-                    if (buttons.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: Spacing.xs),
-                        child: Row(children: [
-                          for (final (n, b) in buttons.indexed) ...[if (n > 0) const SizedBox(width: Spacing.sm), Flexible(child: b)],
-                        ]),
+                    const SizedBox(width: Spacing.md),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            data.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(fontWeight: unread ? FontWeight.w700 : FontWeight.w400, color: dimmed ? muted : null),
+                          ),
+                          const SizedBox(height: 2),
+                          Row(children: [
+                            Expanded(child: Text(data.line2(withProject: showProject), maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: muted))),
+                            if (item.count > 1) Text(' ×${item.count}', style: theme.textTheme.bodySmall?.copyWith(color: muted)),
+                          ]),
+                        ],
                       ),
+                    ),
+                    const SizedBox(width: Spacing.sm),
+                    Padding(padding: const EdgeInsets.only(top: 2), child: Text(data.age, style: theme.textTheme.bodySmall)),
+                    if (onMenu != null)
+                      PopupMenuButton<InboxMenu>(
+                        tooltip: 'Done or snooze',
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.more_vert, size: 20),
+                        onSelected: onMenu,
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: InboxMenu.open, child: Text('Open')),
+                          PopupMenuItem(value: InboxMenu.done, child: Text('Done')),
+                          PopupMenuItem(value: InboxMenu.hour, child: Text('Snooze 1 hour')),
+                          PopupMenuItem(value: InboxMenu.tomorrow, child: Text('Snooze until tomorrow 9:00')),
+                        ],
+                      )
+                    else
+                      const SizedBox(width: Spacing.sm),
                   ],
                 ),
               ),
-              const SizedBox(width: Spacing.sm),
-              Padding(padding: const EdgeInsets.only(top: 2), child: Text(data.age, style: theme.textTheme.bodySmall)),
-              if (onMenu != null)
-                PopupMenuButton<InboxMenu>(
-                  tooltip: 'Done or snooze',
-                  padding: EdgeInsets.zero,
-                  icon: const Icon(Icons.more_vert, size: 20),
-                  onSelected: onMenu,
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: InboxMenu.open, child: Text('Open')),
-                    PopupMenuItem(value: InboxMenu.done, child: Text('Done')),
-                    PopupMenuItem(value: InboxMenu.hour, child: Text('Snooze 1 hour')),
-                    PopupMenuItem(value: InboxMenu.tomorrow, child: Text('Snooze until tomorrow 9:00')),
-                  ],
-                )
-              else
-                const SizedBox(width: Spacing.sm),
+              // The action strip, lined up under the title (icon width + gap).
+              if (buttons.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(left: 20 + Spacing.md, top: Spacing.sm),
+                  child: Row(children: [
+                    for (final (n, b) in buttons.indexed) ...[if (n > 0) const SizedBox(width: Spacing.sm), Flexible(child: b)],
+                  ]),
+                ),
             ],
           ),
         ),

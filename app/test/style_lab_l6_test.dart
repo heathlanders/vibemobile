@@ -246,7 +246,7 @@ const _markers = {
   'Workspace (desktop)': 'No session open',
   'ticket list': 'Dark mode',
   'ticket detail': 'Login fails after',
-  'settings': 'Settings',
+  'settings': 'CONNECTION',
 };
 
 final _screens = <String, _Pump>{
@@ -262,12 +262,13 @@ final _screens = <String, _Pump>{
 
 // ---- text contrast: known false positives of the stock guideline ----
 //
-// The stock guideline picks the most frequent light and dark pixel in each text's box. For small
-// regular-weight text in a wide, mostly empty box (12 px labels), or text clipped by a horizontal
-// scroll view (code blocks), the most frequent "dark" pixel is an anti-aliased grey or a neighbouring
-// surface, and it reports a ratio far below the real one (1.2 to 3.6 against a computed 6.5 to 15).
-// These few nodes are left out of the stock check and their real colours are asserted instead; every
-// other node on the screen still goes through the stock guideline unchanged.
+// The stock guideline compares the most frequent light pixel with the most frequent dark pixel in each
+// text's box. It misreads two cases here (pixel counts in docs/style-lab/L6.md):
+// - thin 12 px strokes rarely cover a whole pixel, so a half-covered edge pixel outnumbers the real
+//   text colour;
+// - the long code line's box runs past its horizontal scroll view, so both "modes" are backgrounds.
+// These nodes are left out of the stock check and their real colours are asserted instead; every other
+// node on the screen still goes through the stock guideline unchanged.
 
 const _codeLine = 'export function verify(token: string): boolean {\n  return store.has(hash(token));\n}';
 const _toolRun = '3 tool calls · Read ×2 · Grep';
@@ -473,6 +474,27 @@ void main() {
       expect(find.bySemanticsLabel('Needs you'), findsOneWidget);
       handle.dispose();
     });
+  });
+
+  // A mis-tap on Allow grants a permission, so the buttons keep out of the row's centre.
+  group('Inbox row: the centre opens the peek, never Allow or Deny', () {
+    for (final scale in [1.0, 2.0]) {
+      testWidgets('phone width, ${(scale * 100).round()}% text', (tester) async {
+        await _inbox(tester, Brightness.dark, scale);
+        final row = find.byKey(const ValueKey('inbox-i1'));
+        final centre = tester.getCenter(row);
+        for (final label in ['Allow', 'Deny']) {
+          final button = find.descendant(of: row, matching: find.ancestor(of: find.text(label), matching: find.bySubtype<ButtonStyleButton>()));
+          final rect = tester.getRect(button);
+          expect(rect.height, greaterThanOrEqualTo(48));
+          expect(rect.width, greaterThanOrEqualTo(48));
+          expect(rect.top, greaterThan(centre.dy), reason: '$label reaches the centre line');
+        }
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('peek-i1')), findsOneWidget);
+      });
+    }
   });
 
   // ---- 3 + 4. 200% text and the guidelines ----

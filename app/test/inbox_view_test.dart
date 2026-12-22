@@ -205,8 +205,7 @@ void main() {
 
     testWidgets('tapping a row peeks (marks it read); Open hands it to the host', (tester) async {
       await pump(tester, rows: [ibJson('i1')]);
-      // The row's title line: its action buttons (now 48 dp tall) sit lower, so the centre is theirs.
-      await tester.tapAt(tester.getTopCenter(find.byKey(const ValueKey('inbox-i1'))) + const Offset(0, 14));
+      await tester.tap(find.byKey(const ValueKey('inbox-i1')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('peek-i1')), findsOneWidget);
       expect(opened, isEmpty);
