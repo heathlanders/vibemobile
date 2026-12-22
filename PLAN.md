@@ -185,7 +185,7 @@ proposal's *What shipped* when merged.
 
 **CI ([72](docs/proposals/72-ci-and-release-hygiene.md)).**
 - [x] 72 Q1: `ci.yml` runs analyze + tests for app and daemon
-- [ ] 72 Q1 (owner): make the `app` and `daemon` checks required on main
+- [x] 72 Q1: all five checks required on main, no bypass (2026-12-22, [87](docs/proposals/87-merge-through-github.md) step 1)
 - [x] 72 Q2: daemon `tsconfig.json` + `typecheck`, clean, in CI
 - [x] 72 Q4: `release.sh` builds before tagging; `--rollback`
 - [x] 72 Q3: zod schemas on incoming WS frames
@@ -282,7 +282,7 @@ Owner reviews the plan before any step starts. One PR per step; owner approves m
 - [x] O3 verification gate: tests, then a fresh reviewer session; capped retries; then the merge queue
 - [x] O4 runs view (desktop + phone): run tree, lanes, checkpoints in the Inbox, headroom gauge (first slice of 79)
 - [x] O5 dogfood: 76 T1 through the loop end to end → Phase 1 done
-- [ ] O9a drain before restart (daemon half shipped 2026-12-22, #152; left: app button, trial against the real CLI) ([82](docs/proposals/82-drain-before-restart.md)): owner-only drain mode, safe-point turn to busy sessions, restart when all safe (replaces cross-session messaging for this)
+- [ ] O9a drain before restart (daemon #152 and app card #157 merged 2026-12-22, three real-CLI trials passed; left: "Restart now" button with an ADR + `reviewer` pass, and a real-CLI retry of #157's faster `ready`) ([82](docs/proposals/82-drain-before-restart.md)): owner-only drain mode, safe-point turn to busy sessions, restart when all safe (replaces cross-session messaging for this)
 - [ ] Phase 2, each as a run: O6–O10 (78); 79 U0–U5 + U1b (lag readout, IA, Inbox by state + project page + ticket priority/links = 76 T3, design pass, ticket view = 76 T4, performance; U1b wireframes during O5); code editor: E1 owner repro list → fixes (suspects: re-open doesn't jump to line, silent "not paired" on open, window may not come to front; phone perf check never done), E2 proposal 60 phases 2–3 (format/lint, git gutter/blame) only if still wanted; 76 T2; C3 + paperwork (B0/B3/C3, ADR 0034, 74/75 shipped); cleanup (close 05, ADR 0011, B0 scratch steps, 64 header, 27/28 README rows); owner-only ops (68 A4 raw TCP forward, 69 R7 backup dir, 72 Q1 required checks, 72 Q6 license, PLAN.md:51 placeholder, A4 Windows checks → ADR 0033)
 
 **Roadmap view ([83](docs/proposals/83-roadmap-view.md)).** Plan only (owner 2026-12-18): not building yet.
@@ -296,6 +296,16 @@ Owner reviews the plan before any step starts. One PR per step; owner approves m
 - [x] A daemon: `built_note`, `close_built`, review from approved, resolve note, batch + clear routes; `reviewer` pass (#136)
 - [x] B app: built chip/badge on all open states, Built filter, multi-select + batch bar, results sheet (#138)
 - [x] Deploy: daemon restarted, app v1.0.47
+
+**Merge through GitHub ([87](docs/proposals/87-merge-through-github.md)).** Building (owner 2026-12-22).
+- [x] 1 GitHub settings: required checks, auto-merge, merge commits only; `release.sh` merges through a PR (#159)
+- [x] 2 merge screen shows the PR, base and checks, with Open on GitHub · 3 daemon refuses Approve for a GitHub project
+- [ ] Deploy (daemon + app), then check the screen and Open on GitHub on the phone
+
+**Approvals (2026-12-22).**
+- [ ] Pairing guard: alert on every new device, pairing commands always ask (#162; needs a daemon restart and an app release)
+- [ ] Ask mode asks even where CLI allow rules would skip it (#163)
+- [ ] Owner decides: Auto mode's out-of-scope prompts (skipped by the same allow rules; about 75 a day if restored as is) and commands in Plan mode
 
 **Style lab ([84](docs/proposals/84-style-lab.md)).** Accepted 2026-12-20; on `ui/style-lab`, nothing ships without a keep.
 - [x] L0 direction boards: owner picked A · Quiet + status strip (#137)
