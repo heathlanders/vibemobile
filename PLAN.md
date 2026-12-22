@@ -282,7 +282,7 @@ Owner reviews the plan before any step starts. One PR per step; owner approves m
 - [x] O3 verification gate: tests, then a fresh reviewer session; capped retries; then the merge queue
 - [x] O4 runs view (desktop + phone): run tree, lanes, checkpoints in the Inbox, headroom gauge (first slice of 79)
 - [x] O5 dogfood: 76 T1 through the loop end to end → Phase 1 done
-- [ ] O9a drain before restart ([82](docs/proposals/82-drain-before-restart.md)): owner-only drain mode, safe-point turn to busy sessions, restart when all safe (replaces cross-session messaging for this)
+- [ ] O9a drain before restart (daemon half shipped 2026-12-22, #152; left: app button, trial against the real CLI) ([82](docs/proposals/82-drain-before-restart.md)): owner-only drain mode, safe-point turn to busy sessions, restart when all safe (replaces cross-session messaging for this)
 - [ ] Phase 2, each as a run: O6–O10 (78); 79 U0–U5 + U1b (lag readout, IA, Inbox by state + project page + ticket priority/links = 76 T3, design pass, ticket view = 76 T4, performance; U1b wireframes during O5); code editor: E1 owner repro list → fixes (suspects: re-open doesn't jump to line, silent "not paired" on open, window may not come to front; phone perf check never done), E2 proposal 60 phases 2–3 (format/lint, git gutter/blame) only if still wanted; 76 T2; C3 + paperwork (B0/B3/C3, ADR 0034, 74/75 shipped); cleanup (close 05, ADR 0011, B0 scratch steps, 64 header, 27/28 README rows); owner-only ops (68 A4 raw TCP forward, 69 R7 backup dir, 72 Q1 required checks, 72 Q6 license, PLAN.md:51 placeholder, A4 Windows checks → ADR 0033)
 
 **Roadmap view ([83](docs/proposals/83-roadmap-view.md)).** Plan only (owner 2026-12-18): not building yet.
@@ -299,12 +299,12 @@ Owner reviews the plan before any step starts. One PR per step; owner approves m
 
 **Style lab ([84](docs/proposals/84-style-lab.md)).** Accepted 2026-12-20; on `ui/style-lab`, nothing ships without a keep.
 - [x] L0 direction boards: owner picked A · Quiet + status strip (#137)
-- [ ] L1 tokens ✓ · LAB ✓ · L2 chat blocks ✓ · L3 Inbox ✓ (on `ui/style-lab`) · L5 status strip + Live Update · L4 pill diet · L6 a11y · L7 perf
+- [ ] L1 tokens ✓ · LAB ✓ · L2 chat blocks ✓ · L3 Inbox ✓ · L4 pill diet ✓ · L5 status strip + Live Update ✓ · L6 a11y ✓ (all on `ui/style-lab`, none tried on a device) · L7 perf
 - [ ] Keep/drop table; kept items land on main one PR each
 
 **Workspace tab groups ([86](docs/proposals/86-workspace-tab-groups.md)).**
 - [x] Server limits in `/system`, tab cap from them, tabs grouped by project (#143)
-- [ ] App release 1.0.48
+- [x] App release 1.0.48
 
 **After the base is fixed:** pick from [73](docs/proposals/73-post-review-direction.md). Code
 editor phases (proposal 60) wait until then.
