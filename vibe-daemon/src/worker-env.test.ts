@@ -461,7 +461,7 @@ test("ClaudeSession composes the ticket hook and the heavy hook: ticket denial f
   }
 });
 
-test("non-worktree, non-ticket sessions get no hooks; worktree workers get their env", async () => {
+test("non-worktree, non-ticket sessions get no PreToolUse hook; worktree workers get their env", async () => {
   const db = seed();
   addSession(db, "s_plain", false);
   addSession(db, "s_wt");
@@ -476,7 +476,7 @@ test("non-worktree, non-ticket sessions get no hooks; worktree workers get their
   };
   const a = new ClaudeSession(db, "s_plain", "/tmp", fn as any, undefined, null, "auto");
   a.start();
-  assert.equal(calls[0].hooks, undefined);
+  assert.equal(calls[0].hooks.PreToolUse, undefined);
   assert.equal(calls[0].env.VIBE_PORT_BASE, undefined);
   const b = new ClaudeSession(db, "s_wt", "/tmp", fn as any, undefined, null, "auto");
   b.start();

@@ -15,6 +15,35 @@ export const HANDOFF_INSTRUCTION =
 /** First turn after the `/clear`: reads the exact file the handoff turn wrote. */
 export const resumePrompt = (path: string): string => `Read ${path} and continue from it.`;
 
+// ---- automatic rollover (proposal 81 H4) ----------------------------------------
+
+/** Hand off by itself from here on: under the 400k where the CLI's default auto-compaction starts. */
+export const AUTO_HANDOFF_TOKENS = 300_000;
+
+/** At the automatic handoff point: 300k, or 80% of the way to compaction on a smaller window. */
+export const atHandoffPoint = (c: { tokens: number; max: number; autoCompactAt: number | null }, limit = AUTO_HANDOFF_TOKENS): boolean =>
+  c.tokens >= Math.min(limit, 0.8 * (c.autoCompactAt ?? c.max));
+
+/** Mid-turn notice (PostToolUse additionalContext): a long turn must end before a handoff can start. */
+export const WRAP_UP_NOTICE =
+  "[Notice from VibeMobile, not typed by the user.] This conversation is close to its context limit. Pause here, " +
+  "even though the task is not finished: do not start the next step or a subagent, only leave files and git in a safe " +
+  "state, then end your turn. Nothing is lost: you will be asked for a Handoff right after, and then continue the task " +
+  "from it with a clean context.";
+
+/** The automatic handoff turn: written but not committed, and nothing else touched (owner decision, proposal 81). */
+export const AUTO_HANDOFF_INSTRUCTION =
+  "[Notice from VibeMobile, not typed by the user.] Write a Handoff for this session to docs/handoffs/YYYY-MM-DD-<slug>.md " +
+  "(follow docs/WORKFLOW.md if it exists). Sections: State (branch, last commit, tests passing?), Done, Not done, " +
+  "Next step (one concrete action), Waiting on the owner (open questions word for word, and what they already approved " +
+  "or ruled out), Gotchas, Commands to resume. Do not commit it and change no other file. Then reply with just its path.";
+
+/** The turn after an automatic `/clear`: nobody asked for it, so it must not invent work or answer for the owner. */
+export const autoResumePrompt = (path: string): string =>
+  `[Notice from VibeMobile, not typed by the user.] Read ${path}; it is your own Handoff from before the context was cleared. ` +
+  "If work was in progress, continue it. If the work was finished or is waiting on the owner, start nothing: " +
+  "repeat any open question in a few lines and end your turn.";
+
 // Same rule as the app's H1 parser: plain, backticked or absolute; the last one wins.
 const HANDOFF_PATH = /[\w.~/-]*docs\/handoffs\/[\w.-]+\.md/g;
 
