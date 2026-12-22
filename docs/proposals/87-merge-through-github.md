@@ -1,6 +1,6 @@
 # 87 — Merge through GitHub, not the local queue
 
-**Status:** idea (2026-12-22). Asked: should Approve in the app merge the task's GitHub PR? Checked first; the answer
+**Status:** building (accepted by the owner 2026-12-22). Asked: should Approve in the app merge the task's GitHub PR? Checked first; the answer
 below is a smaller change.
 
 ## Why
@@ -30,7 +30,9 @@ below is a smaller change.
 - Revisit, with an ADR and a separate narrow token, if merging inside the app is still wanted after 1 to 3.
 
 ## Risks / open
-- `scripts/release.sh` pushes its version commit straight to `main`; required checks would block it. Release through a
-  PR, or allow the owner to bypass. Settle this before step 1.
+- `scripts/release.sh` pushed its version commit straight to `main`; it now merges it through a PR, so no bypass is
+  needed. Checks add several minutes to a release.
+- PRs need not be up to date with `main` before merging, so two green PRs can still break `main` together; CI on
+  `main` shows it.
 - A session holding the owner's `gh` login can change these settings. Only a separate account for sessions fixes that.
 - Not checked: whether PR links open in GitHub Mobile on the owner's phone.

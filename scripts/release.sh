@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Cut a release (proposal 51): bump the version, build the signed APK here, then
-# commit, tag and push (a failed build leaves no tag, proposal 72 Q4), fetch the
+# commit, merge through a PR once its checks pass (main is protected, proposal 87),
+# tag and push (a failed build or check leaves no tag, proposal 72 Q4), fetch the
 # Windows zip from GitHub Actions, and publish both to the release dir that
 # `tailscale serve --set-path /dl` exposes on the tailnet.
 #
@@ -78,10 +79,27 @@ if [ "$apk" = 1 ]; then
   cp app/build/app/outputs/flutter-apk/app-release.apk "$tmp/vibemobile-$version.apk"
 fi
 
-# 3. Commit, tag, push. The tag push starts .github/workflows/release-windows.yml.
+# 3. Commit, merge it through a PR, tag. main takes no direct push. The commit is made on local
+#    main, so this checkout never switches branch (the daemon runs from it).
+#    The tag push starts .github/workflows/release-windows.yml.
+branch="release/$tag"
 git commit -qm "chore(release): $tag" app/pubspec.yaml
-git tag -a "$tag" -m "$tag"
-git push origin main "$tag"
+commit="$(git rev-parse HEAD)"
+undo() { git reset -q --keep "$commit~1"; die "$1; nothing merged or tagged. Drop the PR and branch before retrying: gh pr close $branch --delete-branch"; }
+git push -q origin "$commit:refs/heads/$branch" || undo "could not push $branch"
+gh pr create --base main --head "$branch" --title "chore(release): $tag" --body "Version bump by scripts/release.sh." || undo "could not open the release PR"
+poll="${VIBE_RELEASE_POLL:-15}"
+for _ in $(seq 20); do # checks take a moment to register; "no checks" is not a pass
+  [ "$(gh pr view "$branch" --json statusCheckRollup --jq '.statusCheckRollup | length')" != 0 ] && break
+  sleep "$poll"
+done
+gh pr checks "$branch" --watch --interval "$poll" >/dev/null || undo "the release PR's checks failed"
+gh pr merge "$branch" --merge --delete-branch=false --match-head-commit "$commit" || undo "could not merge the release PR"
+git fetch -q origin main
+git merge -q --ff-only origin/main || die "merged, but local main could not follow origin/main; not tagged"
+git tag -a "$tag" -m "$tag" "$commit" # the commit the APK was built from
+git push origin "$tag"
+git push -q origin --delete "$branch" || true
 echo "release: pushed $tag (build $build)"
 untag="git push --delete origin $tag && git tag -d $tag"
 
@@ -116,7 +134,7 @@ mv "$out/.latest.json.tmp" "$out/latest.json"
 
 # Keep the newest $keep of each kind.
 for pat in 'vibemobile-[0-9]*.apk' 'vibemobile-windows-*.zip'; do
-  (cd "$out" && ls -1 $pat 2>/dev/null | sort -V | head -n -"$keep" | xargs -r rm -f)
+  (cd "$out" && { ls -1 $pat 2>/dev/null || true; } | sort -V | head -n -"$keep" | xargs -r rm -f)
 done
 
 # Windows installer for new PCs: `irm <dl>/install.ps1 | iex`.
