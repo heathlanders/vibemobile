@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/platform.dart';
 import '../../../core/session_attention.dart';
+import '../../../core/status_strip.dart';
 import '../../../core/token_store.dart';
 import '../../inbox/data/inbox_notifier.dart';
 import '../../inbox/presentation/inbox_screen.dart';
@@ -151,7 +152,11 @@ class _DesktopShellState extends State<DesktopShell> {
   Widget build(BuildContext context) {
     final compact = DesktopShell.isCompact(context);
     return Scaffold(
-      body: Row(children: [
+      body: StatusStripHost(
+        creds: widget.creds,
+        desktop: true,
+        onOpen: (e) => openStripEntry(context, widget.creds, e, openSession: (s) => DesktopNav.openSession?.call(s)),
+        child: Row(children: [
         NavigationRail(
           selectedIndex: _index,
           onDestinationSelected: _select,
@@ -184,6 +189,7 @@ class _DesktopShellState extends State<DesktopShell> {
           ]),
         ),
       ]),
+      ),
     );
   }
 }

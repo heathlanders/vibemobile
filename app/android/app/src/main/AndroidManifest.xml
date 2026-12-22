@@ -10,6 +10,9 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Push (ADR 0013): Android 13+ runtime permission to show notifications. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Run Live Updates (proposal 84 L5b): lets Android 16 promote the ongoing run
+         progress notification to a status-bar chip. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- In-app update: hand the downloaded APK to the system installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- No cloud/device-transfer backup (proposal 71 S2): the token lives in secure storage,

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/providers.dart';
 import '../../../core/session_attention.dart';
 import '../../../core/spacing.dart';
+import '../../../core/status_strip.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../chat/presentation/chat_screen.dart';
@@ -301,7 +302,11 @@ class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProvid
       },
       child: Scaffold(
         resizeToAvoidBottomInset: false,
-        body: LayoutBuilder(
+        body: StatusStripHost(
+          creds: widget.creds,
+          desktop: false,
+          onOpen: (e) => openStripEntry(context, widget.creds, e, sessions: _sessions, openSession: _openSession),
+          child: LayoutBuilder(
           builder: (context, box) {
             _range = box.maxWidth - PhoneShell.peek;
             final bottom = MediaQuery.paddingOf(context).bottom;
@@ -392,6 +397,7 @@ class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProvid
               },
             );
           },
+        ),
         ),
       ),
     );
