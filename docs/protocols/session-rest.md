@@ -866,7 +866,8 @@ prefix (`permission` covers `permission.allow|deny|auto_allow|timeout`).
 
 `GET /devices` returns `{id, name, paired_at, last_seen, current}`; `current`
 marks the calling device so the client can warn that revoking it signs the app
-out. `DELETE /devices/:id` is unchanged (security.md #4) — the app now calls it.
+out. Every new device (a successful `POST /pair`, or a first-seen id written straight
+into the DB) raises the pushed `device-paired` alert ([inbox.md](inbox.md)). `DELETE /devices/:id` is unchanged (security.md #4) — the app now calls it.
 
 ## External sessions (discovery)
 

@@ -215,6 +215,7 @@ async function setup() {
   const { db, send } = seed();
   const app = await buildApp(db);
   const { token } = (await app.inject({ method: "POST", url: "/pair", payload: { code: createPairingCode(db), device_name: "pixel" } })).json();
+  db.exec("DELETE FROM inbox"); // the pairing itself raised the new-device alert (device-alert.test.ts)
   const auth = { authorization: `Bearer ${token}` };
   return { db, app, auth, token, send };
 }

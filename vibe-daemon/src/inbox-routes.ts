@@ -48,6 +48,7 @@ const SYSTEM_TITLES: Record<string, string> = {
   ticket_files: "Ticket files are large",
   usage: "Plan usage",
   governor: "Waiting for headroom",
+  "device-paired": "A new device was paired",
 };
 
 type Described = { title: string; context: string };

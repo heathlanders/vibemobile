@@ -102,7 +102,7 @@ session and run lists.
 | `verify_failed` | yes | A run step's verification gate gave up: still failing after the maximum cycles, or it could not run (`task`, the step's task id; `VIBE_VERIFY_MAX_CYCLES`, default 3). Budget exhaustion mid-verification raises `budget_paused` instead ([proposal 78](../proposals/78-orchestration-graph-and-loop.md) O3) |
 | `cli_permission` | yes | A `claude` CLI session outside the daemon waits for an approval (answered in its terminal) |
 | `cli_question` | yes | Same, for a question or dialog |
-| `system_alert` | yes | Box problem (`targetId` `system`), the ticket files size warning (`targetId` `ticket_files`), or a daemon SDK query stopped for using a model API key instead of the Claude subscription (`targetId` `api-key-billing`; stacks per block; details in the audit log as `session.blocked_api_key`, [ADR 0037](../decisions/0037-subscription-only-no-model-api-keys.md)) |
+| `system_alert` | yes | Box problem (`targetId` `system`), the ticket files size warning (`targetId` `ticket_files`), or a daemon SDK query stopped for using a model API key instead of the Claude subscription (`targetId` `api-key-billing`; stacks per block; details in the audit log as `session.blocked_api_key`, [ADR 0037](../decisions/0037-subscription-only-no-model-api-keys.md)), or a new device (`targetId` `device-paired`; stacks; title "A new device was paired", no device name; pushed even while focused; [security.md](../security.md) #48) |
 | `done` | no | Turn finished |
 | `task_review` | no | |
 | `cli_waiting` | no | A CLI session has been idle waiting for a reply |
@@ -121,7 +121,7 @@ not written at all.
 Targets today: session kinds (`permission`, `question`, `done`, `limit_*`, `cli_*`) point
 at the `session`; `merge_*` at the `merge` queue item; `task_review` at the `task`;
 `system_alert` (`targetId` `system`, `ticket_files` for the ticket files size warning,
-see [discord-socket.md](./discord-socket.md), or `api-key-billing` for a blocked model API key) and `usage_reset` (`targetId` `usage`) at
+see [discord-socket.md](./discord-socket.md), `api-key-billing` for a blocked model API key, or `device-paired` for a new device) and `usage_reset` (`targetId` `usage`) at
 `system` with no project; `orphan_process` at `system` (`orphan:<pid>:<start ticks>`), with the
 project when attributed. The `ticket_*` kinds point at the `ticket`: `targetId` is the
 ticket's integer id as a string, `projectId` its project. They are raised by the ticket
@@ -147,7 +147,9 @@ Called as `notify(db, {kind, projectId, target})`.
    Otherwise insert.
 2. Broadcast `inbox.upsert` on `/events`.
 3. If the kind is in the push set and no client currently reports focus, send the push.
-   See [focus](#focus-and-suppression).
+   See [focus](#focus-and-suppression). One exception: the new-device alert
+   (`system_alert`, `device-paired`) is pushed even while a client is focused, since that
+   client may not be the owner's.
 
 ## Push payload
 
@@ -240,7 +242,7 @@ then applies frames. On reconnect it refetches.
 ### Focus and suppression
 
 A push is skipped only while at least one connected client's last `focus` frame said
-`focused: true`. A socket that closes counts as unfocused. No sockets, or no `focus`
+`focused: true` (never for the `device-paired` alert). A socket that closes counts as unfocused. No sockets, or no `focus`
 frame yet, means **send** (fail open). This replaces the old "any socket attached"
 check.
 

@@ -27,6 +27,7 @@ async function setup(mapped = true) {
   const db = openDb(":memory:");
   const app = await buildApp(db);
   const { token } = (await app.inject({ method: "POST", url: "/pair", payload: { code: createPairingCode(db), device_name: "t" } })).json();
+  db.exec("DELETE FROM inbox"); // the pairing itself raised the new-device alert (device-alert.test.ts)
   const auth = { authorization: `Bearer ${token}` };
   for (const id of ["p1", "p2"]) {
     mkdirSync(join(ROOT, id), { recursive: true });

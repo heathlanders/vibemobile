@@ -10,6 +10,8 @@ import type { IncomingMessage } from "node:http";
 import type { WebSocket } from "ws";
 import type { DB } from "./db.js";
 import { authenticate, createPairingCode, pairDevice, recordPairFailure, logEvent, PAIR_TTL_MIN, type Device } from "./auth.js";
+import { devicePaired, deviceSeen, loadKnownDevices } from "./device-alert.js";
+import type { PushSender } from "./inbox.js";
 import { scanProjects, upsertProjects, projectRoots } from "./scanner.js";
 import { realTmux, type Tmux } from "./tmux.js";
 import { createSession, registerSessionRoutes } from "./sessions.js";
@@ -84,7 +86,8 @@ export async function buildApp(
   registry: ClaudeRegistry = new Map(),
   queryFn?: unknown, // injectable Agent SDK query (tests); default = real SDK
   streamTextFn?: unknown, // injectable Vercel AI SDK streamText (native tests); default = real
-  opts: { logger?: boolean } = {}, // server.ts turns it on (pino → stdout → journald); tests stay quiet
+  // logger: server.ts turns it on (pino → stdout → journald); tests stay quiet. push: the new-device alert's sender (tests).
+  opts: { logger?: boolean; push?: PushSender } = {},
 ): Promise<FastifyInstance> {
   // The daemon binds localhost and `tailscale serve` is the only ingress, so the
   // socket peer is always 127.0.0.1. Trust X-Forwarded-For from loopback ONLY:
@@ -102,6 +105,7 @@ export async function buildApp(
     }
     return reply.code(status).send({ error: err.message });
   });
+  loadKnownDevices(db); // any device that appears later without a pairing raises an alert
   const authLimit = authFailLimiter();
   await app.register(rateLimit, { global: false }); // opt-in per route
   await app.register(websocket);
@@ -131,6 +135,7 @@ export async function buildApp(
       if (authLimit.fail(req.ip)) logEvent(db, "auth.ratelimit", null, req.ip);
       return reply.code(401).send({ error: "unauthorized" });
     }
+    deviceSeen(db, device.id, opts.push);
     (req as { device?: Device }).device = device;
     deviceOf.set(req.raw, device.id);
   });
@@ -162,6 +167,7 @@ export async function buildApp(
         recordPairFailure(db, device_name);
         return reply.code(401).send({ error: "invalid or expired code" });
       }
+      devicePaired(db, result.device_id, opts.push);
       return reply.code(201).send(result); // { device_id, token } — token shown once
     },
   );

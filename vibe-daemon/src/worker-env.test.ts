@@ -461,7 +461,7 @@ test("ClaudeSession composes the ticket hook and the heavy hook: ticket denial f
   }
 });
 
-test("non-worktree, non-ticket sessions get no PreToolUse hook; worktree workers get their env", async () => {
+test("a plain session's PreToolUse hook takes no slot; worktree workers get their env", async () => {
   const db = seed();
   addSession(db, "s_plain", false);
   addSession(db, "s_wt");
@@ -476,7 +476,9 @@ test("non-worktree, non-ticket sessions get no PreToolUse hook; worktree workers
   };
   const a = new ClaudeSession(db, "s_plain", "/tmp", fn as any, undefined, null, "auto");
   a.start();
-  assert.equal(calls[0].hooks.PreToolUse, undefined);
+  assert.equal(calls[0].hooks.PreToolUse[0].timeout, undefined);
+  assert.equal(calls[0].hooks.PostToolUseFailure, undefined);
+  assert.deepEqual(await calls[0].hooks.PreToolUse[0].hooks[0](bashInput("npm test")), {});
   assert.equal(calls[0].env.VIBE_PORT_BASE, undefined);
   const b = new ClaudeSession(db, "s_wt", "/tmp", fn as any, undefined, null, "auto");
   b.start();
