@@ -135,6 +135,10 @@ export function ticketPlanHookOutput(mode: SessionMode, toolName: unknown) {
   };
 }
 
+// What Ask mode always sends to the phone, even where a CLI settings rule allows it: tools that run
+// commands, change files or reach the network. Reads inside the project stay silent.
+const ASK_MODE_TOOLS = new Set(["Bash", "Monitor", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch"]);
+
 export class ClaudeSession implements EngineSession {
   // Every attached client (phone + desktop) gets every frame; first answer wins.
   private readonly sockets = new Set<WebSocket>();
@@ -172,6 +176,7 @@ export class ClaudeSession implements EngineSession {
   private readonly ticketOrigin: boolean;
   // Worktree workers only: heavy Bash commands wait for a governor slot (heavy-hook.ts, proposal 78 O1b).
   private heavy: HeavyHolds | null = null;
+  private slotAfterApproval = new Set<string>(); // tool call ids the hook sent to the phone before a slot
   // Tool-permission round-trips run through the shared gate (permission-gate.ts,
   // ADR 0008). AskUserQuestion / other dialogs stay here (Claude-specific).
   private readonly gate: PermissionGate;
@@ -759,8 +764,8 @@ export class ClaudeSession implements EngineSession {
   }
 
   // One PreToolUse callback, so the order is fixed: the ticket plan-mode denial runs first and wins;
-  // then the pairing guard sends the call to canUseTool; only any other call can wait for a heavy slot
-  // here (a guarded one waits after its approval).
+  // then a call the phone must answer (pairing guard, Ask mode) is sent to canUseTool; only any other
+  // call can wait for a heavy slot here (an asked one waits after its approval).
   private sdkHooks() {
     const heavy = this.heavy;
     const wrapUp = { hooks: [this.wrapUpHook] };
@@ -769,14 +774,10 @@ export class ClaudeSession implements EngineSession {
         const out = await this.ticketPlanHook(input);
         if ("hookSpecificOutput" in out) return out;
       }
-      if (touchesPairing(String(input?.tool_name), input?.tool_input, daemonPort())) {
-        return {
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "ask",
-            permissionDecisionReason: "This could pair a new device, so the owner has to approve it.",
-          },
-        };
+      const reason = this.askReason(String(input?.tool_name), input?.tool_input);
+      if (reason) {
+        if (heavy && typeof input?.tool_use_id === "string") this.slotAfterApproval.add(input.tool_use_id);
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } };
       }
       // Plan mode: the call is denied anyway, so it must not queue for a slot.
       return heavy && this.mode !== "plan" ? heavy.pre(input, toolUseID, opts?.signal) : {};
@@ -792,6 +793,15 @@ export class ClaudeSession implements EngineSession {
       PostToolUseFailure: [{ hooks: [post] }],
       PermissionDenied: [{ hooks: [post] }],
     };
+  }
+
+  // Why this call must reach canUseTool whatever the CLI's allow rules say; null = leave it to the CLI.
+  private askReason(tool: string, input: unknown): string | null {
+    if (touchesPairing(tool, input, daemonPort())) return "This could pair a new device, so the owner has to approve it.";
+    if (this.mode !== "ask") return null;
+    const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+    const asks = ASK_MODE_TOOLS.has(tool) || !fileToolInScope(tool, args, this.cwd, autoScopeDirs(this.db, this.cwd));
+    return asks ? "This session is in Ask mode." : null;
   }
 
   private ticketPlanHook = async (input: { tool_name?: unknown; tool_input?: unknown }): Promise<Record<string, unknown>> => {
@@ -812,11 +822,12 @@ export class ClaudeSession implements EngineSession {
   // shared permission gate (permission-gate.ts), same as the native engine.
   // A denied call never reaches PostToolUse, so a slot its PreToolUse took is freed here.
   private canUseTool = async (toolName: string, input: Record<string, unknown>, opts: any): Promise<unknown> => {
+    // The hook skipped the slot for a call it sent here; take it once the call is approved.
+    const needsSlot = this.slotAfterApproval.delete(opts?.toolUseID);
     const r = (await this.canUseToolInner(toolName, input, opts)) as { behavior?: string } | undefined;
     if (r?.behavior !== "allow") {
       if (typeof opts?.toolUseID === "string") this.heavy?.release(opts.toolUseID);
-    } else if (this.heavy && this.mode !== "plan" && touchesPairing(toolName, input, daemonPort())) {
-      // The hook skipped the slot for a guarded command; take it now that it is approved.
+    } else if (this.heavy && this.mode !== "plan" && needsSlot) {
       const call = { tool_name: toolName, tool_input: input, tool_use_id: opts?.toolUseID };
       const out = await this.heavy.pre(call, opts?.toolUseID, opts?.signal);
       if ("hookSpecificOutput" in out) return { behavior: "deny", message: "Cancelled while waiting for a build/test slot." };

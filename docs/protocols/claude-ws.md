@@ -184,7 +184,7 @@ frame:
 
 | Mode | SDK `permissionMode` | Gate | Behavior |
 |------|----------------------|------|----------|
-| `ask` | `default` | auto-allow off | every tool call round-trips (above) |
+| `ask` | `default` | auto-allow off | commands, file changes and web calls always round-trip (above), as do reads outside the project folders: a `PreToolUse` hook returns `ask`, so allow rules in `~/.claude/settings.json` don't skip them. Reads inside stay silent |
 | `auto` | `default` | auto-allow on | the daemon default (proposal 18) |
 | `plan` | `plan` | auto-allow on (reads) | read-only research; the SDK refuses writes itself |
 

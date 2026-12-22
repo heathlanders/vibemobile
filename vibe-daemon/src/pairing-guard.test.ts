@@ -130,13 +130,13 @@ function session(mode: "ask" | "auto" | "plan", o: { origin?: string; timeoutMs?
   s.start();
   const asked = () => ws.frames.filter((f: any) => f.t === "permission_request").map((f: any) => f.toolUseID as string);
   const call = (input: Record<string, unknown>, toolUseID: string, tool = "Bash") => options.canUseTool(tool, input, { toolUseID }) as Promise<any>;
-  const pre = (input: Record<string, unknown>, tool = "Bash") =>
-    options.hooks.PreToolUse[0].hooks[0]({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input, tool_use_id: "t1" }) as Promise<any>;
+  const pre = (input: Record<string, unknown>, tool = "Bash", id = "t1") =>
+    options.hooks.PreToolUse[0].hooks[0]({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input, tool_use_id: id }) as Promise<any>;
   const events = (kind: string) => db.prepare("SELECT detail FROM events WHERE kind = ?").all(kind) as { detail: string }[];
   return { db, s, options: () => options, asked, call, pre, events };
 }
 
-test("every session's PreToolUse hook answers 'ask' for a guarded call and nothing otherwise", async () => {
+test("every session's PreToolUse hook answers 'ask' for a guarded call, and nothing for an ordinary one outside Ask mode", async () => {
   for (const mode of ["ask", "auto", "plan"] as const) {
     const t = session(mode);
     assert.equal(t.options().hooks.PreToolUse.length, 1);
@@ -145,7 +145,7 @@ test("every session's PreToolUse hook answers 'ask' for a guarded call and nothi
     assert.equal(out.hookSpecificOutput.permissionDecision, "ask");
     assert.ok(out.hookSpecificOutput.permissionDecisionReason);
     assert.equal((await t.pre({ file_path: "/x/vibe.db" }, "Write")).hookSpecificOutput.permissionDecision, "ask");
-    assert.deepEqual(await t.pre({ command: "git status" }), {});
+    if (mode !== "ask") assert.deepEqual(await t.pre({ command: "git status" }), {});
     t.s.stop();
   }
 });
@@ -229,16 +229,19 @@ test("a guarded command takes its heavy slot only after it is approved", async (
   const command = "npm test && npm run pair:new";
   assert.equal((await t.pre({ command })).hookSpecificOutput.permissionDecision, "ask");
   assert.deepEqual(slots, [], "no slot and no wait before approval");
+  await t.pre({ command }, "Bash", "g1");
   const denied = t.call({ command }, "g1");
   t.s.onPermission("g1", false);
   await denied;
   assert.deepEqual(slots, []);
+  await t.pre({ command }, "Bash", "g2");
   const ok = t.call({ command }, "g2");
   t.s.onPermission("g2", true);
   assert.equal((await ok).behavior, "allow");
   assert.deepEqual(slots, [command]);
   // the wait for a slot was cancelled (interrupt): the command must not run unslotted
   cancelled = true;
+  await t.pre({ command }, "Bash", "g3");
   const stopped = t.call({ command }, "g3");
   t.s.onPermission("g3", true);
   assert.equal((await stopped).behavior, "deny");
@@ -246,5 +249,46 @@ test("a guarded command takes its heavy slot only after it is approved", async (
   cancelled = false;
   await t.pre({ command: "npm test" });
   assert.deepEqual(slots.at(-1), "npm test");
+  t.s.stop();
+});
+
+// ---- Ask mode: CLI settings allow rules skip canUseTool, so the hook sends these calls there ----
+
+test("Ask mode: the hook asks for acting tools and out-of-project reads, not for reads inside", async () => {
+  const t = session("ask");
+  const decision = async (tool: string, input: Record<string, unknown>) => (await t.pre(input, tool)).hookSpecificOutput?.permissionDecision;
+  assert.equal(await decision("Bash", { command: "ls" }), "ask");
+  assert.equal(await decision("Monitor", { command: "tail -f x" }), "ask");
+  for (const tool of ["Write", "Edit", "MultiEdit"]) assert.equal(await decision(tool, { file_path: "/tmp/a.txt" }), "ask", tool);
+  assert.equal(await decision("NotebookEdit", { notebook_path: "/tmp/a.ipynb" }), "ask");
+  assert.equal(await decision("WebFetch", { url: "https://example.com" }), "ask");
+  assert.equal(await decision("WebSearch", { query: "x" }), "ask");
+  assert.equal(await decision("Read", { file_path: "/etc/passwd" }), "ask");
+  assert.equal(await decision("Read", { file_path: "/tmp/a.txt" }), undefined);
+  assert.equal(await decision("Grep", { pattern: "x" }), undefined);
+  assert.equal(await decision("ToolSearch", { query: "x" }), undefined);
+  t.s.stop();
+});
+
+test("Ask mode follows a live mode switch", async () => {
+  const t = session("auto");
+  assert.deepEqual(await t.pre({ command: "ls" }), {});
+  t.s.setMode("ask");
+  assert.equal((await t.pre({ command: "ls" })).hookSpecificOutput.permissionDecision, "ask");
+  t.s.setMode("auto");
+  assert.deepEqual(await t.pre({ command: "ls" }), {});
+  t.s.stop();
+});
+
+test("Ask mode: a heavy command takes its slot after approval, even if the mode flips to Auto meanwhile", async () => {
+  const slots: string[] = [];
+  const heavy = { pre: async (i: any) => (slots.push(i.tool_use_id), {}), release() {}, cancel() {} };
+  const t = session("ask", { heavy });
+  await t.pre({ command: "npm test" }, "Bash", "a");
+  const p = t.call({ command: "npm test" }, "a");
+  assert.deepEqual(slots, []);
+  t.s.setMode("auto");
+  assert.equal((await p).behavior, "allow");
+  assert.deepEqual(slots, ["a"]);
   t.s.stop();
 });
