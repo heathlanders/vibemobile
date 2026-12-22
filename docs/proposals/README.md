@@ -96,5 +96,6 @@ its wire/schema impact so promotion to a protocol is mechanical.
 | 84 | [Style lab](84-style-lab.md) | New UI look tried in a side-by-side lab build (`ui/style-lab`, `.lab` app id): L0 direction boards, L1 tokens, L2 chat blocks, L3 Inbox by state, L4 pill diet, L5 signature element, L6 a11y + reduce motion, L7 perf; keep/drop per experiment; prior art checked: adapt | accepted (2026-12-20; 79 U2; L0 first) |
 | 85 | [Ticket review and batch close](85-ticket-review-batch-close.md) | Built flag on every open state + evidence note on `resolve_ticket`, Built filter with count, `close_built` op (needs the flag → done_confirmed), batch close / send for review / not done with per-ticket results; owner-only, no auto-close | accepted (2026-12-20) |
 | 86 | [Workspace tab groups](86-workspace-tab-groups.md) | Tab cap from the server's live limits (`GET /system` limits), tabs auto-grouped by project with collapsible header chips, group drag, Close group | accepted (2026-12-20) |
+| 87 | [Merge through GitHub](87-merge-through-github.md) | Required checks + auto-merge on `main`, PR status and link on the merge screen, refuse local Approve for GitHub projects; Approve merging the PR itself checked and not recommended | idea (2026-12-22) |
 
 Status: `idea` → `accepted` → `building` → `shipped` (then move detail to the ADR/protocol).
