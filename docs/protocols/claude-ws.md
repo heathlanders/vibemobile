@@ -184,7 +184,7 @@ frame:
 
 | Mode | SDK `permissionMode` | Gate | Behavior |
 |------|----------------------|------|----------|
-| `ask` | `default` | auto-allow off | every tool call round-trips (above) |
+| `ask` | `default` | auto-allow off | every tool round-trips (above) except a short silent list (`ASK_MODE_SILENT` in `claude.ts`): file reads inside the session's own checkout, the model's task lists, starting a subagent (its own calls ask), read-only peer tools. A `PreToolUse` hook returns `ask`, so CLI allow rules don't skip it. Approving a `Skill` also approves the shell lines inside it. Switching to Plan denies what is waiting |
 | `auto` | `default` | auto-allow on | the daemon default (proposal 18) |
 | `plan` | `plan` | auto-allow on (reads) | read-only research; the SDK refuses writes itself |
 
