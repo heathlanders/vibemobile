@@ -512,6 +512,11 @@ export class ClaudeSession implements EngineSession {
     return this.status.running;
   }
 
+  private endedTurns = 0; // SDK results seen
+  turnsEnded(): number {
+    return this.endedTurns;
+  }
+
   rollingOver(): boolean {
     return this.roll !== null;
   }
@@ -1100,6 +1105,7 @@ export class ClaudeSession implements EngineSession {
         break;
       }
       case "result": {
+        this.endedTurns++;
         // total_cost_usd and modelUsage are CUMULATIVE for the conversation (spend.ts) → record deltas.
         const cost = cumulativeCostDelta(this.db, this.id, msg.total_cost_usd ?? 0);
         // Still accumulate the API-equivalent cost in the DB (audit/telemetry), but

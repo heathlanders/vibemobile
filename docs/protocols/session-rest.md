@@ -394,9 +394,11 @@ State is in memory: a restart ends the drain. There is no restart endpoint.
   work:[{kind, id, projectId, title, state}]}`. `state` is derived live: `busy`, `waiting_owner` (a prompt waits on
   the owner), `safe`, `timed_out` (not safe at the deadline) or `terminal`. A chat session is `safe` only after it
   has been continuously idle for 30 s: no running or queued turn, no pending prompt, not rolling over, no live
-  background task; an engine that cannot report `busy()` is never safe. After a notice the 30 s counts only once a
-  tick has seen the session go idle and then busy again (the notice's own turn); until then it needs 120 s of
-  continuous idle, so a notice absorbed into the running turn, or one slow to start, never reads as safe early. `work` lists what has no live session:
+  background task; an engine that cannot report `busy()` is never safe. After a notice the 30 s counts only once the notice
+  is confirmed: two turns have finished since it was sent (the running one, then the notice's own; the engine counts
+  them, so a turn shorter than the ticker interval is not missed), or a tick has seen the session go idle and then
+  busy again. Until then it needs 120 s of continuous idle: a notice absorbed into the running turn ends only one
+  turn and cannot be told apart from one that has not started. `work` lists what has no live session:
   `verify` (a step being verified in a running run; a cancelled run leaves its step marked, which does not count) and `merge` (an item rebasing, testing or merging).
   `ready` = every chat session is `safe` and `work` is empty, **or** the deadline passed. `forced: true` means it is
   ready only because the deadline passed; a client must never show that as safe. Terminals never block `ready`.
@@ -415,8 +417,9 @@ already claimed, and `governor.heavy()` slots are not gated. If verification fee
 notifies it like any busy session.
 
 Background tasks: the SDK's `background_tasks_changed` message (a full replacement set; ambient tasks ignored) is
-tracked per session and counted as busy. This was only checked with a fake message, never against a real CLI, so
-treat it as best effort: a background shell or subagent the CLI does not report is not covered by `safe`.
+tracked per session and counted as busy. Checked against the real CLI on 2026-12-22 (one run, a background Bash
+task); background subagents were not checked. Treat it as best effort: a background shell or subagent the CLI does
+not report is not covered by `safe`.
 
 ## GET /governor
 
