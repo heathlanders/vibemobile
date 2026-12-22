@@ -509,3 +509,57 @@ test("background tasks that outlive a turn keep the session unsafe (checked with
   assert.equal(await t.state("s1"), "safe");
   s.stop();
 });
+
+// The notice is confirmed by counting finished turns, so a turn shorter than the ticker interval is not missed.
+const resultRows = (t: ReturnType<typeof mk>) => (t.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE role = 'result'").get() as { n: number }).n;
+
+test("two turns ending between ticks (the running one, then the notice's) confirm the notice: safe at 30 s", async () => {
+  const t = mk();
+  seeded(t, "/tmp");
+  const seen: string[] = [];
+  const turn1 = gate();
+  const s = new ClaudeSession(t.db, "s1", "/tmp", fakeQuery(seen, [[/^work/, turn1.p]]) as any);
+  s.start();
+  t.registry.set("s1", s);
+  s.pushUser("work");
+  await waitFor(() => seen.length === 1);
+  await t.call("POST"); // the notice queues behind the running turn
+  turn1.open();
+  await waitFor(() => resultRows(t) === 2); // both ended; no tick ran meanwhile
+  t.wait(2000);
+  t.wait(SAFE_MS - 1000);
+  assert.equal(await t.state("s1"), "busy");
+  t.wait(1000);
+  assert.equal(await t.state("s1"), "safe");
+  s.stop();
+});
+
+test("one turn ending after a notice (absorbed into it) stays unconfirmed: safe only at 120 s", async () => {
+  const t = mk();
+  seeded(t, "/tmp");
+  const seen: string[] = [];
+  const q = (params: { prompt: AsyncIterable<any> }) =>
+    (async function* () {
+      yield { type: "system", subtype: "init", session_id: "x", model: "m" };
+      const input = params.prompt[Symbol.asyncIterator]();
+      seen.push((await input.next()).value.message.content);
+      yield { type: "stream_event", event: { type: "message_start" } };
+      seen.push((await input.next()).value.message.content); // the notice, folded into the running turn
+      yield { type: "result", subtype: "success", total_cost_usd: 0 };
+      await input.next();
+    })();
+  const s = new ClaudeSession(t.db, "s1", "/tmp", q as any);
+  s.start();
+  t.registry.set("s1", s);
+  s.pushUser("work");
+  await waitFor(() => seen.length === 1);
+  await t.call("POST");
+  await waitFor(() => resultRows(t) === 1);
+  assert.deepEqual(seen, ["work", DRAIN_TURN]);
+  t.wait(2000);
+  t.wait(UNCONFIRMED_SAFE_MS - 1000);
+  assert.equal(await t.state("s1"), "busy");
+  t.wait(1000);
+  assert.equal(await t.state("s1"), "safe");
+  s.stop();
+});

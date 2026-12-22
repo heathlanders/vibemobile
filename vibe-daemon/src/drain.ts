@@ -21,8 +21,9 @@ const MIN_SEC = 60;
 const MAX_SEC = 3600;
 export const TICK_MS = 2_000;
 export const SAFE_MS = 30_000; // a session is safe only after this long continuously idle
-// Until a tick has seen a notified session go idle and then busy again (the notice's own turn), a longer idle is
-// required: the notice may be absorbed into the running turn, or its turn may take a while to start.
+// A notice is confirmed once its own turn has been seen: two turns ended since it was sent (the running one, then
+// the notice's), or a tick saw the session go idle and then busy again. Until then a longer idle is required: the
+// notice may be absorbed into the running turn, or its turn may take a while to start.
 export const UNCONFIRMED_SAFE_MS = 120_000;
 export const EXPIRE_MS = 30 * 60_000; // auto-cancel this long after the deadline
 
@@ -37,9 +38,9 @@ export const CANCEL_TURN = "The restart was cancelled. If you stopped only becau
 
 export type DrainState = "busy" | "waiting_owner" | "safe" | "timed_out" | "terminal";
 type Ctx = { db: DB; registry: EngineRegistry; now: () => number; tickMs: number };
-// One notified session: the engine instance told (a restarted worker is a new instance) and how far its notice got:
-// 0 = sent, 1 = a tick saw it idle afterwards, 2 = it went busy again (the notice turn started).
-type Notified = { engine: EngineSession; stage: 0 | 1 | 2 };
+// One notified session: the engine instance told (a restarted worker is a new instance), its finished-turn count
+// then, and what the ticks saw: 0 = sent, 1 = idle afterwards, 2 = busy again (the notice turn started).
+type Notified = { engine: EngineSession; turns: number; stage: 0 | 1 | 2 };
 type Drain = Ctx & { startedAt: number; deadline: number; notified: Map<string, Notified>; idleSince: Map<string, number>; timer: ReturnType<typeof setInterval> };
 
 let drain: Drain | null = null;
@@ -71,6 +72,8 @@ function sendTurn(s: EngineSession, id: string, text: string): boolean {
   }
 }
 
+const confirmed = (n: Notified): boolean => n.stage === 2 || (n.engine.turnsEnded?.() ?? 0) - n.turns >= 2;
+
 /** Record idle time and send the notice once per drain to any busy session not yet notified. */
 function tick(d: Drain): number {
   const t = d.now();
@@ -95,8 +98,9 @@ function tick(d: Drain): number {
       if (!d.idleSince.has(r.id)) d.idleSince.set(r.id, t);
       if (n?.stage === 0) n.stage = 1;
     }
+    const turns = s.turnsEnded?.() ?? 0;
     if (!n && turnBusy(s) && sendTurn(s, r.id, DRAIN_TURN)) {
-      d.notified.set(r.id, { engine: s, stage: 0 });
+      d.notified.set(r.id, { engine: s, turns, stage: 0 });
       d.idleSince.delete(r.id);
       sent++;
     }
@@ -143,7 +147,7 @@ function view() {
       const s = d.registry.get(r.id);
       const n = d.notified.get(r.id);
       if (!s) state = "safe";
-      else if (!unsafe(s) && t - (d.idleSince.get(r.id) ?? t) >= (n && n.engine === s && n.stage < 2 ? UNCONFIRMED_SAFE_MS : SAFE_MS)) state = "safe";
+      else if (!unsafe(s) && t - (d.idleSince.get(r.id) ?? t) >= (n && n.engine === s && !confirmed(n) ? UNCONFIRMED_SAFE_MS : SAFE_MS)) state = "safe";
       else state = waiting(s) ? "waiting_owner" : "busy";
       if (state !== "safe" && past) state = "timed_out";
     }

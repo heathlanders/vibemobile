@@ -69,6 +69,8 @@ export interface EngineSession {
   rewind?(sdkUuid: string, dryRun: boolean): Promise<RewindResult>;
   // True while a turn is running (rewind is refused mid-turn).
   busy?(): boolean;
+  // Count of finished turns; drain uses it to see that its notice turn has run (proposal 82).
+  turnsEnded?(): number;
   // True while a handoff rollover is in progress (drain sends nothing then; proposal 82).
   rollingOver?(): boolean;
   // Live (non-ambient) background tasks outliving a turn; drain counts them as busy.

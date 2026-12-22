@@ -122,6 +122,7 @@ export class NativeSession implements EngineSession {
   private messages: ModelMessage[] = []; // committed conversation (resume = replay)
   private inbox: ModelMessage[] = []; // user turns awaiting a run (kept out of `messages` until their turn, so a concurrent pushUser can't reorder a generated reply)
   private running = false;
+  private endedTurns = 0;
   private lastActivityMs = Date.now();
   // Running/phase/elapsed for the chat's status line (proposal 32).
   private readonly status = new TurnStatus((f) => this.send(f));
@@ -226,6 +227,10 @@ export class NativeSession implements EngineSession {
     return this.running || this.inbox.length > 0;
   }
 
+  turnsEnded(): number {
+    return this.endedTurns;
+  }
+
   pushUser(text: string, imageIds: string[] = [], from?: WebSocket): void {
     if (this.stopped) return; // a frame still in flight as stop() closed the socket
     this.lastActivityMs = Date.now();
@@ -268,6 +273,7 @@ export class NativeSession implements EngineSession {
         this.messages.push(this.inbox.shift()!);
         this.status.begin();
         await this.runTurn();
+        this.endedTurns++;
       }
     } finally {
       this.running = false;
