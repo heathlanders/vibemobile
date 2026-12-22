@@ -123,7 +123,7 @@ test("start() passes the PreToolUse hook only for ticket-origin sessions", () =>
   const b = capture();
   const n = new ClaudeSession(seed(null), "s1", "/tmp", b.fn as any, undefined, null, "plan");
   n.start();
-  assert.equal(b.calls[0].options.hooks, undefined);
+  assert.equal(b.calls[0].options.hooks.PreToolUse, undefined);
   n.stop();
 });
 
