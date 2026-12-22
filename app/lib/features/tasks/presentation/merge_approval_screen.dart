@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/spacing.dart';
+import '../../chat/domain/ci_status.dart';
+import '../../chat/presentation/ci_sheet.dart';
 import '../data/task_api.dart';
 import '../domain/merge_item.dart';
 
@@ -14,10 +16,13 @@ Future<bool?> showMergeApproval(BuildContext context, TaskApi api, MergeItem ite
     );
 
 class MergeApprovalScreen extends StatefulWidget {
-  const MergeApprovalScreen({super.key, required this.api, required this.item, this.taskTitle});
+  const MergeApprovalScreen({super.key, required this.api, required this.item, this.taskTitle, this.open});
   final TaskApi api;
   final MergeItem item;
   final String? taskTitle;
+
+  /// Opens a URL; tests replace it. Default: [openCiUrl].
+  final Future<void> Function(String url)? open;
 
   @override
   State<MergeApprovalScreen> createState() => _MergeApprovalScreenState();
@@ -25,6 +30,17 @@ class MergeApprovalScreen extends StatefulWidget {
 
 class _MergeApprovalScreenState extends State<MergeApprovalScreen> {
   bool _busy = false;
+  CiStatus? _ci; // stays null while loading or if it fails: the screen then offers Approve
+
+  @override
+  void initState() {
+    super.initState();
+    final sessionId = widget.item.sessionId;
+    if (sessionId == null) return;
+    widget.api.ciStatus(sessionId).then((s) {
+      if (mounted) setState(() => _ci = s);
+    }, onError: (Object _) {});
+  }
 
   Future<void> _run(String failed, Future<Object?> Function() fn) async {
     setState(() => _busy = true);
@@ -66,6 +82,9 @@ class _MergeApprovalScreenState extends State<MergeApprovalScreen> {
     final scheme = theme.colorScheme;
     final tested = item.testedSha;
     final approvable = item.state == 'awaiting_approval' && tested != null && tested.length == 40;
+    // A GitHub project merges through its pull request (proposal 87).
+    final github = _ci?.available == true ? _ci : null;
+    final pr = github?.pr;
 
     Widget section(String title, Widget child) => Padding(
       padding: const EdgeInsets.only(top: Spacing.md),
@@ -118,6 +137,33 @@ class _MergeApprovalScreenState extends State<MergeApprovalScreen> {
             style: const TextStyle(fontFamily: 'monospace'),
           ),
           if (item.attempt > 1) Text('Attempt ${item.attempt}', style: theme.textTheme.bodySmall),
+          if (github != null)
+            section(
+              'Merges on GitHub',
+              pr == null
+                  ? const Text('No pull request for this branch yet.')
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('#${pr.number} ${pr.title}'),
+                        Text([pr.stateLabel, if (pr.base?.isNotEmpty ?? false) 'Base: ${pr.base}'].join(' · ')),
+                        const SizedBox(height: Spacing.xs),
+                        Row(
+                          children: [
+                            Icon(CiSheet.stateIcon(github.checksState), color: CiSheet.stateColor(github.checksState, scheme), size: 20),
+                            const SizedBox(width: Spacing.sm),
+                            Text(github.checksState == 'none' ? 'No checks reported' : 'Checks: ${CiSheet.stateWord(github.checksState)}'),
+                          ],
+                        ),
+                        if (pr.url.isNotEmpty)
+                          TextButton.icon(
+                            onPressed: () => openCiUrl(pr.url, widget.open),
+                            icon: const Icon(Icons.open_in_new, size: 16),
+                            label: const Text('Open on GitHub'),
+                          ),
+                      ],
+                    ),
+            ),
           if (item.state == 'bounced') ...[
             section('Bounced', Text(r.reason ?? 'No reason given', style: TextStyle(color: scheme.error))),
           ] else ...[
@@ -155,16 +201,18 @@ class _MergeApprovalScreenState extends State<MergeApprovalScreen> {
                 Expanded(
                   child: OutlinedButton(onPressed: _busy ? null : _reject, child: const Text('Reject')),
                 ),
-                const SizedBox(width: Spacing.md),
-                Expanded(
-                  child: FilledButton(
-                    // Always the item's own full tested_sha, never typed input.
-                    onPressed: _busy
-                        ? null
-                        : () => _run('Could not approve', () => widget.api.approve(item.id, tested)),
-                    child: const Text('Approve'),
+                if (github == null) ...[
+                  const SizedBox(width: Spacing.md),
+                  Expanded(
+                    child: FilledButton(
+                      // Always the item's own full tested_sha, never typed input.
+                      onPressed: _busy
+                          ? null
+                          : () => _run('Could not approve', () => widget.api.approve(item.id, tested)),
+                      child: const Text('Approve'),
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           if (item.state == 'queued') OutlinedButton(onPressed: _busy ? null : _reject, child: const Text('Reject')),

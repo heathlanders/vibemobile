@@ -61,15 +61,15 @@ function deps(over: { branch?: string; remote?: string; pr?: unknown; runs?: unk
   };
   return { d, ghCalls };
 }
-const PR = { number: 14, title: "Desktop client", state: "OPEN", url: "https://github.com/o/r/pull/14", isDraft: false, reviewDecision: "APPROVED", mergeStateStatus: "CLEAN", statusCheckRollup: [{ name: "build", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.com/o/r/runs/9" }] };
+const PR = { number: 14, title: "Desktop client", state: "OPEN", url: "https://github.com/o/r/pull/14", baseRefName: "main", isDraft: false, reviewDecision: "APPROVED", mergeStateStatus: "CLEAN", statusCheckRollup: [{ name: "build", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.com/o/r/runs/9" }] };
 
 test("an open PR: its details and checks, and exactly one fixed gh command", async () => {
   const { d, ghCalls } = deps({ pr: [PR] });
   const r = await fetchCi("/p", d);
   assert.ok(r.available);
   if (!r.available) return;
-  assert.deepEqual([r.repo, r.branch, r.pr?.number, r.pr?.review, r.pr?.mergeState, r.checksState], ["o/r", "feat/x", 14, "APPROVED", "CLEAN", "passing"]);
-  assert.deepEqual(ghCalls, [["pr", "list", "--repo", "o/r", "--head", "feat/x", "--state", "all", "--limit", "1", "--json", "number,title,state,url,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup"]]);
+  assert.deepEqual([r.repo, r.branch, r.pr?.number, r.pr?.review, r.pr?.mergeState, r.pr?.base, r.checksState], ["o/r", "feat/x", 14, "APPROVED", "CLEAN", "main", "passing"]);
+  assert.deepEqual(ghCalls, [["pr", "list", "--repo", "o/r", "--head", "feat/x", "--state", "all", "--limit", "1", "--json", "number,title,state,url,baseRefName,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup"]]);
 });
 
 test("no PR: falls back to the branch's latest workflow runs", async () => {

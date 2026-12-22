@@ -15,12 +15,40 @@ Future<void> showCiSheet(BuildContext context, {required Creds creds, required S
       builder: (_) => FractionallySizedBox(heightFactor: 0.75, child: CiSheet(load: () => CiApi(dioFor(creds)).status(sessionId))),
     );
 
+/// Opens an https URL in the external browser, never an in-app view; [open] replaces that in tests.
+Future<void> openCiUrl(String url, [Future<void> Function(String url)? open]) async {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.scheme != 'https') return;
+  if (open != null) return open(url);
+  await launchUrl(uri, mode: LaunchMode.externalApplication);
+}
+
 class CiSheet extends StatefulWidget {
   const CiSheet({super.key, required this.load, this.open});
   final Future<CiStatus> Function() load;
 
-  /// Opens a URL; tests replace it. Default: the external browser, never an in-app view.
+  /// Opens a URL; tests replace it. Default: [openCiUrl].
   final Future<void> Function(String url)? open;
+
+  static IconData stateIcon(String state) => switch (state) {
+        'passing' => Icons.check_circle_outline,
+        'failing' => Icons.cancel_outlined,
+        'skipped' => Icons.remove_circle_outline,
+        _ => Icons.hourglass_empty,
+      };
+
+  static Color? stateColor(String state, ColorScheme c) => switch (state) {
+        'passing' => c.primary,
+        'failing' => c.error,
+        _ => c.onSurfaceVariant,
+      };
+
+  static String stateWord(String state) => switch (state) {
+        'passing' => 'Passed',
+        'failing' => 'Failed',
+        'skipped' => 'Skipped',
+        _ => 'Running or waiting',
+      };
 
   @override
   State<CiSheet> createState() => _CiSheetState();
@@ -31,12 +59,7 @@ class _CiSheetState extends State<CiSheet> {
 
   Future<CiStatus> _load() => widget.load().catchError((_) => const CiStatus(available: false, reason: 'could not reach the server'));
 
-  Future<void> _open(String url) async {
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.scheme != 'https') return;
-    if (widget.open != null) return widget.open!(url);
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
+  Future<void> _open(String url) => openCiUrl(url, widget.open);
 
   @override
   Widget build(BuildContext context) {
@@ -71,9 +94,9 @@ class _CiSheetState extends State<CiSheet> {
     final muted = theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
     Widget row(CiCheck c) => ListTile(
           dense: true,
-          leading: Icon(_icon(c.state), color: _color(c.state, scheme), size: 20),
+          leading: Icon(CiSheet.stateIcon(c.state), color: CiSheet.stateColor(c.state, scheme), size: 20),
           title: Text(c.name, overflow: TextOverflow.ellipsis),
-          subtitle: Text(_stateWord(c.state), style: muted),
+          subtitle: Text(CiSheet.stateWord(c.state), style: muted),
           trailing: c.url == null ? null : const Icon(Icons.open_in_new, size: 16),
           onTap: c.url == null ? null : () => _open(c.url!),
         );
@@ -105,24 +128,4 @@ class _CiSheetState extends State<CiSheet> {
         for (final c in (pr != null ? s.checks : s.runs)) row(c),
     ];
   }
-
-  static IconData _icon(String state) => switch (state) {
-        'passing' => Icons.check_circle_outline,
-        'failing' => Icons.cancel_outlined,
-        'skipped' => Icons.remove_circle_outline,
-        _ => Icons.hourglass_empty,
-      };
-
-  static Color? _color(String state, ColorScheme c) => switch (state) {
-        'passing' => c.primary,
-        'failing' => c.error,
-        _ => c.onSurfaceVariant,
-      };
-
-  static String _stateWord(String state) => switch (state) {
-        'passing' => 'Passed',
-        'failing' => 'Failed',
-        'skipped' => 'Skipped',
-        _ => 'Running or waiting',
-      };
 }
