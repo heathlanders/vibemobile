@@ -69,6 +69,10 @@ export interface EngineSession {
   rewind?(sdkUuid: string, dryRun: boolean): Promise<RewindResult>;
   // True while a turn is running (rewind is refused mid-turn).
   busy?(): boolean;
+  // True while a handoff rollover is in progress (drain sends nothing then; proposal 82).
+  rollingOver?(): boolean;
+  // Live (non-ambient) background tasks outliving a turn; drain counts them as busy.
+  backgroundTasks?(): number;
   // Tell attached clients a rewind happened ({t:"rewound"}).
   announceRewound?(messageId: string, files: string[]): void;
   // Tear the session down for good (DELETE /sessions/:id, or the reaper) and close

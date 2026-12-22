@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { governor, type Governor } from "./governor.js";
-import { isDraining } from "./drain.js";
+import { isDraining } from "./drain-flag.js";
 import { canonical, inside } from "./file-scope.js";
 import { assertGitLayout, gitRun, UnsafeGitConfigError, UnsafeGitLayoutError } from "./git-run.js";
 import { notify, resolve as resolveInbox } from "./inbox.js";

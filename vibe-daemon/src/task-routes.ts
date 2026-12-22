@@ -9,7 +9,7 @@ import { logEvent, type Device } from "./auth.js";
 import { createSession } from "./sessions.js";
 import { taskInQueue } from "./merge-queue.js";
 import { governor } from "./governor.js";
-import { DRAIN_REASON, isDraining } from "./drain.js";
+import { DRAIN_REASON, isDraining } from "./drain-flag.js";
 import {
   COLS, MAX_BODY_CHARS, MAX_DEPS, MAX_TITLE_CHARS, bindSession, broadcastTaskDone, getTask, insertTask, normalizeScope, releaseTask,
   reserveTask, taskPrompt, toTask,

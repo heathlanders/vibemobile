@@ -14,6 +14,7 @@ import { notify, resolve as resolveInbox } from "./inbox.js";
 import { MAX_TITLE_CHARS, getTask, insertTask, normalizeScope, releaseTask, reserveTask, scopesOverlap, bindSession, type TaskRow } from "./tasks.js";
 import type { CreateSessionInput, CreateSessionResult } from "./sessions.js";
 import { cantAffordVerification, maxCycles, verifyWork, type Finding, type VerifyEnv } from "./verify.js";
+import { DRAIN_REASON } from "./drain-flag.js";
 
 export const MAX_BRIEF_FIELD_CHARS = 4_000;
 export const MAX_BRIEF_DATA_CHARS = 20_000;
@@ -359,7 +360,7 @@ function deferStep(db: DB, run: RunRow, s: StepRow, reason: string): void {
   const seen = wait.some((w) => shape((JSON.parse(w.data) as { reason?: string }).reason) === shape(text));
   if (!seen) {
     appendEvent(db, run.id, "step_deferred", s.id, { key: s.step_key, reason: text });
-    inject(db, run, `Step '${s.step_key}' (${oneLine(s.title, 100)}) cannot start yet: ${text}. It is retried automatically.`, "");
+    if (text !== DRAIN_REASON) inject(db, run, `Step '${s.step_key}' (${oneLine(s.title, 100)}) cannot start yet: ${text}. It is retried automatically.`, "");
   }
   if (wait.length) {
     const open = db.prepare("SELECT 1 FROM inbox WHERE target_kind = 'run' AND target_id = ? AND kind = 'run_stalled' AND done_at IS NULL").get(run.id);

@@ -22,6 +22,7 @@ import type { ClaudeRegistry } from "./claude.js";
 import type { EngineSession, SessionMode } from "./engine.js";
 import { createSession } from "./sessions.js";
 import { completeTask, reserveTask } from "./tasks.js";
+import { DRAIN_REASON } from "./drain-flag.js";
 import { resetPeerLimits, createPeerServer } from "./peer-tools.js";
 import {
   DATA_MARKER, cancelRun, cancelRunsOf, configureRuns, createRun, frameRunData, onStepCompleted, onStepRejected, onWorkerEnded, renderBrief, runStatus, startReadySteps, stepPrompt, sweepRuns,
@@ -790,4 +791,18 @@ test("POST /sessions/prune keeps sessions bound to a task in review or a step of
   assert.deepEqual(res.json(), { deleted: 2 });
   const left = (db.prepare("SELECT id FROM sessions ORDER BY id").all() as any[]).map((x) => x.id);
   assert.deepEqual(left, ["s_done", "s_review", "s_running"]);
+});
+
+test("a step deferred for a drain injects no orchestrator turn and starts once admitted", async () => {
+  const s = setup();
+  s.ctl.allow = false;
+  s.ctl.reason = DRAIN_REASON;
+  const r = await s.create({ title: "R", steps: [step("a")] });
+  const rid = s.runId((r as any).text);
+  assert.equal(s.stepRow(rid, "a").step_state, "waiting");
+  assert.ok(s.events(rid).some((e) => e.kind === "step_deferred"));
+  assert.deepEqual(s.injected, [], "no turn into the orchestrator for a drain");
+  s.ctl.allow = true;
+  await startReadySteps(s.db, rid);
+  assert.equal(s.stepRow(rid, "a").step_state, "running");
 });

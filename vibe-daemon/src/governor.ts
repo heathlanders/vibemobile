@@ -22,7 +22,7 @@ import { realSources, type Sources } from "./system.js";
 import { readEnvironHead, SAMPLE_MS, UsageSampler } from "./governor-usage.js";
 import { cachedUsage, type Usage } from "./usage.js";
 import { workerDbView } from "./worker-db.js";
-import { DRAIN_REASON, isDraining } from "./drain.js";
+import { DRAIN_REASON, isDraining } from "./drain-flag.js";
 
 const GIB = 1024 ** 3;
 const PINNED_PCT = 80; // daemon cgroup anon + shmem + kernel vs memory.high
@@ -579,6 +579,12 @@ export class Governor {
     this.held.set(sessionId, list);
     this.pauseTask(t);
     return true;
+  }
+
+  /** Would holdTurn store an automatic turn for this session now? (No side effects; drain skips such sessions.) */
+  wouldHold(sessionId: string): boolean {
+    const t = this.taskOf(sessionId);
+    return !!t && t.spent >= t.cap;
   }
 
   hasHeld(sessionId: string): boolean {

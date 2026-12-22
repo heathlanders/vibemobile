@@ -397,3 +397,15 @@ test("lease: only other sessions in the same project are blocked", async () => {
   addSession(db, "foreign", null, "p2");
   assert.equal((await decide(db, "foreign", "/proj2", "Edit", { file_path: "src/a/b.ts" })).behavior, "allow");
 });
+
+test("dispatch is an owner start: it works while draining and carries a warning", async () => {
+  const { app, auth, mk, dispatch } = await setup();
+  const a = await mk("A");
+  const b = await mk("B");
+  assert.equal((await dispatch(a.id)).json().warning, undefined);
+  await app.inject({ method: "POST", url: "/drain", headers: auth });
+  const r = await dispatch(b.id);
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(r.json().warning, "draining before a restart");
+  await app.inject({ method: "DELETE", url: "/drain", headers: auth });
+});

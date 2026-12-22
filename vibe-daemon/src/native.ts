@@ -220,6 +220,11 @@ export class NativeSession implements EngineSession {
 
   // ---- input / turns -------------------------------------------------------
 
+  // A turn is running or queued (the SDK-free engine has no other background work).
+  busy(): boolean {
+    return this.running || this.inbox.length > 0;
+  }
+
   pushUser(text: string, imageIds: string[] = [], from?: WebSocket): void {
     if (this.stopped) return; // a frame still in flight as stop() closed the socket
     this.lastActivityMs = Date.now();
