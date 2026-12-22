@@ -9,6 +9,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "./db.js";
+import { setDraining } from "./drain-flag.js";
 import { ClaudeSession, startIdleReaper, type ClaudeRegistry } from "./claude.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -903,6 +904,124 @@ test("rollover: refused mid-turn and before start", async () => {
   s.start();
   s.pushUser("hi"); // a turn is running
   assert.equal(s.rollover(), "busy");
+  s.stop();
+});
+
+// ---- automatic rollover (proposal 81 H4) ----------------------------------------
+// A real ClaudeSession over a fake SDK stream whose context reading the test sets. "/clear" empties it.
+function autoSession(opts: { mode?: any; reply?: string; db?: any; result?: Record<string, unknown>; before?: any[]; tokens?: number } = {}) {
+  const db = opts.db ?? seedDb();
+  const seen: string[] = [];
+  const ctx = { tokens: opts.tokens ?? 310_000 };
+  let options: any;
+  const query = (params: { prompt: AsyncIterable<any>; options: any }) => {
+    options = params.options;
+    const gen: any = (async function* () {
+      yield { type: "system", subtype: "init", session_id: "old-id", model: "claude-x" };
+      for await (const m of params.prompt) {
+        const text = String(m.message.content);
+        seen.push(text);
+        await new Promise((r) => setImmediate(r)); // a turn takes time: lets the test look in between
+        if (text === "/clear") {
+          ctx.tokens = 20_000;
+          yield { type: "conversation_reset", session_id: "old-id", new_conversation_id: "conv-new", trigger: "clear" };
+          yield { type: "system", subtype: "init", session_id: "resumable-id", model: "claude-x" };
+          yield { type: "result", subtype: "success", total_cost_usd: 0, result: "" };
+          continue;
+        }
+        const handoff = text.includes("Write a Handoff");
+        if (!handoff) for (const f of opts.before ?? []) yield f;
+        yield { type: "assistant", message: { content: [{ type: "text", text: handoff ? (opts.reply ?? "docs/handoffs/2026-12-17-x.md") : "ok" }] } };
+        yield { type: "result", subtype: "success", total_cost_usd: 0, ...(handoff ? {} : opts.result) };
+      }
+    })();
+    gen.getContextUsage = async () => ({ totalTokens: ctx.tokens, maxTokens: 1_000_000, autoCompactThreshold: 967_000, isAutoCompactEnabled: true, categories: [] });
+    return gen;
+  };
+  const s = new ClaudeSession(db, "s1", handoffDir(), query as any, undefined, null, opts.mode);
+  s.notify = () => {};
+  s.start();
+  return { s, db, seen, ctx, hooks: () => options.hooks, options: () => options };
+}
+
+test("auto rollover: a turn ending past 300k hands off, clears and resumes once", async () => {
+  const { s, db, seen } = autoSession();
+  s.pushUser("go");
+  await waitFor(() => seen.length === 4 && !s.busy());
+  await sleep(30);
+  assert.equal(seen.length, 4, "no second rollover after the clear");
+  assert.match(seen[1], /Write a Handoff.*Do not commit it/s);
+  assert.equal(seen[2], "/clear");
+  assert.match(seen[3], /Read docs\/handoffs\/2026-12-17-x\.md;.*start nothing/s);
+  assert.equal(s.claudeSessionId, "resumable-id");
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'session.rollover_auto'").get() as any).n, 1);
+  s.stop();
+});
+
+test("auto rollover: rollingOver() stays true from the handoff turn until the resume turn is queued", async () => {
+  const { s, seen } = autoSession();
+  s.pushUser("go");
+  let started = false;
+  for (const end = Date.now() + 2000; seen.length < 4 && Date.now() < end; await new Promise((r) => setImmediate(r))) {
+    started ||= s.rollingOver();
+    if (started) assert.ok(s.rollingOver() || s.busy(), "never looks idle mid-rollover (drain.ts relies on it)");
+  }
+  assert.ok(started);
+  assert.equal(seen.length, 4);
+  s.stop();
+});
+
+test("auto rollover: a failed handoff clears nothing and does not loop; the next turn tries again", async () => {
+  const { s, seen } = autoSession({ reply: "could not write it" });
+  s.pushUser("go");
+  await waitFor(() => seen.length === 2 && !s.busy());
+  await sleep(30);
+  assert.equal(seen.length, 2);
+  s.pushUser("again");
+  await waitFor(() => seen.length === 4);
+  assert.ok(!seen.includes("/clear"));
+  s.stop();
+});
+
+test("auto rollover: not below 300k, in plan mode, after an error or Stop, with a background task, for a worker or while draining", async () => {
+  const worker = seedDb();
+  worker.prepare("UPDATE sessions SET task_id = 't1' WHERE id = 's1'").run();
+  const ticket = seedDb();
+  ticket.prepare("UPDATE sessions SET origin = 'ticket' WHERE id = 's1'").run();
+  const cases: [string, Parameters<typeof autoSession>[0]][] = [
+    ["below", { tokens: 299_000 }],
+    ["plan", { mode: "plan" }],
+    ["stopped", { result: { subtype: "error_during_execution" } }],
+    ["error", { result: { is_error: true } }],
+    ["background", { before: [{ type: "system", subtype: "background_tasks_changed", tasks: [{ id: "b1" }] }] }],
+    ["worker", { db: worker }],
+    ["ticket", { db: ticket }],
+  ];
+  const run = async (name: string, o: Parameters<typeof autoSession>[0]) => {
+    const { s, seen } = autoSession(o);
+    s.pushUser("go");
+    await waitFor(() => seen.length === 1 && !s.busy());
+    await sleep(30);
+    assert.deepEqual(seen, ["go"], name);
+    s.stop();
+  };
+  for (const [name, o] of cases) await run(name, o);
+  setDraining(true);
+  try {
+    await run("draining", {});
+  } finally {
+    setDraining(false);
+  }
+});
+
+test("auto rollover: a long turn is told to wrap up, main agent only; the CLI's own compaction is moved out of the way", async () => {
+  const { s, hooks, options } = autoSession();
+  const post = (i: object) => hooks().PostToolUse.at(-1).hooks[0]({ tool_use_id: "t", ...i });
+  assert.deepEqual(await post({ agent_id: "sub" }), {});
+  assert.match((await post({})).hookSpecificOutput.additionalContext, /end your turn/);
+  assert.deepEqual(await post({}), {});
+  assert.equal(options().env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, "1000000");
+  assert.equal(options().settings.idleCompaction, false);
   s.stop();
 });
 

@@ -1,6 +1,6 @@
 # 81 — Handoff rollover: fix the shipped flow, then opt-in automatic
 
-**Status:** building — H1, H2, H3 shipped 2026-12-17; H4 open. Accepted 2026-12-17 (owner asked
+**Status:** building — H1, H2, H3 shipped 2026-12-17; H4 built 2026-12-22, live after the next daemon restart. Accepted 2026-12-17 (owner asked
 for "auto handoff and clear within a session"; recommended answers taken). Builds on [40](40-context-meter-compact.md) and
 [ADR 0028](../decisions/0028-work-management-standard.md) item 7.
 
@@ -59,7 +59,24 @@ no one is watching (overnight work, run workers).
 - Manual stays the default; automatic is opt-in per session.
 - Automatic handoffs are not committed.
 
+## Owner decision (2026-12-22): automatic for every chat
+"I never want to auto compact … we like handoffs … stop before the 400k." This replaces "opt-in per
+session" and the 60% threshold above; automatic handoffs still aren't committed.
+
 ## What shipped
+- **H4 — automatic (2026-12-22).** A Claude chat whose turn ends at 300k tokens or more
+  (`AUTO_HANDOFF_TOKENS`; 80% of the compaction point on a smaller window) rolls over by itself. The
+  CLI's default compacts current 1M models near 400k. A turn still running past 300k is told to
+  pause through a `PostToolUse` hook, again every 2 min, because a rollover can only start between
+  turns. The resume prompt continues unfinished work, but starts nothing when the work was done or
+  waiting on the owner. A failed handoff clears nothing and is tried again after the next turn.
+  - **The CLI's own compaction:** `CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000` moves it to about 967k as a
+    last resort, and `idleCompaction: false` turns off the idle kind.
+  - **Skipped:** plan mode, ticket sessions, run/task workers (the file would land in a reviewed
+    diff), during a drain, after an error or Stop, and while a background task or a prompt is open.
+  - **Real check:** with the limit lowered, Haiku 4.5 and Opus 5.6 each paused after step 1 of 12,
+    handed off, and did steps 2–12 after the clear. A question left open for the owner was
+    repeated, not answered. Not yet seen at a real 300k.
 - **H3 — in-place rollover (2026-12-17, PR #124).** `POST /sessions/:id/rollover` (bearer; `202`
   started, `409` mid-turn or not running, `400` non-Claude, `404` unknown). The daemon sends the
   handoff instruction as a turn, parses the `docs/handoffs/….md` path from the final reply (same

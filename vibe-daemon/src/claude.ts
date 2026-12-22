@@ -44,7 +44,18 @@ import { sendFrame } from "./backpressure.js";
 import { governor } from "./governor.js";
 import { HeavyHolds, HOOK_TIMEOUT_S } from "./heavy-hook.js";
 import { workerEnv } from "./worker-env.js";
-import { HANDOFF_INSTRUCTION, handoffFileUnder, handoffPathFrom, resumePrompt } from "./rollover.js";
+import { isDraining } from "./drain-flag.js";
+import {
+  atHandoffPoint,
+  AUTO_HANDOFF_TOKENS,
+  AUTO_HANDOFF_INSTRUCTION,
+  autoResumePrompt,
+  HANDOFF_INSTRUCTION,
+  handoffFileUnder,
+  handoffPathFrom,
+  resumePrompt,
+  WRAP_UP_NOTICE,
+} from "./rollover.js";
 import { blockedKeySource, checkAccount, PROCESS_DIED, reportBlockedKeySource } from "./subscription-guard.js";
 
 // Loose SDK shapes — the SDK's types are large; the spike already casts (any).
@@ -169,7 +180,9 @@ export class ClaudeSession implements EngineSession {
   private readonly status = new TurnStatus((f) => this.send(f));
   private titlePrompt: string | null = null; // first turn, awaiting its LLM refine (ADR 0009)
   // In-place handoff rollover in progress (proposal 81 H3): the handoff turn, then the `/clear`.
-  private roll: { stage: "handoff" | "clear"; reply: string | null; path: string | null; reset: boolean } | null = null;
+  private roll: { stage: "handoff" | "clear"; reply: string | null; path: string | null; reset: boolean; auto: boolean } | null = null;
+  private wrapUpNextMs = 0; // when a running turn's context is read next (proposal 81 H4)
+  handoffTokens = AUTO_HANDOFF_TOKENS; // replaceable in tests
   claudeSessionId: string | null = null;
   // Inbox row + phone push unless a client is focused (inbox.ts, ADR 0033). Replaceable in tests.
   notify: (type: InboxKind) => void = (type) => void notifySession(this.db, type, this.id);
@@ -225,7 +238,8 @@ export class ClaudeSession implements EngineSession {
     let env: NodeJS.ProcessEnv;
     try {
       // A worktree worker also gets its own ports and database URLs (worker-env.ts); they are never logged.
-      env = sessionEnv(workerEnv(this.db, this.id));
+      // Compact only at the full window: sessions hand off long before it (proposal 81 H4).
+      env = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1000000", ...sessionEnv(workerEnv(this.db, this.id)) };
     } catch (e) {
       return this.endBlocked(`Stopped: ${(e as Error).message}.`, "blocked: gateway refused"); // a non-loopback gateway (gateway.ts)
     }
@@ -258,6 +272,7 @@ export class ClaudeSession implements EngineSession {
         // i.e. real Claude via CLI login), plus the cross-session switch (security.md #38).
         model: this.model ?? undefined,
         env,
+        settings: { idleCompaction: false }, // the other automatic compaction: a chat left idle
         mcpServers: this.peerRegistry
           ? {
               [PEER_SERVER]: createPeerServer({
@@ -382,7 +397,8 @@ export class ClaudeSession implements EngineSession {
 
   // Read the window usage (summary: ~20 ms, no per-category token-count calls) and send it
   // to everyone attached, or just to [to]. Best-effort: telemetry must never break a turn.
-  private emitContext(to?: WebSocket): void {
+  // `then` runs after the reading is stored.
+  private emitContext(to?: WebSocket, then?: (c: ContextFrame) => void): void {
     const q = this.query;
     if (!q?.getContextUsage || this.stopped) return;
     void q
@@ -394,6 +410,7 @@ export class ClaudeSession implements EngineSession {
         const frame = this.contextFrame(c);
         if (to) this.sendTo(to, frame);
         else this.send(frame);
+        then?.(c);
       })
       .catch(() => {});
   }
@@ -418,14 +435,41 @@ export class ClaudeSession implements EngineSession {
   // Write a Handoff, `/clear` the conversation, resume from the file — same process, row, worktree,
   // mode, model, effort and clients (H2 spike). Only between turns. Each step runs when the previous
   // turn's result arrives (afterRollTurn); a step that fails sends an error frame and stops there.
-  rollover(deviceId: string | null = null): "started" | "busy" | "stopped" {
+  rollover(deviceId: string | null = null, auto = false): "started" | "busy" | "stopped" {
     if (this.stopped || !this.query) return "stopped";
     if (this.status.running || this.roll) return "busy";
-    logEvent(this.db, "session.rollover", deviceId, this.id);
-    this.roll = { stage: "handoff", reply: null, path: null, reset: false };
-    this.enqueueTurn(HANDOFF_INSTRUCTION);
+    logEvent(this.db, auto ? "session.rollover_auto" : "session.rollover", deviceId, this.id);
+    this.roll = { stage: "handoff", reply: null, path: null, reset: false, auto };
+    this.enqueueTurn(auto ? AUTO_HANDOFF_INSTRUCTION : HANDOFF_INSTRUCTION);
     return "started";
   }
+
+  // Automatic handoff (H4) applies to this session now. Not in plan mode or for ticket sessions (they
+  // may not write the file), not for a run/task worker (its diff is reviewed), not during a drain.
+  private autoHandoffAllowed(): boolean {
+    if (this.stopped || this.roll || this.mode === "plan" || this.ticketOrigin || isDraining()) return false;
+    const row = this.db.prepare("SELECT task_id FROM sessions WHERE id = ?").get(this.id) as { task_id: string | null } | undefined;
+    return !row?.task_id;
+  }
+
+  // After a normal turn. A background task or an open prompt would be lost by `/clear`: wait for a later turn's end.
+  private maybeAutoRollover(c: ContextFrame): void {
+    if (!atHandoffPoint(c, this.handoffTokens) || !this.autoHandoffAllowed() || this.bgTasks > 0) return;
+    const { permissions, dialogs } = this.pending();
+    if (permissions.length || dialogs.length) return;
+    this.rollover(null, true);
+  }
+
+  // PostToolUse: a long turn past the handoff point is told to wrap up, again every 2 min. Main agent only; read at most every 10 s.
+  private wrapUpHook = async (input: any): Promise<Record<string, unknown>> => {
+    const q = this.query;
+    if (input?.agent_id || !q?.getContextUsage || Date.now() < this.wrapUpNextMs || !this.autoHandoffAllowed()) return {};
+    this.wrapUpNextMs = Date.now() + 10_000;
+    const c = summarizeContext(await q.getContextUsage({ detail: "summary" }).catch(() => null));
+    if (!c || !atHandoffPoint(c, this.handoffTokens)) return {};
+    this.wrapUpNextMs = Date.now() + 120_000;
+    return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: WRAP_UP_NOTICE } };
+  };
 
   private afterRollTurn(subtype: unknown): void {
     const r = this.roll;
@@ -456,7 +500,7 @@ export class ClaudeSession implements EngineSession {
     // conversation_reset.new_conversation_id, which resumes nothing (H2 spike).
     this.insert("notice", `Handed off → ${r.path}`, null);
     this.send({ t: "rolled_over", path: r.path });
-    this.enqueueTurn(resumePrompt(r.path));
+    this.enqueueTurn(r.auto ? autoResumePrompt(r.path) : resumePrompt(r.path));
   }
 
   // ---- file rewind (ADR 0023) ------------------------------------------------
@@ -712,7 +756,8 @@ export class ClaudeSession implements EngineSession {
   // only a call it lets through can wait for a heavy slot.
   private sdkHooks() {
     const heavy = this.heavy;
-    if (!this.ticketOrigin && !heavy) return undefined;
+    const wrapUp = { hooks: [this.wrapUpHook] };
+    if (!this.ticketOrigin && !heavy) return { PostToolUse: [wrapUp] };
     const pre = async (input: any, toolUseID: string | undefined, opts?: { signal?: AbortSignal }): Promise<Record<string, unknown>> => {
       if (this.ticketOrigin) {
         const out = await this.ticketPlanHook(input);
@@ -721,14 +766,14 @@ export class ClaudeSession implements EngineSession {
       // Plan mode: the call is denied anyway, so it must not queue for a slot.
       return heavy && this.mode !== "plan" ? heavy.pre(input, toolUseID, opts?.signal) : {};
     };
-    if (!heavy) return { PreToolUse: [{ hooks: [pre] }] };
+    if (!heavy) return { PreToolUse: [{ hooks: [pre] }], PostToolUse: [wrapUp] };
     const post = async (input: any): Promise<Record<string, unknown>> => {
       if (typeof input?.tool_use_id === "string") heavy.release(input.tool_use_id);
       return {};
     };
     return {
       PreToolUse: [{ hooks: [pre], timeout: HOOK_TIMEOUT_S }],
-      PostToolUse: [{ hooks: [post] }],
+      PostToolUse: [{ hooks: [post] }, wrapUp],
       PostToolUseFailure: [{ hooks: [post] }],
       PermissionDenied: [{ hooks: [post] }],
     };
@@ -1088,7 +1133,9 @@ export class ClaudeSession implements EngineSession {
         if (!this.roll) this.notify("done"); // mid-rollover: the resume turn notifies when it ends
         // Refresh the Max-plan meters after a turn (cached; ~1-min TTL).
         this.emitUsage();
-        this.emitContext();
+        this.wrapUpNextMs = 0;
+        // Not after a rollover's own turns, an error or the owner's Stop.
+        this.emitContext(undefined, !this.roll && msg.subtype === "success" && !msg.is_error ? (c) => this.maybeAutoRollover(c) : undefined);
         this.flushTitleRefine();
         this.afterRollTurn(msg.subtype);
         break;
