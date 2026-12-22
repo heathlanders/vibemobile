@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "./db.js";
@@ -103,6 +103,23 @@ test("removeWorktree: uncommitted work is kept", async () => {
   writeFileSync(join(wt.path, "new.txt"), "x\n");
   assert.deepEqual(await removeWorktree(dir, wt), { kept: true, reason: "dirty" });
   assert.ok(existsSync(join(wt.path, "new.txt")));
+});
+
+test("removeWorktree: an ignored .env is kept; other ignored files and node_modules are not a reason", async () => {
+  const dir = repo("env");
+  writeFileSync(join(dir, ".gitignore"), ".env*\nnode_modules/\nlocal.properties\n");
+  git(dir, "add", "-A");
+  commit(dir, "ignore");
+  const wt = await createWorktree(dir, sid());
+  mkdirSync(join(wt.path, "node_modules", "x"), { recursive: true });
+  writeFileSync(join(wt.path, "node_modules", "x", ".env"), "A=1\n");
+  writeFileSync(join(wt.path, "local.properties"), "x\n");
+  mkdirSync(join(wt.path, "api"));
+  writeFileSync(join(wt.path, "api", ".env.local"), "A=1\n");
+  assert.deepEqual(await removeWorktree(dir, wt), { kept: true, reason: "dirty" });
+  assert.equal(existsSync(join(wt.path, "api", ".env.local")), true);
+  rmSync(join(wt.path, "api"), { recursive: true });
+  assert.deepEqual(await removeWorktree(dir, wt), { kept: false });
 });
 
 test("removeWorktree: committed work is kept", async () => {

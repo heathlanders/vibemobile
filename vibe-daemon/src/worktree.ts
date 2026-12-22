@@ -124,6 +124,9 @@ export async function removeWorktree(
     }
     const dirty = (await gitRun(wt.path, ["status", "--porcelain", "--ignore-submodules=all"])).stdout.trim().length > 0;
     if (dirty) return { kept: true, reason: "dirty" };
+    // `worktree remove` also deletes ignored files. Build output is fine to lose; a .env may exist only here.
+    const env = (await gitRun(wt.path, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ":(glob)**/.env*", ":(exclude,glob)**/node_modules/**"])).stdout;
+    if (env) return { kept: true, reason: "dirty" };
     const ahead = Number((await gitRun(projectPath, ["rev-list", "--count", `${wt.baseRef}..${wt.branch}`])).stdout.trim());
     const landed =
       !(ahead === 0) &&
