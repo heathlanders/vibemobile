@@ -46,7 +46,10 @@ export type Brief = {
   boundaries?: string;
   data?: string;
 };
-export type StepInput = { key: string; title: string; brief: Brief; deps?: string[]; scope?: string[] };
+// Claude aliases only: they follow the current release, and a run can never pick another provider.
+export const STEP_MODELS = ["opus", "sonnet", "haiku"] as const;
+export type StepModel = (typeof STEP_MODELS)[number];
+export type StepInput = { key: string; title: string; brief: Brief; deps?: string[]; scope?: string[]; model?: StepModel };
 export type RunInput = { title: string; steps: StepInput[] };
 
 type Result = { ok: true; text: string } | { ok: false; error: string };
@@ -95,7 +98,7 @@ const clearRetry = (runId: string): void => {
 // ---- rows ------------------------------------------------------------------------
 
 type RunRow = { id: string; project_id: string; orchestrator_session_id: string; title: string; state: RunState; created_at: string; updated_at: string };
-type StepRow = TaskRow & { run_id: string; step_key: string; step_state: StepState; brief_data: string | null };
+type StepRow = TaskRow & { run_id: string; step_key: string; step_state: StepState; brief_data: string | null; model: StepModel | null };
 
 const getRun = (db: DB, id: string): RunRow | undefined => db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as RunRow | undefined;
 const stepsOf = (db: DB, runId: string): StepRow[] =>
@@ -216,6 +219,7 @@ function validateGraph(input: unknown): { title: string; steps: (StepInput & { b
     if (keys.has(s.key)) return { error: `duplicate step key: ${s.key}` };
     keys.add(s.key);
     if (typeof s.title !== "string" || !s.title.trim() || s.title.trim().length > MAX_TITLE_CHARS) return { error: `step ${s.key}: title required (max ${MAX_TITLE_CHARS} chars)` };
+    if (s.model !== undefined && !STEP_MODELS.includes(s.model)) return { error: `step ${s.key}: model must be one of ${STEP_MODELS.join(", ")}` };
     const brief = renderBrief(s.brief);
     if (isErr(brief)) return { error: `step ${s.key}: ${brief.error}` };
     const scope = normalizeScope(s.scope ?? []);
@@ -291,7 +295,7 @@ export async function createRun(d: RunsDeps, input: unknown): Promise<Result> {
     for (const s of g.steps) {
       const id = insertTask(d.db, me.project_id, s.title, s.body, s.scope, []);
       ids.set(s.key, id);
-      d.db.prepare("UPDATE tasks SET run_id=?, step_key=?, step_state='waiting', brief_data=? WHERE id=?").run(runId, s.key, s.data || null, id);
+      d.db.prepare("UPDATE tasks SET run_id=?, step_key=?, step_state='waiting', brief_data=?, model=? WHERE id=?").run(runId, s.key, s.data || null, s.model ?? null, id);
     }
     for (const s of g.steps) d.db.prepare("UPDATE tasks SET deps=? WHERE id=?").run(JSON.stringify(s.deps.map((k) => ids.get(k))), ids.get(s.key));
     appendEvent(d.db, runId, "run_created", null, { title: g.title, steps: g.steps.map((s) => s.key), orchestrator: d.selfId });
@@ -394,7 +398,7 @@ async function startStep(db: DB, run: RunRow, s: StepRow, mode: SessionMode): Pr
     if (!r.ok) return deferStep(db, run, s, r.error), false;
     // Always a fresh session in its own worktree, in the orchestrator's mode (never more permissive).
     const res = await rt!
-      .spawn({ project_id: run.project_id, kind: "claude", title: s.title, initialPrompt: stepPrompt({ ...s, body: s.body }), worktree: true, mode, stack })
+      .spawn({ project_id: run.project_id, kind: "claude", title: s.title, initialPrompt: stepPrompt({ ...s, body: s.body }), worktree: true, mode, stack, model: s.model ?? undefined })
       .catch((e: unknown) => ({ ok: false as const, status: 500, error: e instanceof Error ? e.message : "could not create the session" }));
     if (!res.ok) {
       releaseTask(db, s.id);
@@ -402,7 +406,7 @@ async function startStep(db: DB, run: RunRow, s: StepRow, mode: SessionMode): Pr
       return failStep(db, run, s, res.error, false), false;
     }
     // Logged only once a session exists: a refused spawn must not end the deferral window (one notice per reason).
-    appendEvent(db, run.id, "step_dispatched", s.id, { key: s.step_key, mode });
+    appendEvent(db, run.id, "step_dispatched", s.id, { key: s.step_key, mode, model: s.model });
     bindSession(db, s.id, res.body.id);
     db.prepare("UPDATE tasks SET step_state='running' WHERE id=?").run(s.id);
     logEvent(db, "run.step.start", null, `${run.id}:${s.id}:${res.body.id}`);
@@ -805,6 +809,7 @@ export function runDetail(db: DB, runId: string) {
       state: s.step_state,
       task_state: getTask(db, s.id)?.state ?? s.state,
       session_id: s.session_id,
+      model: s.model,
       cost_usd: s.session_id ? ((db.prepare("SELECT total_cost_usd FROM sessions WHERE id = ?").get(s.session_id) as { total_cost_usd: number } | undefined)?.total_cost_usd ?? 0) : 0,
       deps: s.deps.map((d) => keyOf.get(d) ?? d),
       scope: s.scope,

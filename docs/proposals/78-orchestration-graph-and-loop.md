@@ -274,6 +274,11 @@ obsidian-skills: not relevant.
 
 ## What shipped (O2)
 
+**Per-step model (2026-12-22):** a `create_run` step takes an optional `model` (`opus`, `sonnet` or `haiku`; unset = the
+default). Aliases only, so a run cannot pick another provider. Reviewers and retries: reviewers keep their own model
+(`VIBE_VERIFY_MODEL`), a retried worker keeps its step's. To try: Sonnet for fully specified steps, comparing pass rate
+and cost per merged step with the default.
+
 Runs as a dependency graph of swarm tasks: `runs` and `run_events` tables, run columns on `tasks`, an
 `orchestrator` flag on `sessions` (set only by `PUT /sessions/:id/orchestrator`), peer tools `create_run` /
 `run_status` / `cancel_run`, a brief template (structured assignment, fixed DATA marker, framed data), a scheduler
