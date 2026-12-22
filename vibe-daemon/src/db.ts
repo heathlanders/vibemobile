@@ -559,6 +559,7 @@ function migrate(db: DB): void {
   if (!has("tasks", "step_key")) db.exec("ALTER TABLE tasks ADD COLUMN step_key TEXT");
   if (!has("tasks", "step_state")) db.exec("ALTER TABLE tasks ADD COLUMN step_state TEXT"); // waiting | running | verifying | completed | failed | incomplete | skipped | cancelled
   if (!has("tasks", "brief_data")) db.exec("ALTER TABLE tasks ADD COLUMN brief_data TEXT");
+  if (!has("tasks", "model")) db.exec("ALTER TABLE tasks ADD COLUMN model TEXT"); // a run step's worker model; null = default
   db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_run ON tasks(run_id)");
   // The audit-log viewer (GET /events) pages by ts descending.
   db.exec("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts)");

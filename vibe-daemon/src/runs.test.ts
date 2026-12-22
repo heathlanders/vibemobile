@@ -25,7 +25,7 @@ import { completeTask, reserveTask } from "./tasks.js";
 import { DRAIN_REASON } from "./drain-flag.js";
 import { resetPeerLimits, createPeerServer } from "./peer-tools.js";
 import {
-  DATA_MARKER, cancelRun, cancelRunsOf, configureRuns, createRun, frameRunData, onStepCompleted, onStepRejected, onWorkerEnded, renderBrief, runStatus, startReadySteps, stepPrompt, sweepRuns,
+  DATA_MARKER, cancelRun, cancelRunsOf, configureRuns, createRun, frameRunData, onStepCompleted, onStepRejected, onWorkerEnded, renderBrief, runDetail, runStatus, startReadySteps, stepPrompt, sweepRuns,
   type StepInfo, type StepInput,
 } from "./runs.js";
 
@@ -188,6 +188,21 @@ test("ready steps start in parallel through admit, each a fresh worktree session
   assert.deepEqual(JSON.parse(c.deps), [a.id, b.id]);
   assert.ok(!s.db.prepare("SELECT 1 FROM sessions WHERE project_id = 'p2' AND id != 'orch2'").get(), "own project only");
   assert.equal((s.db.prepare("SELECT project_id FROM runs WHERE id = ?").get(rid) as any).project_id, "p1");
+});
+
+test("a step's model reaches its worker session; unset stays the default; anything but a Claude alias is refused", async () => {
+  const s = setup();
+  const bad = await s.create({ title: "t", steps: [{ ...step("a"), model: "ollama/qwen" }] });
+  assert.ok(!bad.ok);
+  assert.match(bad.ok ? "" : bad.error, /step a: model must be one of opus, sonnet, haiku/);
+  assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM runs").get() as any).n, 0);
+  const r = await s.create({ title: "t", steps: [{ ...step("a"), model: "sonnet" }, step("b")] });
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  const rid = s.runId(r.ok ? r.text : "");
+  const modelOf = (key: string) => (s.db.prepare("SELECT model FROM sessions WHERE id = ?").get(s.stepRow(rid, key).session_id) as any).model;
+  assert.equal(modelOf("a"), "sonnet");
+  assert.equal(modelOf("b"), null);
+  assert.deepEqual((runDetail(s.db, rid) as any).steps.map((x: any) => x.model), ["sonnet", null]);
 });
 
 test("admit false leaves the step waiting; a later start picks it up", async () => {

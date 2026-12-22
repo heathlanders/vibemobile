@@ -20,7 +20,7 @@ import { logEvent } from "./auth.js";
 import type { EngineSession, SessionMode } from "./engine.js";
 import { claimTask, completeTask, listTasksText } from "./tasks.js";
 import { addEvent, frameTicketData, KEEP_NL_INVISIBLE, TERMINAL } from "./tickets.js";
-import { cancelRun, createRun, onStepCompleted, resetRunLimits, runStatus } from "./runs.js";
+import { STEP_MODELS, cancelRun, createRun, onStepCompleted, resetRunLimits, runStatus } from "./runs.js";
 
 export const PEER_SERVER = "vibe-peers";
 
@@ -331,6 +331,7 @@ export function createPeerServer(d: PeerDeps) {
             brief: briefShape,
             deps: z.array(z.string()).optional().describe("Keys of steps that must finish first"),
             scope: z.array(z.string()).optional().describe("Repo-relative paths this step may change"),
+            model: z.enum(STEP_MODELS).optional().describe("The worker's model. sonnet: the design is decided and the brief is complete. haiku: mechanical edits. Omit (the default model) for ambiguous, cross-cutting or security work. Reviewers are unaffected."),
           })),
         },
         async (a) => asTool(await createRun(d, a)),
