@@ -181,7 +181,7 @@ export class ClaudeSession implements EngineSession {
   private readonly status = new TurnStatus((f) => this.send(f));
   private titlePrompt: string | null = null; // first turn, awaiting its LLM refine (ADR 0009)
   // In-place handoff rollover in progress (proposal 81 H3): the handoff turn, then the `/clear`.
-  private roll: { stage: "handoff" | "clear"; reply: string | null; path: string | null; reset: boolean; auto: boolean } | null = null;
+  private roll: { stage: "handoff" | "clear"; reply: string | null; path: string | null; reset: boolean; auto: boolean; since: number } | null = null;
   private wrapUpNextMs = 0; // when a running turn's context is read next (proposal 81 H4)
   handoffTokens = AUTO_HANDOFF_TOKENS; // replaceable in tests
   claudeSessionId: string | null = null;
@@ -440,7 +440,7 @@ export class ClaudeSession implements EngineSession {
     if (this.stopped || !this.query) return "stopped";
     if (this.status.running || this.roll) return "busy";
     logEvent(this.db, auto ? "session.rollover_auto" : "session.rollover", deviceId, this.id);
-    this.roll = { stage: "handoff", reply: null, path: null, reset: false, auto };
+    this.roll = { stage: "handoff", reply: null, path: null, reset: false, auto, since: Date.now() };
     this.enqueueTurn(auto ? AUTO_HANDOFF_INSTRUCTION : HANDOFF_INSTRUCTION);
     return "started";
   }
@@ -484,8 +484,8 @@ export class ClaudeSession implements EngineSession {
       if (subtype !== "success") return fail(`the handoff turn ended with ${String(subtype)}`);
       const named = handoffPathFrom(r.reply);
       if (!named) return fail("the reply named no handoff file in docs/handoffs/");
-      const path = handoffFileUnder(this.cwd, named);
-      if (!path) return fail(`${named} does not exist in this session's folder`);
+      const path = handoffFileUnder(this.cwd, named, r.since);
+      if (!path) return fail(`${named} does not exist in this session's folder, is empty or was not written by this handoff`);
       // A streamed "/clear" is the slash command (H2 spike): conversation_reset, a fresh init, an empty result.
       // Not stored as a user message, like /compact.
       this.roll = { ...r, stage: "clear", path };

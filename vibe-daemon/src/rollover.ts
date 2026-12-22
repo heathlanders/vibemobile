@@ -54,17 +54,21 @@ export function handoffPathFrom(reply: string | null | undefined): string | null
 }
 
 /**
- * The handoff path relative to [cwd] when it names an existing file under it, else null.
+ * The handoff path relative to [cwd] when it names a non-empty file under it that was written at or after
+ * [since] (ms, the start of the handoff turn; 1 s of slack for coarse file times), else null: an older
+ * handoff named by mistake must not lead to a `/clear`.
  * Lexical containment only: docs/handoffs may be a symlink out of the checkout (it is in
- * VibeMobile itself), and the daemon only checks existence, it never reads the file.
+ * VibeMobile itself), and the daemon only checks its size and time, it never reads the file.
  */
-export function handoffFileUnder(cwd: string, path: string): string | null {
+export function handoffFileUnder(cwd: string, path: string, since: number): string | null {
   if (path.startsWith("~")) return null;
   const root = resolve(cwd);
   const abs = isAbsolute(path) ? resolve(path) : resolve(root, path);
   if (!abs.startsWith(root + sep)) return null;
   try {
-    if (!existsSync(abs) || !statSync(abs).isFile()) return null;
+    if (!existsSync(abs)) return null;
+    const st = statSync(abs);
+    if (!st.isFile() || st.size === 0 || st.mtimeMs < since - 1000) return null;
   } catch {
     return null;
   }

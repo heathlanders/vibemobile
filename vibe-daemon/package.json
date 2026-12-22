@@ -12,7 +12,7 @@
     "start": "tsx src/server.ts",
     "dev": "tsx watch src/server.ts",
     "pair:new": "tsx src/gen-pairing-code.ts",
-    "test": "tsx --test src/*.test.ts",
+    "test": "tsx --test --test-reporter=spec src/*.test.ts",
     "typecheck": "tsc -p ."
   },
   "dependencies": {
