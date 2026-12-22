@@ -4,8 +4,9 @@
 // (docs/security.md). upsertProjects() syncs the rows by unique `path`, leaving
 // existing ids (referenced by sessions) intact.
 //
-// Only real projects are listed: a git checkout (`.git` dir or worktree file) or a
-// dir with a marker file. Scratch dirs, Downloads, SDKs without git… are skipped.
+// Only real projects are listed: a git checkout or a dir with a marker file. Scratch
+// dirs, Downloads, SDKs without git… are skipped, and so are linked worktrees: an extra
+// checkout of a repo is not a second project.
 // VIBE_PROJECT_IGNORE (comma-separated dir names) hides repos that aren't the
 // user's projects (e.g. a Flutter SDK checkout).
 
@@ -56,7 +57,18 @@ function gitBranch(dir: string): [string | null, number | null] {
 const ignored = () =>
   new Set((process.env.VIBE_PROJECT_IGNORE ?? "").split(",").map((s) => s.trim()).filter(Boolean));
 
+// A linked worktree's `.git` is a file pointing into the main repo's .git/worktrees/
+// (a submodule's points into .git/modules/ and still counts as a project).
+function isLinkedWorktree(dir: string): boolean {
+  try {
+    return /^gitdir:.*\/worktrees\/[^/]+\s*$/.test(readFileSync(join(dir, ".git"), "utf8"));
+  } catch {
+    return false; // no .git, or a normal .git directory
+  }
+}
+
 export function isProject(dir: string): boolean {
+  if (isLinkedWorktree(dir)) return false;
   return has(dir, ".git") || MARKERS.some(([f]) => has(dir, f));
 }
 
