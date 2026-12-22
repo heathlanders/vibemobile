@@ -5,7 +5,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "./db.js";
@@ -893,6 +893,24 @@ test("rollover: named file missing → error frame, no /clear", async () => {
   await sleep(30);
   assert.equal(seen.length, 1);
   assert.match(ws.frames.find((f: any) => f.t === "error").message, /does not exist/);
+  s.stop();
+});
+
+test("rollover: named file is older than the handoff turn → error frame, no /clear", async () => {
+  const db = seedDb();
+  const ws = fakeWs();
+  const seen: string[] = [];
+  const dir = handoffDir();
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(join(dir, "docs/handoffs/2026-12-17-x.md"), old, old);
+  const s = new ClaudeSession(db, "s1", dir, rolloverQuery("docs/handoffs/2026-12-17-x.md", seen));
+  s.attach(ws);
+  s.start();
+  s.rollover();
+  await waitFor(() => ws.frames.some((f: any) => f.t === "error" || f.t === "rolled_over"));
+  await sleep(30);
+  assert.equal(seen.length, 1);
+  assert.match(ws.frames.find((f: any) => f.t === "error").message, /not written by this handoff/);
   s.stop();
 });
 
