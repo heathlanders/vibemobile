@@ -6,18 +6,21 @@ import '../../../core/providers.dart';
 import '../../../core/spacing.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
+import '../data/drain_api.dart';
 import '../data/system_api.dart';
 import '../domain/system_snapshot.dart';
+import 'drain_card.dart';
 
 /// Server health (ADR 0019): read-only CPU, memory, disks, network, GPU, services and the
 /// heaviest processes, refreshed every few seconds while open. Over-threshold
 /// meters switch to the error colour AND carry a warning icon + label.
 class SystemScreen extends StatefulWidget {
-  const SystemScreen({super.key, required this.creds, this.api});
+  const SystemScreen({super.key, required this.creds, this.api, this.drainApi});
   final Creds creds;
 
   /// Test seam; defaults to the paired daemon.
   final SystemApi? api;
+  final DrainApi? drainApi;
 
   static const refresh = Duration(seconds: 3);
 
@@ -79,6 +82,7 @@ class _SystemScreenState extends State<SystemScreen> {
                 ),
               for (final a in s.alerts) _AlertBanner(message: a),
               if (s.alerts.isNotEmpty) const SizedBox(height: Spacing.md),
+              DrainCard(key: const ValueKey('drain'), creds: widget.creds, api: widget.drainApi),
               _Section('Compute', [
                 _Meter(
                   label: 'CPU',
@@ -185,7 +189,7 @@ class _SystemScreenState extends State<SystemScreen> {
                   ),
               ]),
               Text(
-                'Read-only. Refreshes every ${SystemScreen.refresh.inSeconds}s.',
+                'Readings refresh every ${SystemScreen.refresh.inSeconds}s.',
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
               ),
             ]),

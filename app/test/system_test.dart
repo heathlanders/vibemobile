@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vibemobile/core/theme.dart';
 import 'package:vibemobile/core/token_store.dart';
 import 'package:vibemobile/features/notifications/domain/push_note.dart';
+import 'package:vibemobile/features/system/data/drain_api.dart';
+import 'package:vibemobile/features/system/domain/drain_status.dart';
 import 'package:vibemobile/features/system/data/system_api.dart';
 import 'package:vibemobile/features/system/domain/system_snapshot.dart';
 import 'package:vibemobile/features/system/presentation/system_screen.dart';
@@ -44,6 +46,13 @@ class _FakeApi extends SystemApi {
   _FakeApi() : super(Dio());
   @override
   Future<SystemSnapshot> snapshot() async => SystemSnapshot.fromJson(live);
+}
+
+// A daemon without /drain: no card (drain_test.dart covers it).
+class _NoDrain extends DrainApi {
+  _NoDrain() : super(Dio());
+  @override
+  Future<DrainStatus?> status() async => null;
 }
 
 void main() {
@@ -97,7 +106,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.dark,
-      home: SystemScreen(creds: const Creds('http://x', 't'), api: _FakeApi()),
+      home: SystemScreen(creds: const Creds('http://x', 't'), api: _FakeApi(), drainApi: _NoDrain()),
     ));
     await tester.pump();
     await tester.pump();
@@ -177,7 +186,7 @@ void footprintTests() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(MaterialApp(
         theme: AppTheme.dark,
-        home: SystemScreen(creds: const Creds('http://x', 't'), api: _FootprintApi()),
+        home: SystemScreen(creds: const Creds('http://x', 't'), api: _FootprintApi(), drainApi: _NoDrain()),
       ));
       await tester.pump();
       await tester.pump();
@@ -196,7 +205,7 @@ void footprintTests() {
       for (final (pct, expectHigh) in [(90, false), (75, true)]) {
         await tester.pumpWidget(MaterialApp(
           theme: AppTheme.dark,
-          home: SystemScreen(creds: const Creds('http://x', 't'), api: _FootprintApi(diskPercent: pct)),
+          home: SystemScreen(creds: const Creds('http://x', 't'), api: _FootprintApi(diskPercent: pct), drainApi: _NoDrain()),
         ));
         await tester.pump();
         await tester.pump();
