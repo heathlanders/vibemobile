@@ -60,16 +60,20 @@ test("upsert is idempotent and keeps row ids stable", () => {
   }
 });
 
-test("git worktree counts; VIBE_PROJECT_IGNORE hides a repo", () => {
+test("linked worktrees are hidden, submodules listed; VIBE_PROJECT_IGNORE hides a repo", () => {
   const root = fixtureRoot();
   const saved = process.env.VIBE_PROJECT_IGNORE;
   try {
     const wt = join(root, "app-wt");
     mkdirSync(wt);
     writeFileSync(join(wt, ".git"), "gitdir: /x/.git/worktrees/app-wt\n"); // worktree = .git FILE
+    writeFileSync(join(wt, "package.json"), "{}\n"); // a marker file doesn't bring it back
+    const sub = join(root, "submod");
+    mkdirSync(sub);
+    writeFileSync(join(sub, ".git"), "gitdir: ../.git/modules/submod\n");
     process.env.VIBE_PROJECT_IGNORE = "myapp, other";
     const names = scanProjects([root]).map((p) => p.name).sort();
-    assert.deepEqual(names, ["app-wt", "daemon"]);
+    assert.deepEqual(names, ["daemon", "submod"]);
   } finally {
     if (saved === undefined) delete process.env.VIBE_PROJECT_IGNORE;
     else process.env.VIBE_PROJECT_IGNORE = saved;
