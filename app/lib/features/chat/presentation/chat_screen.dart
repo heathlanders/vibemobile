@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -406,7 +407,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     if (_scroll.hasClients) {
       _scroll.animateTo(
         _scroll.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 200),
+        duration: Motion.of(context, const Duration(milliseconds: 200)),
         curve: Curves.easeOut,
       );
     }
@@ -937,12 +938,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     final row = rows.indexWhere((r) => identical(r, target));
     if (row < 0) return;
     setState(() => _hit = target);
+    final reveal = Motion.of(context, Motion.slow);
     // The list is lazy with variable row heights: jump to a proportional guess
     // until the row is built, then let ensureVisible place it exactly.
     for (var attempt = 0; attempt < 8 && mounted; attempt++) {
       final ctx = _hitKey.currentContext;
       if (ctx != null && ctx.mounted) {
-        await Scrollable.ensureVisible(ctx, alignment: 0.2, duration: Motion.slow, curve: Motion.enter);
+        await Scrollable.ensureVisible(ctx, alignment: 0.2, duration: reveal, curve: Motion.enter);
         break;
       }
       if (!_scroll.hasClients) break;
@@ -1167,7 +1169,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   /// Permission/question gates: slide + fade in above the composer instead of
   /// appearing instantly (DESIGN.md §9).
   Widget _gateSwitcher(Widget? card) => AnimatedSwitcher(
-        duration: Motion.slow,
+        duration: Motion.of(context, Motion.slow),
         switchInCurve: Motion.enter,
         switchOutCurve: Motion.exit,
         transitionBuilder: (child, anim) => SizeTransition(
@@ -1364,7 +1366,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
           return Column(
             children: [
               AnimatedSwitcher(
-                duration: Motion.fast,
+                duration: Motion.of(context, Motion.fast),
                 switchInCurve: Motion.enter,
                 switchOutCurve: Motion.exit,
                 transitionBuilder: (child, anim) => SizeTransition(
@@ -1440,7 +1442,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                         item = identical(m, _hit)
                             ? AnimatedContainer(
                                 key: _hitKey,
-                                duration: Motion.base,
+                                duration: Motion.of(context, Motion.base),
                                 decoration: BoxDecoration(
                                   color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.12),
                                   borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
@@ -1465,7 +1467,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                     bottom: Spacing.md,
                     child: Center(
                       child: AnimatedSwitcher(
-                        duration: Motion.fast,
+                        duration: Motion.of(context, Motion.fast),
                         switchInCurve: Motion.enter,
                         switchOutCurve: Motion.exit,
                         transitionBuilder: (child, anim) => ScaleTransition(scale: anim, child: child),
@@ -1901,30 +1903,37 @@ class _ToolRunTile extends StatelessWidget {
           InkWell(
             borderRadius: BorderRadius.circular(AppTokens.of(context).radiusSm),
             onTap: onToggle,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: Spacing.xs, horizontal: Spacing.sm),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    run.hasError ? Icons.error_outline : Icons.build_outlined,
-                    size: 16,
-                    color: run.hasError ? scheme.error : scheme.onSurfaceVariant,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: kMinInteractiveDimension),
+              child: Align(
+                widthFactor: 1,
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: Spacing.xs, horizontal: Spacing.sm),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        run.hasError ? Icons.error_outline : Icons.build_outlined,
+                        size: 16,
+                        color: run.hasError ? scheme.error : scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: Spacing.sm),
+                      Flexible(
+                        child: Text(
+                          '${run.header}$summary',
+                          style: muted,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (running) ...[
+                        const SizedBox(width: Spacing.sm),
+                        const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
+                      ],
+                      Icon(open ? Icons.expand_less : Icons.expand_more, size: 18, color: scheme.onSurfaceVariant),
+                    ],
                   ),
-                  const SizedBox(width: Spacing.sm),
-                  Flexible(
-                    child: Text(
-                      '${run.header}$summary',
-                      style: muted,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  if (running) ...[
-                    const SizedBox(width: Spacing.sm),
-                    const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
-                  ],
-                  Icon(open ? Icons.expand_less : Icons.expand_more, size: 18, color: scheme.onSurfaceVariant),
-                ],
+                ),
               ),
             ),
           ),
@@ -2170,56 +2179,65 @@ class _PermissionCardState extends State<_PermissionCard> {
     final request = widget.request;
     final preview = request.diffPreview;
 
-    return Dismissible(
-      key: ValueKey('perm-${request.toolUseID}'),
-      // High thresholds: a pocket flick must not approve a tool call.
-      dismissThresholds: const {DismissDirection.startToEnd: 0.55, DismissDirection.endToStart: 0.55},
-      background: _swipeHint(context, allow: true),
-      secondaryBackground: _swipeHint(context, allow: false),
-      confirmDismiss: (dir) async {
-        final allow = dir == DismissDirection.startToEnd;
-        if (!await _confirm(context, allow)) return false;
-        HapticFeedback.mediumImpact();
-        allow ? widget.onAllow() : widget.onDeny();
-        // The controller clears the pending request; don't also dismiss the
-        // widget or the list would animate a row that no longer exists.
-        return false;
+    // The swipes have a screen-reader twin (same confirm for a risky Allow).
+    return Semantics(
+      customSemanticsActions: {
+        const CustomSemanticsAction(label: 'Allow'): () async {
+          if (await _confirm(context, true)) widget.onAllow();
+        },
+        const CustomSemanticsAction(label: 'Deny'): widget.onDeny,
       },
-      child: Material(
-        color: scheme.tertiaryContainer,
-        child: Padding(
-          padding: const EdgeInsets.all(Spacing.md),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(children: [
-                const Icon(Icons.lock_outline, size: 18),
-                const SizedBox(width: Spacing.sm),
-                Expanded(
-                  child: Text(request.displayName ?? request.title ?? 'Allow ${request.toolName}?',
-                      style: Theme.of(context).textTheme.titleSmall),
-                ),
-              ]),
-              if (request.description != null) ...[
-                const SizedBox(height: Spacing.xs),
-                Text(request.description!),
-              ],
-              if (preview != null) ...[
+      child: Dismissible(
+        key: ValueKey('perm-${request.toolUseID}'),
+        // High thresholds: a pocket flick must not approve a tool call.
+        dismissThresholds: const {DismissDirection.startToEnd: 0.55, DismissDirection.endToStart: 0.55},
+        background: _swipeHint(context, allow: true),
+        secondaryBackground: _swipeHint(context, allow: false),
+        confirmDismiss: (dir) async {
+          final allow = dir == DismissDirection.startToEnd;
+          if (!await _confirm(context, allow)) return false;
+          HapticFeedback.mediumImpact();
+          allow ? widget.onAllow() : widget.onDeny();
+          // The controller clears the pending request; don't also dismiss the
+          // widget or the list would animate a row that no longer exists.
+          return false;
+        },
+        child: Material(
+          color: scheme.tertiaryContainer,
+          child: Padding(
+            padding: const EdgeInsets.all(Spacing.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  const Icon(Icons.lock_outline, size: 18),
+                  const SizedBox(width: Spacing.sm),
+                  Expanded(
+                    child: Text(request.displayName ?? request.title ?? 'Allow ${request.toolName}?',
+                        style: Theme.of(context).textTheme.titleSmall),
+                  ),
+                ]),
+                if (request.description != null) ...[
+                  const SizedBox(height: Spacing.xs),
+                  Text(request.description!),
+                ],
+                if (preview != null) ...[
+                  const SizedBox(height: Spacing.sm),
+                  _DiffPreviewBody(
+                    preview: preview,
+                    expanded: _expanded,
+                    collapsedLines: _collapsedLines,
+                    onToggle: () => setState(() => _expanded = !_expanded),
+                  ),
+                ],
                 const SizedBox(height: Spacing.sm),
-                _DiffPreviewBody(
-                  preview: preview,
-                  expanded: _expanded,
-                  collapsedLines: _collapsedLines,
-                  onToggle: () => setState(() => _expanded = !_expanded),
-                ),
+                Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                  TextButton(onPressed: widget.onDeny, child: const Text('Deny')),
+                  const SizedBox(width: Spacing.sm),
+                  FilledButton(onPressed: widget.onAllow, child: const Text('Allow')),
+                ]),
               ],
-              const SizedBox(height: Spacing.sm),
-              Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-                TextButton(onPressed: widget.onDeny, child: const Text('Deny')),
-                const SizedBox(width: Spacing.sm),
-                FilledButton(onPressed: widget.onAllow, child: const Text('Allow')),
-              ]),
-            ],
+            ),
           ),
         ),
       ),
@@ -2501,6 +2519,7 @@ class _Composer extends StatelessWidget {
                     hintText: 'Message Claude…',
                     border: OutlineInputBorder(),
                     isDense: true,
+                    constraints: BoxConstraints(minHeight: kMinInteractiveDimension),
                   ),
                 ),
               ),

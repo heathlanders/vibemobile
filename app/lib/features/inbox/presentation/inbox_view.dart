@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -361,13 +362,21 @@ class _InboxViewState extends ConsumerState<InboxView> {
           onPrimary: primary ? (p, {allow = true}) => _primary(i, p, allow: allow) : null,
         );
         if (wide) return row;
-        return Dismissible(
-          key: ValueKey('swipe-${i.id}'),
-          background: const _SwipeBg(icon: Icons.done, label: 'Done', start: true),
-          secondaryBackground: const _SwipeBg(icon: Icons.snooze, label: 'Snooze', start: false),
-          // The row leaves the list at once; Undo brings it back, a failed call puts it back.
-          onDismissed: (d) => _swiped(i, done: d == DismissDirection.startToEnd),
-          child: row,
+        // The swipes have a screen-reader twin: the same actions as custom semantics actions.
+        return Semantics(
+          customSemanticsActions: {
+            const CustomSemanticsAction(label: 'Mark done'): () => _menu(i, InboxMenu.done),
+            const CustomSemanticsAction(label: 'Snooze for an hour'): () => _menu(i, InboxMenu.hour),
+            const CustomSemanticsAction(label: 'Snooze until tomorrow'): () => _menu(i, InboxMenu.tomorrow),
+          },
+          child: Dismissible(
+            key: ValueKey('swipe-${i.id}'),
+            background: const _SwipeBg(icon: Icons.done, label: 'Done', start: true),
+            secondaryBackground: const _SwipeBg(icon: Icons.snooze, label: 'Snooze', start: false),
+            // The row leaves the list at once; Undo brings it back, a failed call puts it back.
+            onDismissed: (d) => _swiped(i, done: d == DismissDirection.startToEnd),
+            child: row,
+          ),
         );
       });
     }
@@ -594,7 +603,6 @@ class _Toolbar extends StatelessWidget {
                   ),
               ],
               builder: (context, c, _) => TextButton.icon(
-                style: const ButtonStyle(visualDensity: VisualDensity.compact),
                 icon: const Icon(Icons.filter_list, size: 18),
                 label: Text(projectLabel, overflow: TextOverflow.ellipsis),
                 onPressed: projects.isEmpty && projectFilter.isEmpty ? null : () => c.isOpen ? c.close() : c.open(),
@@ -618,7 +626,6 @@ class _Toolbar extends StatelessWidget {
                 : Tooltip(
                     message: 'View options',
                     child: TextButton.icon(
-                      style: const ButtonStyle(visualDensity: VisualDensity.compact),
                       icon: const Icon(Icons.tune, size: 18),
                       label: Text(s.label),
                       onPressed: toggle,

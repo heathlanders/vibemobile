@@ -65,7 +65,10 @@ class _ActionMenuState extends State<ActionMenu> {
               },
             ),
           );
+          // The ⋮ button is the accessible way in; the gestures are for touch and mouse only, so they
+          // add no unlabeled tap/long-press node to the semantics tree.
           return GestureDetector(
+            excludeFromSemantics: true,
             onSecondaryTapUp: (d) => controller.open(position: d.localPosition),
             onLongPressStart: (d) => controller.open(position: d.localPosition),
             child: widget.builder(anchor, more),

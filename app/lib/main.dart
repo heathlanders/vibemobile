@@ -78,7 +78,7 @@ class VibeMobileApp extends ConsumerStatefulWidget {
 }
 
 class _VibeMobileAppState extends ConsumerState<VibeMobileApp> {
-  var _navKey = GlobalKey<NavigatorState>();
+  final _navKey = GlobalKey<NavigatorState>();
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
   StreamSubscription<List<SharedMediaFile>>? _shareSub;
 
@@ -207,13 +207,10 @@ class _VibeMobileAppState extends ConsumerState<VibeMobileApp> {
 
   @override
   Widget build(BuildContext context) {
-    // Lab build's Compare switch (proposal 84): the pre-L1 look. Flutter can't
-    // animate between the two looks' text styles, so a flip rebuilds the app
-    // (fresh navigator) instead of animating; it lands back on the home screen.
+    // Lab build's Compare switch (proposal 84): the pre-L1 look. A flip animates
+    // between the two themes in place and keeps the navigation stack.
     final classic = ref.watch(useClassicThemeProvider);
-    ref.listen(useClassicThemeProvider, (_, _) => _navKey = GlobalKey<NavigatorState>());
     return MaterialApp(
-      key: ValueKey(classic),
       title: 'VibeMobile',
       navigatorKey: _navKey,
       scaffoldMessengerKey: _messengerKey,

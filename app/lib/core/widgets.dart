@@ -72,7 +72,8 @@ class EmptyState extends StatelessWidget {
 }
 
 /// Pulsing placeholder block for loading lists/grids. Pulses between two scheme
-/// surfaces (DESIGN.md §2 — no gradients, no hardcoded colour).
+/// surfaces (DESIGN.md §2 — no gradients, no hardcoded colour). Holds still, in the
+/// resting colour, under "remove animations".
 class SkeletonBox extends StatefulWidget {
   const SkeletonBox({super.key, this.width, this.height = 14, this.radius});
 
@@ -90,7 +91,7 @@ class _SkeletonBoxState extends State<SkeletonBox> with SingleTickerProviderStat
   late final AnimationController _c = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 900),
-  )..repeat(reverse: true);
+  );
 
   @override
   void dispose() {
@@ -101,6 +102,11 @@ class _SkeletonBoxState extends State<SkeletonBox> with SingleTickerProviderStat
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      if (_c.isAnimating) _c.stop();
+    } else if (!_c.isAnimating) {
+      _c.repeat(reverse: true);
+    }
     return AnimatedBuilder(
       animation: _c,
       builder: (context, _) => Container(
@@ -148,7 +154,8 @@ class SkeletonList extends StatelessWidget {
   }
 }
 
-/// One-shot entrance: fade + 8px rise. [delay] staggers list items.
+/// One-shot entrance: fade + 8px rise. [delay] staggers list items. Shows the child
+/// at once under "remove animations".
 class FadeSlideIn extends StatelessWidget {
   const FadeSlideIn({super.key, required this.child, this.delay = Duration.zero});
 
@@ -157,6 +164,7 @@ class FadeSlideIn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
     final total = Motion.base + delay;
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
@@ -171,7 +179,7 @@ class FadeSlideIn extends StatelessWidget {
   }
 }
 
-/// Blinking block cursor for text that is still streaming.
+/// Blinking block cursor for text that is still streaming. Solid under "remove animations".
 class StreamingCursor extends StatefulWidget {
   const StreamingCursor({super.key, this.style});
   final TextStyle? style;
@@ -184,7 +192,7 @@ class _StreamingCursorState extends State<StreamingCursor> with SingleTickerProv
   late final AnimationController _c = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 600),
-  )..repeat(reverse: true);
+  );
 
   @override
   void dispose() {
@@ -194,6 +202,11 @@ class _StreamingCursorState extends State<StreamingCursor> with SingleTickerProv
 
   @override
   Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      if (_c.isAnimating) _c.stop();
+      return Text('▍', style: widget.style);
+    }
+    if (!_c.isAnimating) _c.repeat(reverse: true);
     return FadeTransition(
       opacity: Tween<double>(begin: 1, end: 0.25).animate(_c),
       child: Text('▍', style: widget.style),
@@ -202,13 +215,15 @@ class _StreamingCursorState extends State<StreamingCursor> with SingleTickerProv
 }
 
 /// Page route with a fade + short horizontal slide. Replaces MaterialPageRoute
-/// so navigation reads as motion, not a cut. See DESIGN.md §9.
+/// so navigation reads as motion, not a cut. See DESIGN.md §9. Under "remove
+/// animations" the page shows at once (no fade, no slide).
 Route<T> sharedAxisRoute<T>(Widget page) {
   return PageRouteBuilder<T>(
     transitionDuration: Motion.base,
     reverseTransitionDuration: Motion.fast,
     pageBuilder: (_, _, _) => page,
     transitionsBuilder: (context, animation, secondary, child) {
+      if (MediaQuery.disableAnimationsOf(context)) return child;
       final curved = CurvedAnimation(parent: animation, curve: Motion.enter, reverseCurve: Motion.exit);
       return FadeTransition(
         opacity: curved,

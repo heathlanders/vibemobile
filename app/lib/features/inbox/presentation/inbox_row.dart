@@ -28,7 +28,7 @@ List<Widget> inboxPrimaryButtons(InboxItem item, void Function(InboxPrimary p, {
   final p = inboxPrimaryOf(item);
   if (p == null) return const [];
   // Tight padding keeps Allow and Deny side by side on a phone row.
-  const dense = ButtonStyle(visualDensity: VisualDensity.compact, padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: Spacing.md)));
+  const dense = ButtonStyle(padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: Spacing.md)));
   return switch (p) {
     InboxPrimary.allow => [
         FilledButton.tonal(style: dense, onPressed: () => onPrimary(p, allow: true), child: const Text('Allow')),

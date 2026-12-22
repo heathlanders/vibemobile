@@ -31,7 +31,7 @@ class ComposerSuggestions extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return AnimatedSwitcher(
-      duration: Motion.fast,
+      duration: Motion.of(context, Motion.fast),
       switchInCurve: Motion.enter,
       switchOutCurve: Motion.exit,
       transitionBuilder: (child, anim) => SizeTransition(

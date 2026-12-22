@@ -80,7 +80,7 @@ class _FlashingBadgeState extends State<FlashingBadge> with SingleTickerProvider
               style: Theme.of(context).textTheme.labelSmall?.copyWith(color: scheme.onError, fontWeight: FontWeight.w700, height: 1.2),
             ),
           )
-        : Container(width: 10, height: 10, decoration: BoxDecoration(color: scheme.error, shape: BoxShape.circle));
+        : Semantics(label: 'Needs you', child: Container(width: 10, height: 10, decoration: BoxDecoration(color: scheme.error, shape: BoxShape.circle)));
     return Stack(clipBehavior: Clip.none, children: [
       widget.child,
       Positioned(

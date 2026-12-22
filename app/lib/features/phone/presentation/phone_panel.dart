@@ -232,7 +232,7 @@ class _RailItem extends StatelessWidget {
     final fg = selected ? scheme.onPrimary : scheme.onSurfaceVariant;
     // Rounded square at rest, a circle with the primary fill when selected.
     final avatar = AnimatedContainer(
-      duration: Motion.fast,
+      duration: Motion.of(context, Motion.fast),
       curve: Motion.enter,
       width: size,
       height: size,
@@ -311,7 +311,6 @@ class _Actions extends StatelessWidget {
     final style = FilledButton.styleFrom(
       textStyle: Theme.of(context).textTheme.labelMedium,
       padding: const EdgeInsets.symmetric(horizontal: Spacing.sm),
-      visualDensity: VisualDensity.compact,
     );
     return Padding(
       padding: const EdgeInsets.fromLTRB(Spacing.md, 0, Spacing.md, Spacing.sm),
@@ -363,7 +362,6 @@ class _SessionTile extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return ListTile(
       dense: true,
-      visualDensity: VisualDensity.compact,
       selected: selected,
       selectedTileColor: scheme.secondaryContainer,
       // One status mark per row, the trailing dot; the kind icon stays neutral (proposal 84 L4).

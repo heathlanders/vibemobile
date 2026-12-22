@@ -30,4 +30,7 @@ abstract final class Motion {
 
   static const Curve enter = Curves.easeOutCubic;
   static const Curve exit = Curves.easeIn;
+
+  /// [d], or zero under the OS "remove animations" setting: the end state shows at once.
+  static Duration of(BuildContext context, Duration d) => MediaQuery.disableAnimationsOf(context) ? Duration.zero : d;
 }

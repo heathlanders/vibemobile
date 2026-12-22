@@ -307,7 +307,7 @@ class TicketTile extends StatelessWidget {
       leading: select == null
           ? number
           : Row(mainAxisSize: MainAxisSize.min, children: [
-              Checkbox(value: selected, onChanged: (_) => select(), visualDensity: VisualDensity.compact),
+              Checkbox(value: selected, onChanged: (_) => select(), semanticLabel: 'Select ticket #${ticket.number}'),
               number,
             ]),
       title: Text(ticket.title.isEmpty ? 'Untitled' : ticket.title, maxLines: 2, overflow: TextOverflow.ellipsis),

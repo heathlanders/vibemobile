@@ -283,7 +283,7 @@ class _WorkSection extends StatelessWidget {
         for (final s in live)
           ListTile(
             key: Key('project-session-${s.id}'),
-            leading: Icon(Icons.circle, size: 12, color: green),
+            leading: Icon(Icons.circle, size: 12, color: green, semanticLabel: 'Live'),
             title: Text(s.label, overflow: TextOverflow.ellipsis),
             subtitle: Text([s.kind, ?s.externalStatus].join(' · ')),
             trailing: Text(relativeAge(DateTime.tryParse(s.createdAt))),

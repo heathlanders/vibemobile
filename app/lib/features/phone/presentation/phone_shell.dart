@@ -137,7 +137,7 @@ class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProvid
   void _setOpen(bool open) {
     if (open) _fetch();
     setState(() => _open = open);
-    _slide.animateTo(open ? 1 : 0, duration: Motion.base, curve: open ? Motion.enter : Motion.exit);
+    _slide.animateTo(open ? 1 : 0, duration: Motion.of(context, Motion.base), curve: open ? Motion.enter : Motion.exit);
   }
 
   void _select(String id) {
@@ -345,17 +345,21 @@ class _PhoneShellState extends ConsumerState<PhoneShell> with SingleTickerProvid
                     ),
                     Transform.translate(
                       offset: Offset(v * _range, 0),
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: v > 0 ? () => _setOpen(false) : null,
-                        onHorizontalDragUpdate: _drag,
-                        onHorizontalDragEnd: _dragEnd,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: scheme.surface,
-                            border: Border(left: BorderSide(color: scheme.outlineVariant)),
+                      // With the panel open the content is only a tap-to-close sliver; say so.
+                      child: Semantics(
+                        label: v > 0 ? 'Close menu' : null,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: v > 0 ? () => _setOpen(false) : null,
+                          onHorizontalDragUpdate: _drag,
+                          onHorizontalDragEnd: _dragEnd,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: scheme.surface,
+                              border: Border(left: BorderSide(color: scheme.outlineVariant)),
+                            ),
+                            child: IgnorePointer(ignoring: v > 0, child: _content()),
                           ),
-                          child: IgnorePointer(ignoring: v > 0, child: _content()),
                         ),
                       ),
                     ),

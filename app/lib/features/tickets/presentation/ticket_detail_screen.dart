@@ -164,7 +164,7 @@ class _Body extends StatelessWidget {
         if (original.isEmpty) Text('(empty)', style: theme.textTheme.bodySmall) else LimitedMarkdown(original),
         const SizedBox(height: Spacing.lg),
         Text('Timeline', style: theme.textTheme.labelLarge),
-        const Divider(),
+        const Padding(padding: EdgeInsets.symmetric(vertical: Spacing.sm), child: Divider()),
         if (detail.hasMore) Padding(padding: const EdgeInsets.only(bottom: Spacing.sm), child: Text('Showing the latest events only.', style: theme.textTheme.bodySmall)),
         if (detail.events.isEmpty) Text('Nothing yet.', style: theme.textTheme.bodySmall),
     ];
