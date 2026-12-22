@@ -237,7 +237,7 @@ class _EditorPaneState extends ConsumerState<_EditorPane> {
             Flexible(child: Text(name, overflow: TextOverflow.ellipsis)),
             if (doc.dirty) ...[
               const SizedBox(width: Spacing.sm),
-              Container(key: const ValueKey('dirty-dot'), width: 8, height: 8, decoration: BoxDecoration(color: theme.colorScheme.primary, shape: BoxShape.circle)),
+              Semantics(label: 'Unsaved changes', child: Container(key: const ValueKey('dirty-dot'), width: 8, height: 8, decoration: BoxDecoration(color: theme.colorScheme.primary, shape: BoxShape.circle))),
             ],
           ]),
         ),

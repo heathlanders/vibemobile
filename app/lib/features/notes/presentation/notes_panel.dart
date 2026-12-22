@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 
 import '../../../core/platform.dart';
 import '../../../core/providers.dart';
@@ -249,17 +250,21 @@ class _NotesPanelState extends State<NotesPanel> {
           ]),
         );
         if (!isMobile) return row;
-        return Dismissible(
-          key: ValueKey(n.id),
-          direction: DismissDirection.endToStart,
-          background: Container(
-            alignment: Alignment.centerRight,
-            padding: const EdgeInsets.only(right: Spacing.lg),
-            color: theme.colorScheme.errorContainer,
-            child: Icon(Icons.delete_outline, color: theme.colorScheme.onErrorContainer),
+        // Swipe left deletes; a screen reader gets the same as a custom action.
+        return Semantics(
+          customSemanticsActions: {const CustomSemanticsAction(label: 'Delete note'): () => _delete(n)},
+          child: Dismissible(
+            key: ValueKey(n.id),
+            direction: DismissDirection.endToStart,
+            background: Container(
+              alignment: Alignment.centerRight,
+              padding: const EdgeInsets.only(right: Spacing.lg),
+              color: theme.colorScheme.errorContainer,
+              child: Icon(Icons.delete_outline, color: theme.colorScheme.onErrorContainer, semanticLabel: 'Delete'),
+            ),
+            onDismissed: (_) => _delete(n),
+            child: row,
           ),
-          onDismissed: (_) => _delete(n),
-          child: row,
         );
       },
     );

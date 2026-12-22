@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -551,9 +552,15 @@ class _Sidebar extends StatelessWidget {
                     // The name opens the project page; the rest of the row expands it.
                     title: Align(
                       alignment: AlignmentDirectional.centerStart,
-                      child: InkWell(
-                        onTap: () => onOverview(p),
-                        child: Text(p.label, overflow: TextOverflow.ellipsis),
+                      // Screen readers get the name as the row's label (the row expands) and the
+                      // project page as a custom action.
+                      child: Semantics(
+                        customSemanticsActions: {const CustomSemanticsAction(label: 'Open project page'): () => onOverview(p)},
+                        child: InkWell(
+                          excludeFromSemantics: true,
+                          onTap: () => onOverview(p),
+                          child: Text(p.label, overflow: TextOverflow.ellipsis),
+                        ),
                       ),
                     ),
                     subtitle: p.gitBranch == null ? null : Text(p.gitBranch!, overflow: TextOverflow.ellipsis),
@@ -599,7 +606,7 @@ class _ExpandIcon extends StatelessWidget {
     if (c == null) return const Icon(Icons.expand_more);
     return ListenableBuilder(
       listenable: c,
-      builder: (_, _) => AnimatedRotation(turns: c.isExpanded ? 0.5 : 0, duration: Motion.fast, child: const Icon(Icons.expand_more)),
+      builder: (_, _) => AnimatedRotation(turns: c.isExpanded ? 0.5 : 0, duration: Motion.of(context, Motion.fast), child: const Icon(Icons.expand_more)),
     );
   }
 }
@@ -760,7 +767,7 @@ class _TabStripState extends ConsumerState<_TabStrip> {
         to = end - p.viewportDimension + Spacing.xs;
       }
       if (to != null) {
-        _scroll.animateTo(to.clamp(0, p.maxScrollExtent), duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+        _scroll.animateTo(to.clamp(0, p.maxScrollExtent), duration: Motion.of(context, const Duration(milliseconds: 200)), curve: Curves.easeOut);
       }
     });
   }
@@ -794,7 +801,7 @@ class _TabStripState extends ConsumerState<_TabStrip> {
           Flexible(child: Text(title, overflow: TextOverflow.ellipsis)),
           if (dirty) ...[
             const SizedBox(width: Spacing.xs),
-            Container(key: const ValueKey('tab-dirty-dot'), width: 7, height: 7, decoration: BoxDecoration(color: scheme.primary, shape: BoxShape.circle)),
+            Semantics(label: 'Unsaved changes', child: Container(key: const ValueKey('tab-dirty-dot'), width: 7, height: 7, decoration: BoxDecoration(color: scheme.primary, shape: BoxShape.circle))),
           ],
         ]),
       ),

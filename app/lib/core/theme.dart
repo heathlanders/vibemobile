@@ -113,7 +113,8 @@ class AppTheme {
     final sans = defaultTargetPlatform == TargetPlatform.windows ? 'Segoe UI' : null;
     final sm = desktop ? 4.0 : 6.0;
     final md = desktop ? 6.0 : 10.0;
-    final density = desktop ? const VisualDensity(horizontal: -3, vertical: -3) : VisualDensity.compact;
+    // Phone: standard density, because compact shrinks the 48 dp touch target Android asks for (L6).
+    final density = desktop ? const VisualDensity(horizontal: -3, vertical: -3) : VisualDensity.standard;
     final smR = BorderRadius.circular(sm);
     final mdR = BorderRadius.circular(md);
     final tokens = AppTokens(
@@ -140,6 +141,9 @@ class AppTheme {
       materialTapTargetSize: desktop ? MaterialTapTargetSize.shrinkWrap : MaterialTapTargetSize.padded,
     );
     final type = tokens.apply(base.textTheme);
+    // Component text styles stand in for Material defaults, which do not inherit. Matching their
+    // `inherit` lets a Compare flip interpolate between the looks (a mismatch throws mid-animation).
+    TextStyle comp(TextStyle s, Color color) => s.copyWith(inherit: false, color: color);
     return base.copyWith(
       scaffoldBackgroundColor: scheme.surface,
       textTheme: type,
@@ -150,7 +154,7 @@ class AppTheme {
         elevation: 0,
         scrolledUnderElevation: 0,
         toolbarHeight: desktop ? 48 : 56,
-        titleTextStyle: tokens.title.copyWith(color: scheme.onSurface),
+        titleTextStyle: comp(tokens.title, scheme.onSurface),
         shape: Border(bottom: BorderSide(color: scheme.outlineVariant.withValues(alpha: .5))),
       ),
       // Hairline-outlined cards on the base surface instead of filled ones.
@@ -164,7 +168,7 @@ class AppTheme {
       chipTheme: ChipThemeData(
         side: BorderSide(color: scheme.outlineVariant),
         shape: RoundedRectangleBorder(borderRadius: smR),
-        labelStyle: tokens.label.copyWith(color: scheme.onSurfaceVariant),
+        labelStyle: comp(tokens.label, scheme.onSurfaceVariant),
       ),
       inputDecorationTheme: InputDecorationTheme(
         border: OutlineInputBorder(borderRadius: mdR),
@@ -181,22 +185,22 @@ class AppTheme {
         visualDensity: density,
         dense: desktop,
         shape: RoundedRectangleBorder(borderRadius: smR),
-        titleTextStyle: tokens.heading.copyWith(color: scheme.onSurface),
-        subtitleTextStyle: tokens.label.copyWith(color: scheme.onSurfaceVariant),
+        titleTextStyle: comp(tokens.heading, scheme.onSurface),
+        subtitleTextStyle: comp(tokens.label, scheme.onSurfaceVariant),
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: scheme.surfaceContainer,
         indicatorShape: RoundedRectangleBorder(borderRadius: smR),
-        labelTextStyle: WidgetStatePropertyAll(tokens.label.copyWith(color: scheme.onSurfaceVariant)),
+        labelTextStyle: WidgetStatePropertyAll(comp(tokens.label, scheme.onSurfaceVariant)),
       ),
       navigationRailTheme: NavigationRailThemeData(
         backgroundColor: scheme.surfaceContainerLow,
         indicatorShape: RoundedRectangleBorder(borderRadius: smR),
         minWidth: desktop ? 64 : 72,
-        selectedLabelTextStyle: tokens.label.copyWith(color: scheme.onSurface),
-        unselectedLabelTextStyle: tokens.label.copyWith(color: scheme.onSurfaceVariant),
+        selectedLabelTextStyle: comp(tokens.label, scheme.onSurface),
+        unselectedLabelTextStyle: comp(tokens.label, scheme.onSurfaceVariant),
       ),
-      tabBarTheme: TabBarThemeData(labelStyle: tokens.heading, unselectedLabelStyle: tokens.heading),
+      tabBarTheme: TabBarThemeData(labelStyle: tokens.heading.copyWith(inherit: false), unselectedLabelStyle: tokens.heading.copyWith(inherit: false)),
       dividerTheme: DividerThemeData(color: scheme.outlineVariant.withValues(alpha: .6), space: 1, thickness: 1),
       popupMenuTheme: PopupMenuThemeData(shape: RoundedRectangleBorder(borderRadius: smR)),
       dialogTheme: DialogThemeData(shape: RoundedRectangleBorder(borderRadius: mdR)),

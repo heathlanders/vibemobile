@@ -236,7 +236,7 @@ class _TabChip extends ConsumerWidget {
             Flexible(child: Text(tab.name, overflow: TextOverflow.ellipsis)),
             if (dirty) ...[
               const SizedBox(width: Spacing.xs),
-              Container(key: const ValueKey('tab-dirty-dot'), width: 7, height: 7, decoration: BoxDecoration(color: scheme.primary, shape: BoxShape.circle)),
+              Semantics(label: 'Unsaved changes', child: Container(key: const ValueKey('tab-dirty-dot'), width: 7, height: 7, decoration: BoxDecoration(color: scheme.primary, shape: BoxShape.circle))),
             ],
           ]),
         ),

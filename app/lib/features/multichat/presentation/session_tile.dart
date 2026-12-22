@@ -67,10 +67,18 @@ class SessionTile extends StatelessWidget {
       child: Row(
         children: [
           if (dot != null) ...[
-            Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+            Semantics(
+              label: switch (controller.state) {
+                ConnState.connecting => 'Connecting',
+                ConnState.reconnecting => 'Reconnecting',
+                ConnState.ended => 'Session ended',
+                _ => 'Sign-in expired',
+              },
+              child: Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+              ),
             ),
             const SizedBox(width: Spacing.sm),
           ],

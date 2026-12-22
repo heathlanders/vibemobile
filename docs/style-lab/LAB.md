@@ -10,8 +10,7 @@ What makes a build a lab build:
     "Updates are off in the lab build"), so the lab never replaces itself or the real app;
   - adds **Settings › Appearance › Compare: classic theme**. On = the look before the
     restyle (`AppTheme.classic`), off = the new look (`AppTheme.light/dark`, A · Quiet).
-    The choice is saved. A flip rebuilds the app and lands on the home screen (Flutter
-    cannot animate between the two looks' text styles).
+    The choice is saved. A flip animates in place and keeps the open screen.
 - Android only: the `lab` product flavor: id `com.vibemobile.vibemobile.lab`, launcher
   name "VibeMobile Lab", debug-signed.
 

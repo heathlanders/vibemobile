@@ -181,14 +181,14 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
 
   void _go(int i) {
     if (i < 0 || i >= widget.sources.length) return;
-    _pages.animateToPage(i, duration: Motion.base, curve: Motion.enter);
+    _pages.animateToPage(i, duration: Motion.of(context, Motion.base), curve: Motion.enter);
   }
 
   void _revealThumb() {
     if (!_thumbs.hasClients) return;
     final pos = _thumbs.position;
     final centre = _index * (_thumb + Spacing.sm) + _thumb / 2 - pos.viewportDimension / 2;
-    _thumbs.animateTo(centre.clamp(0.0, pos.maxScrollExtent), duration: Motion.base, curve: Motion.enter);
+    _thumbs.animateTo(centre.clamp(0.0, pos.maxScrollExtent), duration: Motion.of(context, Motion.base), curve: Motion.enter);
   }
 
   Future<void> _export() async {
@@ -311,7 +311,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
                         key: ValueKey('viewer-thumb-$i'),
                         onTap: () => _go(i),
                         child: AnimatedContainer(
-                          duration: Motion.fast,
+                          duration: Motion.of(context, Motion.fast),
                           width: _thumb,
                           height: _thumb,
                           decoration: BoxDecoration(

@@ -200,7 +200,6 @@ class _CodeBlock extends StatelessWidget {
               if (closed)
                 IconButton(
                   tooltip: 'Copy code',
-                  visualDensity: VisualDensity.compact,
                   iconSize: 16,
                   icon: const Icon(Icons.copy_outlined),
                   onPressed: () {
