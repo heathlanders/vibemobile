@@ -9,7 +9,7 @@ renamed by hand and sideloaded, and the Windows app was built on the PC and copi
 
 - **`scripts/release.sh <x.y.z> [--notes TEXT] [--skip-apk] [--skip-windows]`**: refuses to run
   unless on `main` in sync with `origin`, with a clean tree and a new tag. It bumps
-  `app/pubspec.yaml` to `x.y.z+N` (build number = previous + 1), commits, tags `vx.y.z` and pushes.
+  `app/pubspec.yaml` to `x.y.z+N` (build number = previous + 1), commits, merges that commit through a PR once its checks pass (proposal 87), then tags it `vx.y.z` and pushes the tag.
   It then builds the signed APK on the box (the signing key never leaves it), waits for the
   Windows build, and publishes both.
 - **Windows build:** `.github/workflows/release-windows.yml` on GitHub Actions (`windows-latest`,
