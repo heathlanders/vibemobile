@@ -374,6 +374,50 @@ CPU hwmon sensor. `net` holds byte counters since boot for real interfaces
 (`lo`, `veth*`, `br-*`, `docker*`, `virbr*` dropped); the client turns two polls
 into rates.
 
+## Drain (`/drain`)
+
+Owner-only drain before a daemon restart ([proposal 82](../proposals/82-drain-before-restart.md),
+[security.md](../security.md) #47). Bearer-gated like every route; no peer tool, run worker or Discord path calls it.
+State is in memory: a restart ends the drain. There is no restart endpoint.
+
+- `POST /drain` `{ timeoutSec? }` (default 600, clamped 60..3600) starts the drain and returns the view below.
+  Calling it while draining is idempotent: the current view, no second notice. Audited `drain.start`.
+- A ticker (every 2 s, only while draining) sends **one** fixed-text turn "not typed by the user" to each chat
+  session that is busy or waiting on a prompt and not yet notified, including sessions that became busy after the
+  POST (finish the step, start nothing new, commit or stash, finish or abort a rebase, write a handoff if work is
+  left, end the turn). Idle sessions get nothing; terminal sessions are listed, never touched. Nothing is sent to a
+  session that is rolling over (the notice would land between the handoff turn and `/clear`; the ticker sends it
+  once the rollover ends) or whose task is over its budget (the turn would be stored for replay). "Notified" is
+  tracked per engine instance: a worker restarted under the same session id (after failed verification) is a new
+  engine and is notified once itself.
+- `GET /drain` returns `{active, startedAt, deadline, ready, forced, sessions:[{id, projectId, title, kind, state}],
+  work:[{kind, id, projectId, title, state}]}`. `state` is derived live: `busy`, `waiting_owner` (a prompt waits on
+  the owner), `safe`, `timed_out` (not safe at the deadline) or `terminal`. A chat session is `safe` only after it
+  has been continuously idle for 30 s: no running or queued turn, no pending prompt, not rolling over, no live
+  background task; an engine that cannot report `busy()` is never safe. After a notice the 30 s counts only once a
+  tick has seen the session go idle and then busy again (the notice's own turn); until then it needs 120 s of
+  continuous idle, so a notice absorbed into the running turn, or one slow to start, never reads as safe early. `work` lists what has no live session:
+  `verify` (a step being verified in a running run; a cancelled run leaves its step marked, which does not count) and `merge` (an item rebasing, testing or merging).
+  `ready` = every chat session is `safe` and `work` is empty, **or** the deadline passed. `forced: true` means it is
+  ready only because the deadline passed; a client must never show that as safe. Terminals never block `ready`.
+- `DELETE /drain` cancels and re-admits (audited `drain.cancel`): each notified session still present gets one
+  fixed turn "The restart was cancelled. If you stopped only because of the restart notice, continue; otherwise do
+  nothing. (not typed by the user)" (only to the engine instance that was notified; not while rolling over), and
+  queued merge items proceed. A drain nobody cancels expires 30 min after its deadline (audited `drain.expired`,
+  same path), so automatic work never stays paused forever.
+
+While draining, `governor.admit` refuses the automatic kinds `run_step` (the step is deferred and retried; no
+"cannot start yet" turn is sent to the orchestrator), `schedule` and `continue` (retried next tick) with reason
+`draining before a restart`, and the merge queue starts no new rebase/test (items stay `queued`, never bounced).
+`POST /tasks/:id/dispatch` is a phone action, so it still works and the response carries
+`warning: "draining before a restart"`. **Work already in motion finishes normally**: a verification, a merge test
+already claimed, and `governor.heavy()` slots are not gated. If verification feedback restarts a worker, the ticker
+notifies it like any busy session.
+
+Background tasks: the SDK's `background_tasks_changed` message (a full replacement set; ambient tasks ignored) is
+tracked per session and counted as busy. This was only checked with a fake message, never against a real CLI, so
+treat it as best effort: a background shell or subagent the CLI does not report is not covered by `safe`.
+
 ## GET /governor
 
 Resource governor read model ([proposal 78](../proposals/78-orchestration-graph-and-loop.md) O1).

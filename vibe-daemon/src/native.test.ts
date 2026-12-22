@@ -10,6 +10,8 @@ import { openDb } from "./db.js";
 import { NativeSession, replayHistory, toolNote } from "./native.js";
 import { buildNativeTools } from "./native-tools.js";
 import { PermissionGate } from "./permission-gate.js";
+import { buildApp } from "./app.js";
+import { createPairingCode } from "./auth.js";
 import { providerFor, isNativeProvider } from "./gateway.js";
 
 // The auto-titler's LLM refine (ADR 0009) fires at the end of every turn. These
@@ -280,4 +282,30 @@ test("a restarted native session sends the tool notes to the model", async () =>
   s.pushUser("what was in it?");
   await waitFor(() => calls.length === 1);
   assert.match(calls[0][1].content, /\[tool read_file \{"path":"a.ts"\} → export const x = 1\]\nIt exports x\./);
+});
+
+test("interrupt at a permission prompt ends the turn: busy() goes false and /stop succeeds", async () => {
+  const db = seedDb();
+  let tool: Promise<unknown> | undefined;
+  const stream = (args: any) => ({
+    fullStream: (async function* () {
+      tool = args.tools.read_file.execute({ path: "package.json" }, { toolCallId: "c1" });
+      await tool;
+      yield { type: "finish", finishReason: "stop", totalUsage: { inputTokens: 1, outputTokens: 1 } };
+    })(),
+    response: Promise.resolve({ messages: [{ role: "assistant" as const, content: "r" }] }),
+  });
+  const s = new NativeSession(db, "s1", process.cwd(), "ollama:gpt-4o", stream as any);
+  (s as any).gate.setAutoAllow(false);
+  (s as any).gate.timeoutMs = 1000; // the prompt timer is not cleared on answer: keep the process from waiting on it
+  const registry = new Map<string, any>([["s1", s]]);
+  const app = await buildApp(db, undefined, registry as any);
+  const { token } = (await app.inject({ method: "POST", url: "/pair", payload: { code: createPairingCode(db), device_name: "t" } })).json();
+  const headers = { authorization: `Bearer ${token}` };
+  s.pushUser("read it");
+  await waitFor(() => s.pending().permissions.length === 1);
+  assert.equal((await app.inject({ method: "POST", url: "/sessions/s1/stop", headers })).statusCode, 409);
+  s.interrupt();
+  await waitFor(() => !s.busy(), 400); // well before the 1 s prompt timeout
+  assert.equal((await app.inject({ method: "POST", url: "/sessions/s1/stop", headers })).statusCode, 204);
 });

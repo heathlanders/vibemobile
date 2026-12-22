@@ -48,6 +48,7 @@ import { registerSpendRoutes } from "./spend.js";
 import { registerSystemRoutes } from "./system.js";
 import { governor, registerGovernorRoutes } from "./governor.js";
 import { registerPlanUsageRoute } from "./usage.js";
+import { registerDrainRoutes } from "./drain.js";
 import type { ClaudeRegistry } from "./claude.js";
 
 const PUBLIC = new Set(["/health", "/pair"]);
@@ -319,6 +320,7 @@ export async function buildApp(
   registerSettingsRoutes(app, db); // GET/PUT /settings — session rules + disk limits (ADR 0026)
   registerSystemRoutes(app, db); // GET /system — read-only box health (ADR 0019)
   registerGovernorRoutes(app); // GET /governor, POST /governor/budget — admission + budgets (proposal 78 O1)
+  registerDrainRoutes(app, db, registry); // owner-only drain before a restart — /drain (proposal 82)
   registerPlanUsageRoute(app); // GET /usage/plan — Max-plan 5h/weekly meters (ADR 0020)
 
   return app;

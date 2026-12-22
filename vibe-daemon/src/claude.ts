@@ -468,6 +468,16 @@ export class ClaudeSession implements EngineSession {
     return this.status.running;
   }
 
+  rollingOver(): boolean {
+    return this.roll !== null;
+  }
+
+  // From the SDK's background_tasks_changed (a full replacement set). Reset when the loop ends.
+  private bgTasks = 0;
+  backgroundTasks(): number {
+    return this.bgTasks;
+  }
+
   // Thin wrapper: all validation (capability, dry-run, root check, audit) lives in
   // checkpoints.ts. A missing/failed query surfaces as canRewind:false, not a throw.
   async rewind(sdkUuid: string, dryRun: boolean): Promise<RewindResult> {
@@ -918,6 +928,7 @@ export class ClaudeSession implements EngineSession {
       crashed = !this.stopped;
     }
     this.status.end(); // the loop is over — no turn can still be running
+    this.bgTasks = 0; // per-process level: nothing survives the CLI
     this.heavy?.cancel(); // no tool can still hold a build/test slot
     if (crashed) this.endCrashed();
   }
@@ -960,6 +971,8 @@ export class ClaudeSession implements EngineSession {
           this.db.prepare("UPDATE sessions SET claude_session_id = ? WHERE id = ?").run(msg.session_id, this.id);
           this.send({ t: "init", claudeSessionId: msg.session_id, model: msg.model });
           if (!this.commands) this.loadCommands(); // retry if the startup read failed
+        } else if (msg.subtype === "background_tasks_changed") {
+          this.bgTasks = Array.isArray(msg.tasks) ? msg.tasks.filter((t: { ambient?: boolean }) => !t?.ambient).length : 0;
         } else if (msg.subtype === "commands_changed") {
           this.setCommands(msg.commands); // a skill/plugin appeared or went away
         } else if (msg.subtype === "compact_boundary") {

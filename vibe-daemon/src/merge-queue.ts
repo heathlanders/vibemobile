@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import type { DB } from "./db.js";
 import { logEvent } from "./auth.js";
 import { governor, type Governor } from "./governor.js";
+import { isDraining } from "./drain-flag.js";
 import { canonical, inside } from "./file-scope.js";
 import { assertGitLayout, gitRun, UnsafeGitConfigError, UnsafeGitLayoutError } from "./git-run.js";
 import { notify, resolve as resolveInbox } from "./inbox.js";
@@ -173,6 +174,7 @@ export function kick(deps: Deps, projectId: string): void {
   void (async () => {
     try {
       for (;;) {
+        if (isDraining()) break; // proposal 82: queued items wait (never bounced) until the drain is cancelled
         if (deps.db.prepare("SELECT 1 FROM merge_queue WHERE project_id = ? AND state IN ('awaiting_approval','merging')").get(projectId)) break;
         const next = deps.db
           .prepare("SELECT id FROM merge_queue WHERE project_id = ? AND state = 'queued' ORDER BY created_at, rowid LIMIT 1")
@@ -187,6 +189,13 @@ export function kick(deps: Deps, projectId: string): void {
       running.delete(projectId);
     }
   })();
+}
+
+/** Wake the worker of every project with queued items (drain cancelled). */
+export function resumeQueues(db: DB): void {
+  const deps = depsByDb.get(db);
+  if (!deps) return;
+  for (const r of db.prepare("SELECT DISTINCT project_id FROM merge_queue WHERE state = 'queued'").all() as { project_id: string }[]) kick(deps, r.project_id);
 }
 
 type Prepared = { ok: true; sourceSha: string; targetSha: string; testedSha: string; diffstat: string; commits: string[] } | { ok: false; reason: string; output?: string };

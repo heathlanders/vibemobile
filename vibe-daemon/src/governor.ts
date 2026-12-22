@@ -22,12 +22,15 @@ import { realSources, type Sources } from "./system.js";
 import { readEnvironHead, SAMPLE_MS, UsageSampler } from "./governor-usage.js";
 import { cachedUsage, type Usage } from "./usage.js";
 import { workerDbView } from "./worker-db.js";
+import { DRAIN_REASON, isDraining } from "./drain-flag.js";
 
 const GIB = 1024 ** 3;
 const PINNED_PCT = 80; // daemon cgroup anon + shmem + kernel vs memory.high
 export const TICK_MS = 10_000;
 export const PRESSURE_REAP_MS = 60_000; // no headroom this long -> reap idle sessions
 export const WAIT_NOTE_MS = 5 * 60_000; // a queued item waits this long -> headroom_wait inbox row
+// Automatic starts refused while draining. task_dispatch is a phone action (the owner), so it is not here.
+const DRAIN_REFUSED = new Set(["run_step", "schedule", "continue"]);
 const CACHE_MS = 2_000;
 const WARN_EVERY_MS = 60_000;
 
@@ -353,7 +356,8 @@ export class Governor {
   }
 
   /** Can an automatic start begin now? Refuses while others wait, so the queue stays FIFO. */
-  admit(_kind: string, _meta: { id?: string } = {}): Admit {
+  admit(kind: string, _meta: { id?: string } = {}): Admit {
+    if (isDraining() && DRAIN_REFUSED.has(kind)) return { ok: false, reason: DRAIN_REASON }; // proposal 82
     if (this.queue.length) return { ok: false, reason: "waiting behind earlier work for headroom" };
     return this.gate();
   }
@@ -575,6 +579,12 @@ export class Governor {
     this.held.set(sessionId, list);
     this.pauseTask(t);
     return true;
+  }
+
+  /** Would holdTurn store an automatic turn for this session now? (No side effects; drain skips such sessions.) */
+  wouldHold(sessionId: string): boolean {
+    const t = this.taskOf(sessionId);
+    return !!t && t.spent >= t.cap;
   }
 
   hasHeld(sessionId: string): boolean {

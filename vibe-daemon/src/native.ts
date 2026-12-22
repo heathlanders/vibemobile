@@ -163,6 +163,7 @@ export class NativeSession implements EngineSession {
     logEvent(this.db, "turn.interrupted", null, this.id);
     this.abort.abort();
     this.abort = new AbortController(); // fresh controller for the next turn
+    this.gate.resolveAllDenied(); // a turn parked at a permission prompt must end, or busy() stays true until the prompt times out
     this.send({ t: "result", subtype: "interrupt", cost: 0 });
   }
 
@@ -219,6 +220,11 @@ export class NativeSession implements EngineSession {
   }
 
   // ---- input / turns -------------------------------------------------------
+
+  // A turn is running or queued (the SDK-free engine has no other background work).
+  busy(): boolean {
+    return this.running || this.inbox.length > 0;
+  }
 
   pushUser(text: string, imageIds: string[] = [], from?: WebSocket): void {
     if (this.stopped) return; // a frame still in flight as stop() closed the socket
