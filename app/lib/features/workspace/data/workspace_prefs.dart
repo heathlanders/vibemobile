@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Remembers the desktop workspace's open tabs (ADR 0015) so a relaunch
@@ -20,8 +21,11 @@ class WorkspacePrefs {
 
   static Future<void> save(List<String> ids, String? active, {Set<String>? collapsed}) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(_idsKey, ids);
-    if (collapsed != null) await prefs.setStringList(_collapsedKey, collapsed.toList());
+    // Each write rewrites the whole file on Windows; a tab click changes only [active].
+    if (!listEquals(prefs.getStringList(_idsKey), ids)) await prefs.setStringList(_idsKey, ids);
+    if (collapsed != null && !setEquals(prefs.getStringList(_collapsedKey)?.toSet(), collapsed)) {
+      await prefs.setStringList(_collapsedKey, collapsed.toList());
+    }
     if (active == null) {
       await prefs.remove(_activeKey);
     } else {

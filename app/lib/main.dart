@@ -17,6 +17,7 @@ import 'core/theme.dart';
 import 'core/token_store.dart';
 import 'core/theme_controller.dart';
 import 'core/widgets.dart';
+import 'features/chat/data/transcript_cache.dart';
 import 'features/chat/presentation/share_image_screen.dart';
 import 'features/chat/presentation/chat_screen.dart';
 import 'features/dashboard/presentation/dashboard_screen.dart';
@@ -39,6 +40,7 @@ Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   // Client error log (Settings → Copy logs): uncaught framework/async errors.
   await AppLog.init();
+  await TranscriptCache.dropLegacy();
   final prevOnError = FlutterError.onError;
   FlutterError.onError = (d) {
     AppLog.error('flutter: ${d.exceptionAsString()}');

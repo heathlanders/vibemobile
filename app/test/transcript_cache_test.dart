@@ -6,7 +6,7 @@ import 'package:vibemobile/features/chat/data/transcript_cache.dart';
 import 'package:vibemobile/features/chat/domain/chat_message.dart';
 
 // Transcript cache (proposal 71 S2): files in the app's private dir, bounded per
-// session and in total, deleted with the session, migrated off SharedPreferences.
+// session and in total, deleted with the session, old ones in SharedPreferences dropped.
 void main() {
   late Directory dir;
   late TranscriptCache cache;
@@ -72,12 +72,12 @@ void main() {
     expect(fileFor('s29').existsSync(), isTrue);
   });
 
-  test('a transcript left in SharedPreferences by an older build moves to a file', () async {
-    SharedPreferences.setMockInitialValues({'transcript_old': '[{"role":"user","text":"from before"}]'});
-    final back = await cache.load('old');
-    expect(back.single.text, 'from before');
-    expect((await SharedPreferences.getInstance()).containsKey('transcript_old'), isFalse);
-    expect(fileFor('old').existsSync(), isTrue);
+  test('old transcripts in SharedPreferences are dropped at startup; other settings stay', () async {
+    SharedPreferences.setMockInitialValues({'transcript_a': 'x' * 1000, 'transcript_b': '[]', 'draft:s1': 'unsent', 'workspace_active_id': 's1'});
+    await TranscriptCache.dropLegacy();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getKeys(), {'draft:s1', 'workspace_active_id'});
+    expect(prefs.getString('draft:s1'), 'unsent');
   });
 
   test('a session id cannot escape the cache dir', () async {

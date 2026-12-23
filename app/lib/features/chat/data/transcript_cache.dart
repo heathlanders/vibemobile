@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import 'package:shared_preferences_platform_interface/types.dart';
 
 import '../domain/chat_message.dart';
 
@@ -28,8 +29,6 @@ class TranscriptCache {
   static const maxBytes = 1000000;
   static const maxTotalBytes = 20 * 1000000;
 
-  static String _legacyKey(String sessionId) => 'transcript_$sessionId';
-
   Future<File?> _file(String sessionId) async {
     final safe = sessionId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_'); // never a path
     if (safe.isEmpty) return null;
@@ -40,33 +39,29 @@ class TranscriptCache {
     try {
       final f = await _file(sessionId);
       if (f == null) return [];
-      String? raw;
-      if (await f.exists()) {
-        if (await f.length() > maxBytes * 2) {
-          await f.delete();
-          return [];
-        }
-        raw = await f.readAsString();
-      } else {
-        raw = await _migrate(sessionId, f);
+      if (!await f.exists()) return [];
+      if (await f.length() > maxBytes * 2) {
+        await f.delete();
+        return [];
       }
-      if (raw == null) return [];
-      final list = jsonDecode(raw) as List;
+      final list = jsonDecode(await f.readAsString()) as List;
       return list.map((e) => ChatMessage.fromJson((e as Map).cast<String, dynamic>())).toList();
     } catch (_) {
       return [];
     }
   }
 
-  // An older build kept transcripts in SharedPreferences: move this one to its file.
-  Future<String?> _migrate(String sessionId, File f) async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_legacyKey(sessionId));
-    if (raw == null) return null;
-    await prefs.remove(_legacyKey(sessionId));
-    if (raw.length > maxBytes * 2) return null;
-    await _write(f, raw);
-    return raw;
+  /// Builds before 2026-11-19 kept whole transcripts in SharedPreferences. On Windows every
+  /// save of any setting rewrites that whole file on the UI thread: 63 MB of old transcripts
+  /// froze the app for 2.4 s per save (each typing pause, three per tab click). Drops them
+  /// all in one write; the daemon has the originals. Call before anything reads preferences.
+  static Future<void> dropLegacy() async {
+    try {
+      final store = SharedPreferencesStorePlatform.instance;
+      final filter = PreferencesFilter(prefix: 'flutter.transcript_');
+      if ((await store.getAllWithParameters(GetAllParameters(filter: filter))).isEmpty) return;
+      await store.clearWithParameters(ClearParameters(filter: filter));
+    } catch (_) {/* best-effort: tried again at the next start */}
   }
 
   Future<void> save(String sessionId, List<ChatMessage> messages) async {
@@ -89,7 +84,6 @@ class TranscriptCache {
     try {
       final f = await _file(sessionId);
       if (f != null && await f.exists()) await f.delete();
-      (await SharedPreferences.getInstance()).remove(_legacyKey(sessionId));
     } catch (_) {/* best-effort */}
   }
 

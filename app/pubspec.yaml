@@ -40,6 +40,7 @@ dependencies:
   xterm: ^4.0.0
   flutter_secure_storage: ^10.3.1
   shared_preferences: ^2.5.5
+  shared_preferences_platform_interface: ^2.4.2 # clear one key prefix in a single write
   image_picker: ^1.1.2
   receive_sharing_intent: ^1.8.1
   speech_to_text: ^7.4.0
