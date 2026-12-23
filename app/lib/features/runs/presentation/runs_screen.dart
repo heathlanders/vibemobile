@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
+import '../../../core/shown.dart';
 import '../../../core/spacing.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
@@ -40,7 +41,7 @@ class RunsScreen extends StatefulWidget {
   State<RunsScreen> createState() => _RunsScreenState();
 }
 
-class _RunsScreenState extends State<RunsScreen> {
+class _RunsScreenState extends State<RunsScreen> with ShownAware {
   late final RunsApi _api = widget.api ?? RunsApi(dioFor(widget.creds));
   late final TaskApi _tasks = widget.tasks ?? TaskApi(dioFor(widget.creds));
   late final SessionApi _sessions = widget.sessions ?? SessionApi(dioFor(widget.creds));
@@ -60,7 +61,7 @@ class _RunsScreenState extends State<RunsScreen> {
     _load();
     _timer = Timer.periodic(RunsScreen.refresh, (_) {
       // A screen pushed on top (run detail) polls for itself.
-      if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) _load();
+      if (mounted && shown && (ModalRoute.of(context)?.isCurrent ?? true)) _load();
     });
   }
 
@@ -69,6 +70,9 @@ class _RunsScreenState extends State<RunsScreen> {
     _timer?.cancel();
     super.dispose();
   }
+
+  @override
+  void onShown() => _load();
 
   Future<void> _load() async {
     if (_loading) return;

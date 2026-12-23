@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
+import '../../../core/shown.dart';
 import '../../../core/spacing.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
@@ -35,8 +36,11 @@ class ChangedFilesList extends StatefulWidget {
   State<ChangedFilesList> createState() => _ChangedFilesListState();
 }
 
-class _ChangedFilesListState extends State<ChangedFilesList> {
-  late final Future<List<ChangedFile>> _files = widget.api.changedFiles(widget.session.id);
+class _ChangedFilesListState extends State<ChangedFilesList> with ShownAware {
+  late Future<List<ChangedFile>> _files = widget.api.changedFiles(widget.session.id);
+
+  @override
+  void onShown() => _files = widget.api.changedFiles(widget.session.id); // the old list stays meanwhile
 
   @override
   Widget build(BuildContext context) {

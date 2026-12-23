@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/providers.dart';
 import '../../../core/session_attention.dart';
+import '../../../core/shown.dart';
 import '../../../core/spacing.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
@@ -107,7 +108,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   @override
   void didUpdateWidget(WorkspaceScreen old) {
     super.didUpdateWidget(old);
-    if (old.creds != widget.creds) _pages.clear();
+    if (old.creds != widget.creds) {
+      _pages.clear();
+      _changes.clear();
+    }
   }
 
   @override
@@ -312,6 +316,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       _tabs.removeAt(i);
       _keys.remove(id);
       _pages.remove(id);
+      _changes.remove(id);
       _titles.remove(id);
       if (_split == id) _split = null;
       if (_active == id) {
@@ -480,6 +485,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     if (mounted && _titles[id] != title) setState(() => _titles[id] = title);
   }
 
+  // One changes pane per chat tab visited, hidden rather than thrown away, so coming back
+  // to a tab shows its list at once and refreshes behind it.
+  final _changes = <String, Widget>{};
+  Widget _changesPanes(WorkTab active) {
+    _changes[active.id] ??= _ChangesPane(creds: widget.creds, session: active.session!);
+    return Stack(fit: StackFit.expand, children: [
+      for (final MapEntry(key: id, value: pane) in _changes.entries)
+        Visibility(key: ValueKey('changes-$id'), visible: id == active.id, maintainState: true, child: pane),
+    ]);
+  }
+
   Widget _page(WorkTab t) => _pages[t.id] ??= _buildPage(t);
 
   Widget _buildPage(WorkTab t) {
@@ -532,25 +548,36 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     });
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final active = _tab(_active);
-    final compact = _compact;
-    final host = _projectHost;
-    final sidebar = _Sidebar(
+  // Reused until something it shows changes, so switching tabs doesn't rebuild every
+  // project and session row. The menus read the current state when they open.
+  Widget? _sidebarWidget;
+  (Creds, Future<List<Project>>, int, String)? _sidebarKey;
+  Widget _sidebar() {
+    final openIds = {for (final t in _tabs) t.id};
+    final key = (widget.creds, _projects, _sidebarGen, (openIds.toList()..sort()).join(' '));
+    if (key == _sidebarKey) return _sidebarWidget!;
+    _sidebarKey = key;
+    return _sidebarWidget = _Sidebar(
       creds: widget.creds,
       projects: _projects,
       api: _api,
       generation: _sidebarGen,
-      openIds: {for (final t in _tabs) t.id},
+      openIds: openIds,
       onOpen: _open,
-      projectMenu: (p) => projectMenuItems(context, p, host),
+      projectMenu: (p) => projectMenuItems(context, p, _projectHost),
       sessionMenu: _sessionItems,
       onOverview: _overview,
       onNewProject: _newProject,
       onUsage: _usage,
       onRefresh: _refreshSidebar,
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = _tab(_active);
+    final compact = _compact;
+    final sidebar = _sidebar();
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyK, control: true): _palette,
@@ -599,7 +626,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               const VerticalDivider(width: 1),
               SizedBox(
                 width: 300,
-                child: _ChangesPane(key: ValueKey(active!.id), creds: widget.creds, session: active.session!),
+                child: _changesPanes(active!),
               ),
             ],
           ]),
@@ -1148,7 +1175,7 @@ class _TabStripState extends ConsumerState<_TabStrip> {
 
 /// Right pane: the project's git summary plus the active chat's changed files.
 class _ChangesPane extends StatefulWidget {
-  const _ChangesPane({super.key, required this.creds, required this.session});
+  const _ChangesPane({required this.creds, required this.session});
   final Creds creds;
   final Session session;
 
@@ -1156,10 +1183,13 @@ class _ChangesPane extends StatefulWidget {
   State<_ChangesPane> createState() => _ChangesPaneState();
 }
 
-class _ChangesPaneState extends State<_ChangesPane> {
+class _ChangesPaneState extends State<_ChangesPane> with ShownAware {
   late final _dio = dioFor(widget.creds);
   late Future<GitStatus> _git = GitApi(_dio).status(widget.session.projectId);
   int _gen = 0;
+
+  @override
+  void onShown() => _git = GitApi(_dio).status(widget.session.projectId); // a build follows
 
   @override
   Widget build(BuildContext context) {

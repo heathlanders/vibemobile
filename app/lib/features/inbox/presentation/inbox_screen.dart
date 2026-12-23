@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
+import '../../../core/shown.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
 import '../../chat/presentation/chat_screen.dart';
@@ -21,7 +22,7 @@ class InboxScreen extends StatefulWidget {
   State<InboxScreen> createState() => _InboxScreenState();
 }
 
-class _InboxScreenState extends State<InboxScreen> {
+class _InboxScreenState extends State<InboxScreen> with ShownAware {
   late final SessionApi _api = SessionApi(dioFor(widget.creds));
   List<Project> _projects = const [];
   List<Session> _sessions = const [];
@@ -31,6 +32,9 @@ class _InboxScreenState extends State<InboxScreen> {
     super.initState();
     _load();
   }
+
+  @override
+  void onShown() => _load();
 
   /// Projects and sessions only name and open the rows; a failure leaves the lists as
   /// they were (the inbox itself shows its own offline hint).

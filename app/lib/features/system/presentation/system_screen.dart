@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
+import '../../../core/shown.dart';
 import '../../../core/spacing.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
@@ -28,7 +29,7 @@ class SystemScreen extends StatefulWidget {
   State<SystemScreen> createState() => _SystemScreenState();
 }
 
-class _SystemScreenState extends State<SystemScreen> {
+class _SystemScreenState extends State<SystemScreen> with ShownAware {
   late final SystemApi _api = widget.api ?? SystemApi(dioFor(widget.creds));
   SystemSnapshot? _snap;
   DateTime? _snapAt;
@@ -40,8 +41,13 @@ class _SystemScreenState extends State<SystemScreen> {
   void initState() {
     super.initState();
     _poll();
-    _timer = Timer.periodic(SystemScreen.refresh, (_) => _poll());
+    _timer = Timer.periodic(SystemScreen.refresh, (_) {
+      if (shown) _poll();
+    });
   }
+
+  @override
+  void onShown() => _poll();
 
   Future<void> _poll() async {
     try {

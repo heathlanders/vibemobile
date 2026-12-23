@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
+import '../../../core/shown.dart';
 import '../../../core/spacing.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
@@ -22,7 +23,7 @@ class UsageScreen extends StatefulWidget {
   State<UsageScreen> createState() => _UsageScreenState();
 }
 
-class _UsageScreenState extends State<UsageScreen> {
+class _UsageScreenState extends State<UsageScreen> with ShownAware {
   late final SpendApi _api = widget.api ?? SpendApi(dioFor(widget.creds));
   int _days = 30;
   String _group = 'model';
@@ -42,6 +43,9 @@ class _UsageScreenState extends State<UsageScreen> {
   }
 
   void _reload() => setState(() => _future = _load());
+
+  @override
+  void onShown() => _future = _load(); // a build follows
 
   @override
   Widget build(BuildContext context) {

@@ -1241,7 +1241,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     return DropTarget(
       enable: !isMobile && _isOnScreen(),
       onDragDone: _onDrop,
-      child: Scaffold(
+      // Being hidden (the tab we just left) needs no redraw: keep what was there.
+      child: _tickersOn || _shownBody == null ? _shownBody = _body(context) : _shownBody!,
+    );
+  }
+
+  Widget? _shownBody;
+
+  Widget _body(BuildContext context) {
+    return Scaffold(
       appBar: AppBar(
         leading: widget.onMenu == null
             ? null
@@ -1570,7 +1578,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
             ],
           );
         },
-      ),
       ),
     );
   }

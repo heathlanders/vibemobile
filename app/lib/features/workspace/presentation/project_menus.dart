@@ -41,6 +41,14 @@ class ActionMenu extends StatefulWidget {
 class _ActionMenuState extends State<ActionMenu> {
   final _controller = MenuController();
 
+  // The items exist only while the menu is open: the sidebar has one menu per project and
+  // session, and building them all on every rebuild was most of the cost of a click.
+  bool _open = false;
+  void _show(Offset at) {
+    _controller.open(position: at); // may close a previous showing first, which clears [_open]
+    setState(() => _open = true);
+  }
+
   // The key gives the menu's scroll view its own PageStorage slot; without it the menu
   // would restore the enclosing ExpansionTile's bool as a scroll offset.
   @override
@@ -51,8 +59,9 @@ class _ActionMenuState extends State<ActionMenu> {
 
   Widget _anchor() => MenuAnchor(
         controller: _controller,
-        menuChildren: widget.menuChildren(),
-        builder: (anchor, controller, _) {
+        onClose: () => _open = false,
+        menuChildren: _open ? widget.menuChildren() : const [],
+        builder: (anchor, _, _) {
           // The ⋮ opens the menu under itself; positions are relative to the anchor.
           final more = Builder(
             builder: (button) => IconButton(
@@ -61,13 +70,13 @@ class _ActionMenuState extends State<ActionMenu> {
               onPressed: () {
                 final b = button.findRenderObject()! as RenderBox;
                 final a = anchor.findRenderObject()! as RenderBox;
-                controller.open(position: b.localToGlobal(Offset(0, b.size.height), ancestor: a));
+                _show(b.localToGlobal(Offset(0, b.size.height), ancestor: a));
               },
             ),
           );
           return GestureDetector(
-            onSecondaryTapUp: (d) => controller.open(position: d.localPosition),
-            onLongPressStart: (d) => controller.open(position: d.localPosition),
+            onSecondaryTapUp: (d) => _show(d.localPosition),
+            onLongPressStart: (d) => _show(d.localPosition),
             child: widget.builder(anchor, more),
           );
         },

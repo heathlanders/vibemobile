@@ -10,6 +10,7 @@ import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 import 'core/app_log.dart';
 import 'core/desktop_window.dart';
+import 'core/perf_log.dart';
 import 'core/platform.dart';
 import 'core/providers.dart';
 import 'core/theme.dart';
@@ -55,6 +56,7 @@ Future<void> main(List<String> args) async {
   // Desktop window plugin: real focus for the inbox and the toast-tap raise. After the
   // editor branch: that window is its own process and never touches it.
   await initDesktopWindow();
+  if (isDesktop) PerfLog().start();
   // Push (ADR 0013): FCM + local notifications. Fail-soft — never blocks startup.
   await PushService.init();
   // Phones are portrait-only (proposal 54); tablets and desktop rotate freely.

@@ -132,6 +132,17 @@ class _DesktopShellState extends State<DesktopShell> {
 
   late final _workspace = WorkspaceScreen(creds: widget.creds, onUsage: () => _select(_usage));
 
+  // Pages that stay mounted once visited: coming back shows them at once, refreshed behind
+  // what they already show ([ShownAware]). Search (focuses its field) and Settings start fresh.
+  static const _kept = {1, 2, 3, _usage, 6};
+  final _pages = <int, Widget>{};
+
+  @override
+  void didUpdateWidget(DesktopShell old) {
+    super.didUpdateWidget(old);
+    if (old.creds != widget.creds) _pages.clear();
+  }
+
   Widget _page(int i) => switch (i) {
         1 => InboxScreen(creds: widget.creds),
         2 => RunsScreen(creds: widget.creds),
@@ -150,6 +161,7 @@ class _DesktopShellState extends State<DesktopShell> {
   @override
   Widget build(BuildContext context) {
     final compact = DesktopShell.isCompact(context);
+    if (_kept.contains(_index)) _pages[_index] ??= _page(_index);
     return Scaffold(
       body: Row(children: [
         NavigationRail(
@@ -180,7 +192,14 @@ class _DesktopShellState extends State<DesktopShell> {
         Expanded(
           child: Stack(fit: StackFit.expand, children: [
             Visibility(visible: _index == 0, maintainState: true, child: _workspace),
-            if (_index != 0) KeyedSubtree(key: ValueKey(_index), child: _page(_index)),
+            for (final MapEntry(key: i, value: page) in _pages.entries)
+              Visibility(
+                key: ValueKey('kept-$i'),
+                visible: _index == i,
+                maintainState: true,
+                child: ExcludeFocus(excluding: _index != i, child: page),
+              ),
+            if (_index != 0 && !_kept.contains(_index)) KeyedSubtree(key: ValueKey(_index), child: _page(_index)),
           ]),
         ),
       ]),

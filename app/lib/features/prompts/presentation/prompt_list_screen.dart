@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/providers.dart';
+import '../../../core/shown.dart';
 import '../../../core/spacing.dart';
 import '../../../core/token_store.dart';
 import '../../../core/widgets.dart';
@@ -20,13 +21,16 @@ class PromptListScreen extends StatefulWidget {
   State<PromptListScreen> createState() => _PromptListScreenState();
 }
 
-class _PromptListScreenState extends State<PromptListScreen> {
+class _PromptListScreenState extends State<PromptListScreen> with ShownAware {
   late final PromptApi _api = PromptApi(dioFor(widget.creds));
   bool _mostUsed = false;
   late Future<List<Prompt>> _future = _api.list();
   String _query = '';
 
   void _reload() => setState(() => _future = _api.list(mostUsed: _mostUsed));
+
+  @override
+  void onShown() => _future = _api.list(mostUsed: _mostUsed); // a build follows
 
   bool _matches(Prompt p) {
     if (_query.isEmpty) return true;
