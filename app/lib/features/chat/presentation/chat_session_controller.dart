@@ -158,6 +158,10 @@ class ChatSessionController extends ChangeNotifier with WidgetsBindingObserver {
   /// Bumped by every frame except stream deltas: lets the screen reuse its grouped
   /// rows and image gallery while only the streaming bubble's text grows.
   int revision = 0;
+
+  /// Bumped when the whole transcript is replaced (`history`, cache seed): the screen
+  /// re-anchors its list there.
+  int historyGen = 0;
   ChatMessage? _streaming; // the assistant bubble currently being built by deltas
   ChatMessage? _thinking; // the thinking row currently being built by thinking_delta
 
@@ -181,6 +185,7 @@ class ChatSessionController extends ChangeNotifier with WidgetsBindingObserver {
   void _pause() {
     if (_paused || _disposed || _stopped) return;
     _paused = true;
+    _flushCache(); // the OS may kill us in the background
     _retry?.cancel();
     _sub?.cancel();
     _sub = null;
@@ -202,11 +207,23 @@ class ChatSessionController extends ChangeNotifier with WidgetsBindingObserver {
     // Only seed from cache if the live `history` hasn't already populated us.
     if (_disposed || messages.isNotEmpty || cached.isEmpty) return;
     messages.addAll(cached);
+    historyGen++;
+    revision++;
     notifyListeners();
   }
 
+  // Encoding the transcript blocks the UI thread, so a burst of tool calls saves once.
+  Timer? _cacheTimer;
   void _saveCache() {
-    if (cache != null && sessionId != null) cache!.save(sessionId!, messages);
+    if (cache == null || sessionId == null) return;
+    _cacheTimer ??= Timer(const Duration(seconds: 2), _flushCache);
+  }
+
+  void _flushCache() {
+    if (_cacheTimer == null) return; // nothing pending
+    _cacheTimer!.cancel();
+    _cacheTimer = null;
+    unawaited(cache!.save(sessionId!, messages));
   }
 
   Future<void> _connect() async {
@@ -259,6 +276,7 @@ class ChatSessionController extends ChangeNotifier with WidgetsBindingObserver {
     switch (f['t']) {
       case 'history':
         messages.clear();
+        historyGen++;
         _streaming = null;
         _thinking = null;
         external = null;
@@ -650,6 +668,7 @@ class ChatSessionController extends ChangeNotifier with WidgetsBindingObserver {
     if (_observing) WidgetsBinding.instance.removeObserver(this);
     _retry?.cancel();
     _deltaTimer?.cancel();
+    _flushCache();
     _sub?.cancel();
     _socket?.close();
     super.dispose();

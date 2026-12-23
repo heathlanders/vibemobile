@@ -68,6 +68,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 
   final _tabs = <WorkTab>[];
   final _keys = <String, GlobalKey>{};
+  // One widget instance per tab: a workspace rebuild (tab click, sidebar poll) then skips
+  // the chats themselves instead of rebuilding every open one.
+  final _pages = <String, Widget>{};
   final _titles = <String, String>{}; // live display titles from open chats (ADR 0009)
   String? _active;
   String? _split; // second visible tab, right pane
@@ -99,6 +102,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       if (mounted) _open(s);
     };
     _restore();
+  }
+
+  @override
+  void didUpdateWidget(WorkspaceScreen old) {
+    super.didUpdateWidget(old);
+    if (old.creds != widget.creds) _pages.clear();
   }
 
   @override
@@ -302,6 +311,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     setState(() {
       _tabs.removeAt(i);
       _keys.remove(id);
+      _pages.remove(id);
       _titles.remove(id);
       if (_split == id) _split = null;
       if (_active == id) {
@@ -470,7 +480,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     if (mounted && _titles[id] != title) setState(() => _titles[id] = title);
   }
 
-  Widget _page(WorkTab t) {
+  Widget _page(WorkTab t) => _pages[t.id] ??= _buildPage(t);
+
+  Widget _buildPage(WorkTab t) {
     final f = t.file;
     if (f != null) {
       return KeyedSubtree(key: _keys[t.id], child: CodeEditorScreen(api: f.api, path: f.path, line: f.line, embedded: true));
@@ -500,16 +512,24 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         hint: 'Pick one on the left, or press Ctrl+K.',
       );
     }
-    return Stack(fit: StackFit.expand, children: [
-      Row(children: [
-        for (final (i, t) in visible.indexed) ...[
-          if (i > 0) const VerticalDivider(width: 1),
-          Expanded(child: _page(t)),
-        ],
-      ]),
-      for (final t in _tabs)
-        if (!visible.contains(t)) Visibility(visible: false, maintainState: true, child: _page(t)),
-    ]);
+    // Every tab keeps its own slot in the stack and is only shown, hidden or resized there:
+    // moving a chat to another parent on each click would rebuild it whole.
+    return LayoutBuilder(builder: (context, box) {
+      final split = visible.length > 1;
+      final pane = split ? (box.maxWidth - 1) / 2 : box.maxWidth;
+      return Stack(children: [
+        for (final t in _tabs)
+          Positioned(
+            key: ValueKey('pane-${t.id}'),
+            left: split && t == visible[1] ? pane + 1 : 0,
+            top: 0,
+            bottom: 0,
+            width: pane,
+            child: Visibility(visible: visible.contains(t), maintainState: true, child: _page(t)),
+          ),
+        if (split) Positioned(left: pane, top: 0, bottom: 0, width: 1, child: const VerticalDivider(width: 1)),
+      ]);
+    });
   }
 
   @override
