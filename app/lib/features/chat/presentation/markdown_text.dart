@@ -28,6 +28,11 @@ class _MarkdownTextState extends State<MarkdownText> {
   String? _parsedFor;
   List<MdBlock> _blocks = const [];
 
+  // The finished tree for [_builtFor]: returning the same instance lets Flutter skip the
+  // whole message when only something else in the chat changed.
+  Widget? _built;
+  (String, ThemeData, bool)? _builtFor;
+
   void _disposeRecognizers() {
     for (final r in _recognizers) {
       r.dispose();
@@ -82,12 +87,15 @@ class _MarkdownTextState extends State<MarkdownText> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final key = (widget.text, theme, widget.onOpenFile != null);
+    if (widget.trailing == null && _builtFor == key) return _built!;
+    _builtFor = null;
     _disposeRecognizers();
     if (_parsedFor != widget.text) {
       _blocks = parseMarkdown(widget.text);
       _parsedFor = widget.text;
     }
-    final theme = Theme.of(context);
     final blocks = _blocks;
     if (blocks.isEmpty) {
       return widget.trailing == null ? const SizedBox.shrink() : Text.rich(TextSpan(children: [widget.trailing!]));
@@ -108,10 +116,15 @@ class _MarkdownTextState extends State<MarkdownText> {
       children.add(Padding(padding: EdgeInsets.only(top: i == 0 ? 0 : Spacing.sm), child: w));
       if (needsOwnLine) children.add(Text.rich(TextSpan(children: [cursor])));
     }
-    return _Joined(
+    final built = _Joined(
       separator: sep,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: children),
     );
+    if (widget.trailing == null) {
+      _built = built;
+      _builtFor = key;
+    }
+    return built;
   }
 
   Widget _block(MdBlock b, ThemeData theme, InlineSpan? cursor) {

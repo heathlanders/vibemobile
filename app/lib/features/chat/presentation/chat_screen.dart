@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
@@ -158,6 +159,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   // Grouped rows + gallery, recomputed only when messages are added or a non-delta frame lands.
   (int, int)? _derivedKey;
   List<Object> _rows = const [];
+
+  // The list is anchored at its bottom: rows before [_split] grow upward from the anchor,
+  // later ones downward. Opening a long chat then lays out only the last screenful
+  // instead of every row above it, and new rows never shift what you are reading.
+  // A short transcript (up to [_anchorAbove] rows) stays a plain top-down list ([_split] 0).
+  static const _anchor = ValueKey('chat-anchor');
+  static const _anchorAbove = 40;
+  int _split = 0;
+  int _anchorGen = -1;
   List<ChatImageSource> _gallery = const [];
 
   // Draft persistence (proposal 70 C5): saved half a second after typing stops and on
@@ -264,12 +274,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   // A hidden desktop workspace tab sits under TickerMode(enabled: false) —
   // mounted on the current route but not visible, so its prompts must notify.
   bool _tickersOn = true;
+
+  /// What the UI listens to: controller updates while visible. A hidden tab does no
+  /// build/layout work; it rebuilds once when shown (didChangeDependencies).
+  final _view = _ViewNotifier();
   bool _isOnScreen() => mounted && _tickersOn && (ModalRoute.of(context)?.isCurrent ?? false);
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _tickersOn = TickerMode.valuesOf(context).enabled;
+    final shown = TickerMode.valuesOf(context).enabled;
+    if (shown && !_tickersOn && _atBottom) _pinToBottom(); // rows arrived while hidden
+    _tickersOn = shown;
     _clearAttentionIfSeen(); // tab/page just became visible
   }
 
@@ -364,10 +380,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     final added = len - _lastLen;
     _lastLen = len;
 
+    if (!_tickersOn) {
+      if (!_atBottom && added > 0) _unread += added;
+      return;
+    }
+    _view.changed();
     if (_atBottom) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
-      });
+      _pinToBottom();
     } else if (mounted) {
       // Scrolled up: refresh the FAB (unread count + approval styling).
       setState(() {
@@ -375,6 +394,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       });
     }
   }
+
+  void _pinToBottom() => WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      });
 
   void _onScroll() {
     if (!_scroll.hasClients) return;
@@ -931,8 +954,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         break;
       }
       if (!_scroll.hasClients) break;
+      final min = _scroll.position.minScrollExtent; // negative: history sits above the anchor
       final max = _scroll.position.maxScrollExtent;
-      _scroll.jumpTo(rows.length < 2 ? 0 : max * row / (rows.length - 1));
+      _scroll.jumpTo(rows.length < 2 ? max : min + (max - min) * row / (rows.length - 1));
       await WidgetsBinding.instance.endOfFrame;
     }
     await Future<void>.delayed(const Duration(seconds: 2));
@@ -1122,6 +1146,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     _input.dispose();
     _inputFocus.dispose();
     _scroll.dispose();
+    _view.dispose();
     _speech.cancel();
     super.dispose();
   }
@@ -1222,7 +1247,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
             ? null
             : IconButton(tooltip: 'Menu', icon: const Icon(Icons.menu), onPressed: widget.onMenu),
         title: ListenableBuilder(
-          listenable: _controller,
+          listenable: _view,
           builder: (context, _) {
             final usage = _controller.usage;
             final session = usage?.session;
@@ -1259,7 +1284,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
           // A `vc` CLI session running on the server: open its own TUI (ADR 0012)
           // for what the transcript can't show — permission prompts, menus.
           ListenableBuilder(
-            listenable: _controller,
+            listenable: _view,
             builder: (context, _) => _controller.external?.canReply == true
                 ? IconButton(
                     tooltip: 'Terminal on PC',
@@ -1327,7 +1352,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         ],
       ),
       body: ListenableBuilder(
-        listenable: _controller,
+        listenable: _view,
         builder: (context, _) {
           return Column(
             children: [
@@ -1373,11 +1398,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                   }
                   final rows = _rows;
                   final gallery = _gallery;
-                  final list = ListView.builder(
-                    controller: _scroll,
-                    padding: const EdgeInsets.all(Spacing.md),
-                    itemCount: rows.length,
-                    itemBuilder: (context, i) {
+                  if (_anchorGen != _controller.historyGen && (_atBottom || _anchorGen < 0)) {
+                    _anchorGen = _controller.historyGen;
+                    _split = rows.length > _anchorAbove ? rows.length : 0;
+                  }
+                  final split = _split = math.min(_split, rows.length);
+                  Widget buildRow(BuildContext context, int i) {
                       final row = rows[i];
                       final Widget item;
                       if (row is ToolRun) {
@@ -1428,7 +1454,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                       // Only the newest row animates in — older rows would replay
                       // the entrance every time they scroll back into view.
                       return i == rows.length - 1 ? FadeSlideIn(child: item) : item;
-                    },
+                  }
+                  final list = CustomScrollView(
+                    key: ValueKey(_anchorGen), // a replaced transcript starts at its bottom
+                    controller: _scroll,
+                    center: _anchor,
+                    anchor: split == 0 ? 0 : 1,
+                    slivers: [
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(Spacing.md, split == 0 ? 0 : Spacing.md, Spacing.md, 0),
+                        sliver: SliverList.builder(itemCount: split, itemBuilder: (c, i) => buildRow(c, split - 1 - i)),
+                      ),
+                      SliverPadding(
+                        key: _anchor,
+                        padding: EdgeInsets.fromLTRB(Spacing.md, split == 0 ? Spacing.md : 0, Spacing.md, Spacing.md),
+                        sliver: SliverList.builder(itemCount: rows.length - split, itemBuilder: (c, i) => buildRow(c, split + i)),
+                      ),
+                    ],
                   );
                   // Desktop: mouse-drag selects text across messages (Ctrl+C copies).
                   // Phones keep long-press for the bubble's action sheet.
@@ -1532,6 +1574,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       ),
     );
   }
+}
+
+class _ViewNotifier extends ChangeNotifier {
+  void changed() => notifyListeners();
 }
 
 class _Bubble extends StatelessWidget {
