@@ -52,8 +52,10 @@ import {
   AUTO_HANDOFF_INSTRUCTION,
   autoResumePrompt,
   HANDOFF_INSTRUCTION,
+  handoffFileInWorktrees,
   handoffFileUnder,
   handoffPathFrom,
+  type HandoffCheck,
   resumePrompt,
   WRAP_UP_NOTICE,
 } from "./rollover.js";
@@ -193,7 +195,7 @@ export class ClaudeSession implements EngineSession {
   private readonly status = new TurnStatus((f) => this.send(f));
   private titlePrompt: string | null = null; // first turn, awaiting its LLM refine (ADR 0009)
   // In-place handoff rollover in progress (proposal 81 H3): the handoff turn, then the `/clear`.
-  private roll: { stage: "handoff" | "clear"; reply: string | null; path: string | null; reset: boolean; auto: boolean; since: number } | null = null;
+  private roll: { stage: "handoff" | "check" | "clear"; reply: string | null; path: string | null; reset: boolean; auto: boolean; since: number } | null = null;
   private wrapUpNextMs = 0; // when a running turn's context is read next (proposal 81 H4)
   handoffTokens = AUTO_HANDOFF_TOKENS; // replaceable in tests
   claudeSessionId: string | null = null;
@@ -486,7 +488,7 @@ export class ClaudeSession implements EngineSession {
 
   private afterRollTurn(subtype: unknown): void {
     const r = this.roll;
-    if (!r) return;
+    if (!r || r.stage === "check") return; // "check": a turn sent meanwhile ended; the check below sees it
     const fail = (why: string) => {
       this.roll = null;
       logEvent(this.db, "session.rollover_failed", null, `${this.id}:${why}`);
@@ -496,15 +498,27 @@ export class ClaudeSession implements EngineSession {
       if (subtype !== "success") return fail(`the handoff turn ended with ${String(subtype)}`);
       const named = handoffPathFrom(r.reply);
       if (!named) return fail("the reply named no handoff file in docs/handoffs/");
-      const path = handoffFileUnder(this.cwd, named, r.since);
-      if (!path) return fail(`${named} does not exist in this session's folder, is empty or was not written by this handoff`);
-      // A streamed "/clear" is the slash command (H2 spike): conversation_reset, a fresh init, an empty result.
-      // Not stored as a user message, like /compact.
-      this.roll = { ...r, stage: "clear", path };
-      this.status.begin();
-      this.queue.push({ type: "user", message: { role: "user", content: "/clear" }, parent_tool_use_id: null });
-      this.wake?.();
-      this.wake = null;
+      const clear = (found: HandoffCheck) => {
+        if ("why" in found) return fail(found.why);
+        // A streamed "/clear" is the slash command (H2 spike): conversation_reset, a fresh init, an empty result.
+        // Not stored as a user message, like /compact.
+        this.roll = { ...r, stage: "clear", path: found.path };
+        this.status.begin();
+        this.queue.push({ type: "user", message: { role: "user", content: "/clear" }, parent_tool_use_id: null });
+        this.wake?.();
+        this.wake = null;
+      };
+      const here = handoffFileUnder(this.cwd, named, r.since);
+      if (here) return clear(here);
+      // Asking git takes a moment: `roll` stays set (rollingOver(), drain.ts), and a session that stopped or
+      // a message sent meanwhile must not be followed by a `/clear`.
+      const checking = (this.roll = { ...r, stage: "check" });
+      const turns = this.endedTurns;
+      void handoffFileInWorktrees(this.cwd, named, r.since).then((found) => {
+        if (this.stopped || this.roll !== checking) return;
+        if (this.status.running || this.endedTurns !== turns) return fail("a message was sent before the conversation was cleared");
+        clear(found);
+      });
       return;
     }
     if (!r.reset || !r.path) return fail("/clear did not reset the conversation");
