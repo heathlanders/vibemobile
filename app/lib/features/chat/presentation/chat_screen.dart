@@ -220,6 +220,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     return KeyEventResult.handled;
   }
   final _scroll = ScrollController();
+
+  // Toasts show inside the message area, so they never cover the composer ("Copied", then
+  // paste). Ones that outlive this screen still use the app's messenger.
+  final _toastKey = GlobalKey<ScaffoldMessengerState>();
+  ScaffoldMessengerState get _toasts => _toastKey.currentState ?? ScaffoldMessenger.of(context);
   final _speech = SpeechToText();
   bool _listening = false;
   String _textBeforeDictation = '';
@@ -703,7 +708,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       final s = await SessionApi(dioFor(widget.creds)).setContinueAfterLimit(widget.session.id, on);
       if (mounted) setState(() => _continueAfterLimit = s.continueAfterLimit);
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not update: $e')));
+      if (mounted) _toasts.showSnackBar(SnackBar(content: Text('Could not update: $e')));
     }
   }
 
@@ -713,7 +718,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       final on = await RunsApi(dioFor(widget.creds)).setOrchestrator(widget.session.id, !_orchestrator);
       if (mounted) setState(() => _orchestrator = on);
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not update: $e')));
+      if (mounted) _toasts.showSnackBar(SnackBar(content: Text('Could not update: $e')));
     }
   }
 
@@ -746,7 +751,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     final choice = await chooseModel(context, SessionApi(dioFor(widget.creds)), title: 'Switch model to');
     final id = choice?.id;
     if (id == null || !mounted) return;
-    final msg = ScaffoldMessenger.of(context);
+    final msg = _toasts;
     if (id.contains(':')) {
       msg.showSnackBar(const SnackBar(content: Text('Only Claude models can be switched in place — use “Hand off” for other providers.')));
       return;
@@ -796,7 +801,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   /// daemon without the route (404) gets the H1 path: a new chat opens when the handoff turn ends.
   Future<void> _startFresh() async {
     if (_controller.busy || _rollover) return;
-    final msg = ScaffoldMessenger.of(context);
+    final msg = _toasts;
     RolloverResult r;
     try {
       r = await (widget.rolloverApi ?? RolloverApi(dioFor(widget.creds))).start(widget.session.id);
@@ -863,7 +868,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         await Navigator.of(context).push(sharedAxisRoute(ChatScreen(creds: widget.creds, session: s)));
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not open a fresh chat: $e')));
+      if (mounted) _toasts.showSnackBar(SnackBar(content: Text('Could not open a fresh chat: $e')));
     }
   }
 
@@ -887,7 +892,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         Navigator.of(context).pushReplacement(sharedAxisRoute(ChatScreen(creds: widget.creds, session: s)));
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyError(e))));
+      if (mounted) _toasts.showSnackBar(SnackBar(content: Text(friendlyError(e))));
     }
   }
 
@@ -895,7 +900,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   /// Includes tool calls, skips result/empty rows.
   void _copyTranscript() {
     Clipboard.setData(ClipboardData(text: _transcriptText()));
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Transcript copied')));
+    _toasts.showSnackBar(const SnackBar(content: Text('Transcript copied')));
   }
 
   /// OS share sheet (proposal 06): the same plain transcript as Copy.
@@ -937,7 +942,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     final messages = _controller.messages;
     final i = findHitIndex(messages, role: hit.role, content: hit.content, ts: hit.ts);
     if (i < 0) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('That message is not in the loaded transcript')));
+      _toasts.showSnackBar(const SnackBar(content: Text('That message is not in the loaded transcript')));
       return;
     }
     final target = messages[i];
@@ -979,7 +984,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     );
     if (!ok) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Speech recognition unavailable')));
+        _toasts.showSnackBar(const SnackBar(content: Text('Speech recognition unavailable')));
       }
       return;
     }
@@ -1074,7 +1079,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     } catch (e) {
       AppLog.error('image upload (${raw.length} B, session ${widget.session.id}): $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Image upload failed: $e')));
+        _toasts.showSnackBar(SnackBar(content: Text('Image upload failed: $e')));
       }
     } finally {
       if (mounted) setState(() => _uploading = false);
@@ -1394,7 +1399,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                   ),
                 ),
               Expanded(
-                child: Stack(children: [
+                child: ScaffoldMessenger(
+                key: _toastKey,
+                child: Scaffold(
+                backgroundColor: Colors.transparent,
+                resizeToAvoidBottomInset: false, // the outer one does
+                body: Stack(children: [
                   Builder(builder: (context) {
                   // Consecutive tool calls fold into one collapsed row. Both derived lists
                   // are reused while only a streaming bubble grows (proposal 70 C7).
@@ -1507,6 +1517,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                     ),
                   ),
                 ]),
+                ),
+                ),
               ),
               // Gates slide in rather than snapping the composer down.
               _gateSwitcher(
