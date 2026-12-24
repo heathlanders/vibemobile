@@ -5,7 +5,8 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "./db.js";
@@ -912,6 +913,63 @@ test("rollover: named file is older than the handoff turn → error frame, no /c
   assert.equal(seen.length, 1);
   assert.match(ws.frames.find((f: any) => f.t === "error").message, /not written by this handoff/);
   s.stop();
+});
+
+// A main checkout (the session's cwd) and a lane worktree beside it holding the Handoff.
+function laneRepo() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rollover-lane-")));
+  const main = join(root, "main");
+  const lane = join(root, "lane");
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: main, stdio: "pipe" });
+  mkdirSync(main);
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "x");
+  git("worktree", "add", "-q", "--detach", lane);
+  mkdirSync(join(lane, "docs/handoffs"), { recursive: true });
+  const file = join(lane, "docs/handoffs/2026-12-17-x.md");
+  writeFileSync(file, "# Handoff");
+  return { main, file };
+}
+
+test("rollover: a Handoff in another worktree of the repo → /clear, resumed by its absolute path; never looks idle meanwhile", async () => {
+  const db = seedDb();
+  const ws = fakeWs();
+  const seen: string[] = [];
+  const { main, file } = laneRepo();
+  const s = new ClaudeSession(db, "s1", main, rolloverQuery(file, seen));
+  s.attach(ws);
+  s.start();
+  s.rollover();
+  for (const end = Date.now() + 5000; seen.length < 3 && Date.now() < end; await new Promise((r) => setImmediate(r))) {
+    assert.ok(s.rollingOver() || s.busy(), "drain.ts relies on it");
+  }
+  assert.deepEqual(seen.slice(1), ["/clear", `Read ${file} and continue from it.`]);
+  assert.deepEqual(ws.frames.find((f: any) => f.t === "rolled_over"), { t: "rolled_over", path: file });
+  assert.ok(!ws.frames.some((f: any) => f.t === "error"));
+  s.stop();
+});
+
+test("rollover: a message sent, or a stop, while the worktrees are checked → no /clear", async () => {
+  for (const act of ["message", "stop"]) {
+    const db = seedDb();
+    const ws = fakeWs();
+    const seen: string[] = [];
+    const { main, file } = laneRepo();
+    const s = new ClaudeSession(db, "s1", main, rolloverQuery(file, seen));
+    s.attach(ws);
+    s.start();
+    s.rollover();
+    await waitFor(() => ws.frames.some((f: any) => f.t === "result"), 5000);
+    assert.equal(s.rollingOver(), true, "still checking");
+    if (act === "message") {
+      s.pushUser("wait");
+      await waitFor(() => !s.rollingOver(), 5000);
+      assert.match(ws.frames.find((f: any) => f.t === "error").message, /a message was sent/);
+    } else s.stop();
+    await sleep(200);
+    assert.ok(!seen.includes("/clear"), act);
+    s.stop();
+  }
 });
 
 test("rollover: refused mid-turn and before start", async () => {

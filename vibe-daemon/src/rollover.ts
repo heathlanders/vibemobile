@@ -2,8 +2,9 @@
 // streams `/clear` into the same SDK process, then pushes a resume prompt that reads that file.
 // Pure helpers here; the turn sequencing lives in ClaudeSession.rollover().
 
-import { existsSync, statSync } from "node:fs";
+import { statSync, type Stats } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { gitRun } from "./git-run.js";
 
 /** The handoff turn. Same text as the app's `handoffInstruction` (app/lib/features/chat/domain/rollover.dart). */
 export const HANDOFF_INSTRUCTION =
@@ -53,24 +54,51 @@ export function handoffPathFrom(reply: string | null | undefined): string | null
   return all ? all[all.length - 1] : null;
 }
 
+export type HandoffCheck = { path: string } | { why: string };
+
 /**
- * The handoff path relative to [cwd] when it names a non-empty file under it that was written at or after
- * [since] (ms, the start of the handoff turn; 1 s of slack for coarse file times), else null: an older
- * handoff named by mistake must not lead to a `/clear`.
+ * Checks that [path] names a non-empty file under [root] that was written at or after [since] (ms, the
+ * start of the handoff turn; 1 s of slack for coarse file times): an older handoff named by mistake must
+ * not lead to a `/clear`. Gives the path relative to [root], the reason it was refused, or null when it is
+ * not under [root] at all.
  * Lexical containment only: docs/handoffs may be a symlink out of the checkout (it is in
  * VibeMobile itself), and the daemon only checks its size and time, it never reads the file.
  */
-export function handoffFileUnder(cwd: string, path: string, since: number): string | null {
+export function handoffFileUnder(root: string, path: string, since: number): HandoffCheck | null {
   if (path.startsWith("~")) return null;
-  const root = resolve(cwd);
-  const abs = isAbsolute(path) ? resolve(path) : resolve(root, path);
-  if (!abs.startsWith(root + sep)) return null;
+  const base = resolve(root);
+  const abs = resolve(base, path);
+  if (!abs.startsWith(base + sep)) return null;
+  let st: Stats;
   try {
-    if (!existsSync(abs)) return null;
-    const st = statSync(abs);
-    if (!st.isFile() || st.size === 0 || st.mtimeMs < since - 1000) return null;
+    st = statSync(abs);
   } catch {
-    return null;
+    return { why: `${path} does not exist` };
   }
-  return relative(root, abs);
+  if (!st.isFile()) return { why: `${path} does not exist` };
+  if (st.size === 0) return { why: `${path} is empty` };
+  if (st.mtimeMs < since - 1000) return { why: `${path} was not written by this handoff` };
+  return { path: relative(base, abs) };
+}
+
+/**
+ * The same check in the other worktrees of [cwd]'s repository, as git lists them: a lane chat runs in the main
+ * checkout but works, and writes its Handoff, in a worktree elsewhere. Gives the absolute path, because the
+ * resume turn runs in [cwd].
+ */
+export async function handoffFileInWorktrees(cwd: string, path: string, since: number): Promise<HandoffCheck> {
+  const outside = { why: `${path} is outside this session's project` };
+  if (!isAbsolute(path)) return outside;
+  let list: string;
+  try {
+    list = (await gitRun(cwd, ["worktree", "list", "--porcelain"])).stdout;
+  } catch {
+    return outside; // not a repository, or one git may not run in
+  }
+  for (const line of list.split("\n")) {
+    if (!line.startsWith("worktree ")) continue;
+    const found = handoffFileUnder(line.slice("worktree ".length), path, since);
+    if (found) return "path" in found ? { path: resolve(path) } : found;
+  }
+  return outside;
 }
